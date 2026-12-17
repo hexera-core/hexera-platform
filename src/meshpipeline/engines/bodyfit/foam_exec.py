@@ -57,6 +57,9 @@ _FATAL = CHECKMESH_FATAL
 #: "mesher"), said as the mesh check
 CHECK_KIND = "mesher"
 CHECK_PLAIN = "mesh check"
+#: how often a checkMesh or foamToVTK run is looked at (seconds): each run is a few seconds, so the watch's own 5 s
+#: step was up to half of it (LAD-cfd-tmp96: a local rework checks the mesh after every area)
+FOAM_POLL_S = 1.0
 
 
 def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "") -> dict:
@@ -86,7 +89,7 @@ def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "") ->
     try:
         # INT-tmp48: checkMesh runs to its end while its log moves (one section after another); no clock stops it
         proc = run_captured(["bash", "-lc", cmd], CHECK_KIND, log_path=ws / f"log.checkMesh{region and '.' + region}",
-                            cwd=ws, env=_foam_env(), plain=CHECK_PLAIN)
+                            cwd=ws, env=_foam_env(), plain=CHECK_PLAIN, poll_s=FOAM_POLL_S)
     except subprocess.TimeoutExpired as exc:
         # #31: A BUILT MESH IS NEVER DROPPED BECAUSE ITS CHECK WAS STOPPED - the check is unmeasured, said plainly, and the
         # mesh stands as sound with a check missed (no fatal defect was read), never thrown away
@@ -157,7 +160,7 @@ def export_volume_vtk(workspace, *, bashrc: str = _DEFAULT_BASHRC) -> str | None
     from meshpipeline.engines.watched_step import run_captured
     try:
         run_captured(["bash", "-lc", cmd], "export", log_path=ws / "log.foamToVTK", cwd=ws, env=_foam_env(),
-                     plain="writing of the mesh view")
+                     plain="writing of the mesh view", poll_s=FOAM_POLL_S)
     except Exception:
         logger.exception("export_volume_vtk: foamToVTK failed")
         return None

@@ -20,6 +20,9 @@ LAYER_FACES, LAYER_TRIANGLES = 5, 2
 NON_ORTHO_LIMIT = 70.0
 LAYER_TOP = np.array([20, 30, 120], np.uint8)
 CAD_LINE = np.array([224, 20, 30], np.uint8)
+#: the edge of a redone area (local rework), and the case file saying which rework made each cell
+AREA_EDGE = np.array([15, 15, 15], np.uint8)
+MADE_FILE = "rework_cells.npy"
 AXES = {"x": 0, "y": 1, "z": 2}
 
 
@@ -126,6 +129,7 @@ def _clip(P0: np.ndarray, P1: np.ndarray, oth: list[int], lo2: np.ndarray, hi2: 
 def cut_image(scene, vol: Volume, *, axis: str = "x", at_mm: float | None = None,
               centre_mm: list[float] | None = None, radius_mm: float | None = None,
               limit_deg: float | None = None, cad: tuple[np.ndarray, np.ndarray] | None = None,
+              redone: np.ndarray | None = None,
               width: int = 960, height: int = 720) -> tuple[np.ndarray, dict[str, Any]]:
     """The cut as an image and what it shows. `centre_mm` (a point; the part's middle unless set) and `radius_mm`
     (half the window's width; the part's size unless set) frame it; the plane passes through `at_mm` on `axis`, else
@@ -200,6 +204,14 @@ def cut_image(scene, vol: Volume, *, axis: str = "x", at_mm: float | None = None
     top = inner & (lay[vol.owner[f]] != lay[np.where(inner, vol.neighbour[np.minimum(f, ni - 1)], 0)])
     if top.any():
         draw(seg[top], LAYER_TOP, 2)
+    # a redone area's edge (black): a face between a new cell of that rework and a cell that is not one
+    edge_cut = 0
+    if redone is not None and len(redone) == vol.cells:
+        nb = np.where(inner, vol.neighbour[np.minimum(f, ni - 1)], 0)
+        edge = inner & (redone[vol.owner[f]] != redone[nb])
+        edge_cut = int(edge.sum())
+        if edge.any():
+            draw(seg[edge], AREA_EDGE, 3)
     # the CAD's own line on the plane
     fine = cad is not None
     X_cad, T_cad = cad if fine else (np.asarray(scene.X, float), np.asarray(scene.T, np.int64))
@@ -224,7 +236,12 @@ def cut_image(scene, vol: Volume, *, axis: str = "x", at_mm: float | None = None
                 colour_scale=f"deep blue = {lo:.3g} mm cells, yellow = {hi:.3g} mm (log scale, cube-equivalent edge)",
                 past_limit={"limit_deg": limit, "cells": int(len(past))}, outlined=outline,
                 how=("cells cut by the plane, straight on; dark blue line = the top of the layer cells; red = the "
-                     "CAD's line; magenta = a cell past the non-orthogonality limit; orange = the worst cell in view"))
+                     "CAD's line; magenta = a cell past the non-orthogonality limit; orange = the worst cell in view"
+                     + ("; black = the edge of the redone area (its new cells on one side, kept cells on the other)"
+                        if redone is not None else "")))
+    if redone is not None:
+        info["redone_cells_cut"] = int(redone[u].sum())
+        info["area_edge_faces_cut"] = edge_cut
     if not fine:
         info["cad_line"] = ("from the light view tessellation (it can sit a little off a curved or thin wall); the "
                             "fine one could not be made")
@@ -299,7 +316,16 @@ class Cutter:
         except Exception:     # noqa: BLE001 - the light tessellation stands in, and the picture says so
             cad = None
         kw = {k: params.get(k) for k in ("axis", "at_mm", "centre_mm", "radius_mm") if params.get(k) is not None}
-        return cut_image(self.scene, self.volume(), limit_deg=self.limit, cad=cad, width=width, height=height, **kw)
+        redone = None
+        if params.get("rework_index"):
+            # the cells this rework made (the case's record of which rework made each cell)
+            try:
+                made = np.load(self.polymesh.parent.parent / MADE_FILE)
+                redone = made == int(params["rework_index"])
+            except (OSError, ValueError):
+                redone = None
+        return cut_image(self.scene, self.volume(), limit_deg=self.limit, cad=cad, redone=redone, width=width,
+                         height=height, **kw)
 
 
 #: the part's fine tessellation for the CAD line on a cut (routes/gmsh_fea writes it)

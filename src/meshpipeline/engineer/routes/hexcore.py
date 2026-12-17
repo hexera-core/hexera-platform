@@ -191,7 +191,7 @@ def rework_case(run_dir: Path, out: Path, controls: list[dict[str, Any]]) -> str
     shutil.rmtree(ws, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copytree(bdir / "case", ws, ignore=shutil.ignore_patterns(
-        "log.*", "*.log", "_bodyfit_ceiling", "_rework_keep", LRW.REWORK_FILE, LRW.RESULTS_FILE))
+        "log.*", "*.log", "_bodyfit_ceiling", "_rework_keep", "_base_check", LRW.REWORK_FILE, LRW.RESULTS_FILE, LRW.MADE_FILE))
     shutil.copy2(bdir / "plan.json", out / "plan.json")
     plan = json.loads((out / "plan.json").read_text())
     wall_mm = float(plan.get("wall_m") or 0.0) * 1e3

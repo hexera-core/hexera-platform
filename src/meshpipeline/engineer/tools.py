@@ -221,7 +221,10 @@ ACT = [
           "left out keeps what the area has; the stacks at the area's edge stay as they are and the new stack eases "
           "into them, so the layers run on unbroken). The next build runs the reworks on the base; each is kept "
           "only when checkMesh finds no new error and the area is no worse past the quality limit, and its row says "
-          "so with the numbers. Other commands changed since the base mean the part is meshed again from the CAD.",
+          "so with the numbers; a rework that does not go through says what could get there instead. Each row "
+          "gives the rework's seconds and every build its time: weigh them against the base build's time when "
+          "choosing between a local fix and building the part again. Other commands changed since the base mean "
+          "the part is meshed again from the CAD.",
           {"base": {"type": "string"}, "tool": {"type": "string", "enum": ["remesh_size", "improve_quality",
                                                                            "move_nodes", "smooth_sizes",
                                                                            "n_through_wall", "edge_band",

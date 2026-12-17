@@ -140,6 +140,42 @@ def _faces_of_cells_global(m: dict, cells: np.ndarray) -> np.ndarray:
     return np.flatnonzero(hit)
 
 
+def sub_mesh(m: dict, faces: np.ndarray, X: np.ndarray | None = None) -> dict:
+    """The mesh cut down to the given faces (ascending, internal ones first as in m), same cell and point numbers:
+    what is measured on it is right for every cell whose faces are all among them (LAD-cfd-tmp96: a local rework
+    measures its area, not the whole mesh)."""
+    faces = np.asarray(faces, np.int64)
+    size = m["size"][faces].astype(np.int64)
+    start = m["start"][faces].astype(np.int64)
+    loc = np.arange(int(size.sum())) - np.repeat(np.cumsum(size) - size, size)
+    ni = len(m["neighbour"])
+    return {**m, "points": m["points"] if X is None else X, "owner": m["owner"][faces],
+            "neighbour": m["neighbour"][faces[faces < ni]], "start": np.cumsum(size) - size, "size": size,
+            "verts": m["verts"][np.repeat(start, size) + loc]}
+
+
+def grow_cells(m: dict, cells: np.ndarray, rings: int) -> np.ndarray:
+    """The cells within `rings` rings (by shared points) of the given ones, them included."""
+    cells = np.unique(np.asarray(cells, np.int64))
+    for _ in range(int(rings)):
+        cells = _cells_touching(m, _points_of_faces(m, _faces_of_cells_global(m, cells)))
+    return cells
+
+
+def measure_cells(m: dict, X: np.ndarray, cells: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(volumes, centres) as cfd_cell_measures.volumes_and_centres gives them, right on `cells` (0 elsewhere)."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    return CM.volumes_and_centres(sub_mesh(m, _faces_of_cells_global(m, cells), X))
+
+
+def non_ortho_faces(m: dict, X: np.ndarray, cc: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """face_non_ortho of the given internal faces only (in their order: ascending)."""
+    faces = np.asarray(faces, np.int64)
+    if not len(faces):
+        return np.zeros(0)
+    return face_non_ortho(sub_mesh(m, faces, X), X, cc)
+
+
 def _points_of_faces(m: dict, faces: np.ndarray) -> np.ndarray:
     faces = np.asarray(faces, np.int64)
     size = m["size"][faces].astype(np.int64)
@@ -385,18 +421,32 @@ def _why_left(m: dict, reg: Region, f: int, X: np.ndarray, cc: np.ndarray, bits:
 
 
 def mend_points(m: dict, limit: float, *, kind: np.ndarray | None = None,
-                faces: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+                faces: np.ndarray | None = None, local: bool = False) -> tuple[np.ndarray, dict]:
     """The mesh's points with its internal faces past `limit` degrees squared where they can be by moving free band
     points, and the record. `m` as cfd_cell_measures.read gives it. `faces` (bool per internal face): only these are
     worked on (a local rework's area; every face still guards the moves). Raises on a mesh it cannot measure or when
-    the whole-mesh check after the mend fails (mend_non_ortho turns that into the record's "why", nothing written)."""
+    the whole-mesh check after the mend fails (mend_non_ortho turns that into the record's "why", nothing written).
+    `local` (with `faces`): measured on a band of cells round those faces, wider than any search reaches, not on the
+    whole mesh - the same answer (a cell away from every moved point does not change), in a fraction of the time."""
     from meshpipeline.engines import cfd_cell_measures as CM
     from meshpipeline.engines.bodyfit.skew_mend import Patch
     X = np.array(m["points"], float, copy=True)
     kind = CM.kind_of_cells(m) if kind is None else kind
-    vol0, cc0 = CM.volumes_and_centres(m)
+    ni = len(m["neighbour"])
+    band = None
+    if local and faces is not None:
+        fsel = np.flatnonzero(np.asarray(faces, bool)[:ni])
+        band = np.zeros(int(m["n_cells"]), bool)
+        if len(fsel):
+            band[grow_cells(m, np.concatenate([m["owner"][fsel], m["neighbour"][fsel]]), RINGS + 3)] = True
+        vol0, cc0 = measure_cells(m, X, np.flatnonzero(band))
+        fin = np.flatnonzero(band[m["owner"][:ni]] & band[m["neighbour"]])
+        no = np.zeros(ni)
+        no[fin] = non_ortho_faces(m, X, cc0, fin)
+    else:
+        vol0, cc0 = CM.volumes_and_centres(m)
+        no = face_non_ortho(m, X, cc0)
     cc = cc0.copy()
-    no = face_non_ortho(m, X, cc)
     bad = np.flatnonzero((no > limit) if faces is None else (no > limit) & np.asarray(faces, bool)[:len(no)])
     rec: dict = {"faces_over_before": int(len(bad)), "max_before": round(float(no.max()) if len(no) else 0.0, 4),
                  "changed": False, "points_moved": 0}
@@ -454,8 +504,18 @@ def mend_points(m: dict, limit: float, *, kind: np.ndarray | None = None,
             break
     # the whole mesh measured again with the moved points: the guards checked everywhere before anything is written
     moved = np.any(X != m["points"], axis=1)
-    vol_new, cc_new = CM.volumes_and_centres({**m, "points": X})
-    no_new = face_non_ortho(m, X, cc_new)
+    if band is not None:
+        vol_new, cc_new, no_new = vol0.copy(), cc0.copy(), no.copy()
+        if moved.any():
+            ct = _cells_touching(m, np.flatnonzero(moved))
+            v_t, c_t = measure_cells(m, X, ct)
+            vol_new[ct], cc_new[ct] = v_t[ct], c_t[ct]
+            ft = _faces_of_cells_global(m, ct)
+            ft = ft[ft < ni]
+            no_new[ft] = non_ortho_faces(m, X, cc_new, ft)
+    else:
+        vol_new, cc_new = CM.volumes_and_centres({**m, "points": X})
+        no_new = face_non_ortho(m, X, cc_new)
     over_after = np.flatnonzero(no_new > limit)
     rec.update(changed=bool(moved.any()), points_moved=int(moved.sum()), sweeps=sweeps, stalled=stalled,
                faces_over_after=int(len(over_after)), max_after=round(float(no_new.max()), 4))
