@@ -945,6 +945,10 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     platform keeps); no step of the hex core is ended or skipped on it - each stops only on a stall or a crawl."""
     ws = Path(workspace)
     t0 = time.monotonic()
+    from meshpipeline.engines.bodyfit import local_rework as LRW
+    if (ws / LRW.REWORK_FILE).is_file() and (ws / "constant" / "polyMesh" / "owner").is_file():
+        # LAD-cfd-tmp96: a build that reworks areas of its base build's mesh - only those areas change
+        return LRW.run_reworks(ws, bashrc=bashrc)
     plan_text = (ws / P.SPEC_FILE).read_text() if (ws / P.SPEC_FILE).exists() else None
     try:
         return _run_bodyfit_retries(ws, t0, timeout=timeout, bashrc=bashrc)

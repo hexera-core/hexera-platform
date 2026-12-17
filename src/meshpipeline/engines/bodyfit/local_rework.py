@@ -5,9 +5,14 @@
 # Owns: which cells make the area (a box, a ball, or the cells near given wall points; a layer cell takes its whole
 # column), the cut, the hole's surface, the refill (gmsh, inside the hole only), the stitch, the polyMesh written back,
 # and the check that every outside cell is the same cell (its points, volume and centre).
-# Boundaries: works on the built polyMesh alone (any layer route, any part); runs no OpenFOAM tool and decides nothing
-# about keeping the result - the engineer's keep/undo does (engineer/session.py _keep_or_undo). Never raises from
-# `rework`: a rework that cannot finish leaves the mesh exactly as it was and says why.
+# Also owns the layers redone in an area (`rework_layers`: the stacks there grown again, the columns at the area's edge
+# kept point for point and the new stack nested into them) and a build's reworks run in a row (`run_reworks`, called
+# by the hex core's runner where OpenFOAM is: each rework checked with checkMesh and undone when the check finds a new
+# error, then the mesh's quality record written as a build writes it).
+# Boundaries: works on the built polyMesh alone (any layer route, any part); decides nothing about keeping the result
+# - the engineer's keep/undo does (engineer/session.py _keep_or_undo). Never raises from `rework`, `rework_layers` or
+# `run_reworks`: a rework that cannot finish leaves the mesh exactly as it was and says why; one that would leave the
+# area worse than it was and past the limit is not written.
 # Collaborates with: engineer/routes/hexcore.py (runs it on a base build's mesh), engines/cfd_cell_measures.py (the
 # reader, kinds, volumes), engines/bodyfit/band_mend.py (the point moves of improve_quality), engines/bodyfit/
 # hexcore_block.py (face splitting, the boundary file).
@@ -26,6 +31,10 @@ outside the spot are the same cells after the rework - same points, same faces r
    from the cells round the hole to the size inside at GROWTH per cell), or at the size the area had, better shaped
    (Netgen's optimiser). A fill that adds a point on the hole's surface, or leaves a cell turned inside out, is
    refused and the mesh stays as it was.
+5. THE LAYERS (`rework_layers`). The stacks on the area's wall come out with the fill over them. A wall point whose
+   stack touches a kept cell keeps its stack point for point; the first row in holds the old levels as the asked
+   count turns them (old layers split, or old levels left out), so each cell beside the edge is a whole old prism
+   with extra points on one side, never a sliver; inside, the asked stack. The fill over the new layer top is redone.
 4. THE STITCH. The kept cells keep their order; the new cells come after them. Internal faces in OpenFOAM's
    upper-triangular order, each face pointing from its owner to its neighbour. The points of kept cells are written
    back to full precision, so they are the same numbers.
@@ -55,6 +64,9 @@ TET_FLOOR_DEG = 50.0
 #: the point moves are for a few faces past the aim (band_mend's own case: 20-65 faces a mesh); with more they run
 #: long for little (a 30 degree aim on a 168-cell fill: 20 s a fill, one point moved), so past this they are skipped
 MEND_FACES_MAX = 60
+#: the fills tried stop here once the best is under the limit, though short of the area's old worst (the rest cost a
+#: whole stitch each - lab wing: six tries took 74 s for 1,222 cells)
+ENOUGH_TRIES = 2
 #: kinds (cfd_cell_measures.kind_of_cells): hexahedron, prism, tetrahedron, pyramid, polyhedron
 HEX, PRISM, TET, PYR, POLY = 0, 1, 2, 3, 4
 #: the files a cut mesh no longer matches (zones and refinement history name old cell and face numbers)
@@ -161,6 +173,66 @@ def hole(m: dict, area: np.ndarray, patches: list[dict]) -> dict:
     return {"tris": T, "src": src}
 
 
+def coherent(T: np.ndarray) -> np.ndarray:
+    """T with triangles turned so that each closed shell is oriented one way (neighbours cross their shared edge in
+    opposite directions)."""
+    from collections import deque
+    T = np.array(T, np.int64, copy=True)
+    by_edge: dict[tuple[int, int], list[int]] = {}
+    for i, (a, b, c) in enumerate(T.tolist()):
+        for x, y in ((a, b), (b, c), (c, a)):
+            by_edge.setdefault((min(x, y), max(x, y)), []).append(i)
+    seen = np.zeros(len(T), bool)
+    for s in range(len(T)):
+        if seen[s]:
+            continue
+        seen[s] = True
+        todo = deque([s])
+        while todo:
+            i = todo.popleft()
+            a, b, c = T[i].tolist()
+            for x, y in ((a, b), (b, c), (c, a)):
+                for j in by_edge[(min(x, y), max(x, y))]:
+                    if j == i or seen[j]:
+                        continue
+                    u, v, w = T[j].tolist()
+                    if (x, y) in ((u, v), (v, w), (w, u)):      # crosses the edge the same way: turned
+                        T[j] = T[j][::-1]
+                    seen[j] = True
+                    todo.append(j)
+    return T
+
+
+def winding(p: np.ndarray, X: np.ndarray, T: np.ndarray) -> float:
+    """The winding number of the coherently oriented closed shell T (points X) round p: +-1 inside, 0 outside."""
+    a, b, c = X[T[:, 0]] - p, X[T[:, 1]] - p, X[T[:, 2]] - p
+    la, lb, lc = (np.linalg.norm(v, axis=1) for v in (a, b, c))
+    num = np.einsum("ij,ij->i", a, np.cross(b, c))
+    den = la * lb * lc + np.einsum("ij,ij->i", a, b) * lc + np.einsum("ij,ij->i", b, c) * la \
+        + np.einsum("ij,ij->i", c, a) * lb
+    return float(np.sum(2.0 * np.arctan2(num, den)) / (4.0 * np.pi))
+
+
+def regions_of(X: np.ndarray, T: np.ndarray) -> list[tuple[np.ndarray, list[np.ndarray]]]:
+    """The hole's regions: (outer shell, [shells nested in it]) as rows of T. A shell inside an even number of the
+    others bounds a region; one inside an odd number is a cavity of the innermost shell holding it."""
+    S = shells(T)
+    if len(S) == 1:
+        return [(S[0], [])]
+    TC = coherent(T)
+    inside = [[j for j in range(len(S)) if j != i and abs(winding(X[T[S[i][0], 0]], X, TC[S[j]])) > 0.5]
+              for i in range(len(S))]
+    depth = [len(v) for v in inside]
+    out = {i: [] for i in range(len(S)) if depth[i] % 2 == 0}
+    for i in range(len(S)):
+        if depth[i] % 2:
+            holder = max((j for j in inside[i] if depth[j] == depth[i] - 1), key=lambda j: depth[j], default=None)
+            if holder is None or holder not in out:
+                raise RuntimeError("the hole's shells nest in a way the fill cannot read")
+            out[holder].append(S[i])
+    return [(S[i], cav) for i, cav in out.items()]
+
+
 def shells(T: np.ndarray) -> list[np.ndarray]:
     """The hole's closed shells (rows of T), the outer one first (the largest box)."""
     from scipy.sparse import coo_matrix
@@ -263,8 +335,7 @@ def fill(P_m: np.ndarray, T: np.ndarray, size_at, *, optimise: bool = True, thre
     import gmsh
     used = np.unique(T)
     X = P_m[used] * 1000.0
-    groups = shells(T)
-    groups.sort(key=lambda g: -float(np.ptp(X[np.searchsorted(used, np.unique(T[g]))], axis=0).prod()))
+    vols = regions_of(P_m * 1000.0, T)
     started = not gmsh.isInitialized()
     if not started:
         gmsh.finalize()
@@ -274,14 +345,19 @@ def fill(P_m: np.ndarray, T: np.ndarray, size_at, *, optimise: bool = True, thre
         gmsh.option.setNumber("General.NumThreads", max(1, int(threads)))
         gmsh.model.add("local_rework")
         tags = used + 1
-        loops = []
-        for i, g in enumerate(groups):
-            s = gmsh.model.addDiscreteEntity(2)
-            if i == 0:
-                gmsh.model.mesh.addNodes(2, s, tags.tolist(), X.ravel().tolist())
-            gmsh.model.mesh.addElementsByType(s, 2, [], (T[g] + 1).ravel().tolist())
-            loops.append(gmsh.model.geo.addSurfaceLoop([s]))
-        gmsh.model.geo.addVolume(loops)
+        first = True
+        for outer, cavities in vols:
+            # one volume per region of the hole: its outer shell and the shells nested in it as cavities (a ball
+            # reaching both sides of a thin wing leaves two regions; one round a whole small body leaves a cavity)
+            loops = []
+            for g in (outer, *cavities):
+                s = gmsh.model.addDiscreteEntity(2)
+                if first:
+                    gmsh.model.mesh.addNodes(2, s, tags.tolist(), X.ravel().tolist())
+                    first = False
+                gmsh.model.mesh.addElementsByType(s, 2, [], (T[g] + 1).ravel().tolist())
+                loops.append(gmsh.model.geo.addSurfaceLoop([s]))
+            gmsh.model.geo.addVolume(loops)
         gmsh.model.geo.synchronize()
         gmsh.option.setNumber("Mesh.Algorithm3D", int(algorithm))
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
@@ -305,6 +381,8 @@ def fill(P_m: np.ndarray, T: np.ndarray, size_at, *, optimise: bool = True, thre
         if any(int(t) != 4 for t in types):
             raise RuntimeError("the fill made cells other than tetrahedra")
         tets_t = tets_t.reshape(-1, 4)
+        if not len(tets_t):
+            raise RuntimeError("the fill made no cells")
         # the hole's points found again by where they are (the optimiser may renumber nodes): each must be exactly
         # where it was; every other node is a new inner point, and none may lie on the hole's surface
         from scipy.spatial import cKDTree
@@ -521,6 +599,17 @@ def cell_signatures(m: dict, cells: np.ndarray | None = None) -> tuple[np.ndarra
     return (sig, vol) if cells is None else (sig[cells], vol[cells])
 
 
+def _worse(rec: dict, limit_deg: float) -> bool:
+    """True (and the record says why) when the area would come out worse than it was and past the limit: such a
+    rework is not written, so the mesh stays as it was."""
+    a, b = float(rec["after"]["area_worst_non_ortho"]), float(rec["before"]["area_worst_non_ortho"])
+    if a > max(b, float(limit_deg)) + 1e-9:
+        rec["why"] = (f"the area would come out worse: worst non-orthogonality {a:.1f} degrees against {b:.1f} "
+                      f"before (limit {float(limit_deg):.0f}): not written")
+        return True
+    return False
+
+
 def outside_same(before: dict, area: np.ndarray, after: dict) -> dict:
     """Every kept cell is the same cell: same point coordinates (signature), same volume, in the same order."""
     kept = np.flatnonzero(~area)
@@ -607,11 +696,19 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
             if float(no1[touch].max()) <= float(limit_deg):
                 if r.get("changed"):
                     BM.write_points(pm, X, np.any(X != points0, axis=1))
+                else:
+                    # nothing past the limit among the faces this tool may touch: why, in words
+                    pw = float(no0[_faces_of(m, picked)].max())
+                    rec["why"] = (f"its worst face ({pw:.1f} degrees) is inside the wall layers, which this tool keeps "
+                                  "as they are; the layers tool redoes them" if pw > float(limit_deg) else
+                                  f"its worst face is {float(no0[touch].max()):.1f} degrees, already under the "
+                                  f"{float(limit_deg):g} degree limit")
                 rec.update(ok=True, changed=bool(r.get("changed")), how="points moved")
                 rec["after"] = {"cells": int(m["n_cells"]), "area_worst_non_ortho": round(float(no1[touch].max()), 3),
                                 "worst_non_ortho": round(float(no1.max()), 3)}
                 rec["outside"] = {"cells_changed_outside": 0, "kept_points_identical": True,
                                   "kept_cells_before": int((~area).sum()), "kept_cells_after": int((~area).sum())}
+                rec["views"] = area_views(m, area, no1, cc)
                 return rec
             target = None
         elif tool == "remesh_size":
@@ -668,7 +765,7 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
                                                 "seconds": round(time.monotonic() - t1, 2)})
             if best is None or w < best[0]:
                 best = (w, M, mm)
-            if w <= aim:
+            if w <= aim or (len(rec["fills"]) >= ENOUGH_TRIES and best[0] <= float(limit_deg)):
                 break
         if best is None:
             rec["why"] = "no fill could fill the hole: " + "; ".join(f["why"] for f in rec["fills"])
@@ -690,6 +787,9 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
         if rec["outside"]["cells_changed_outside"] or not rec["outside"]["kept_points_identical"]:
             rec["why"] = "a cell outside the area changed: not written"
             return rec
+        if _worse(rec, limit_deg):
+            return rec
+        rec["views"] = area_views(mm, new_cells, no1, cc1)
         write(pm, M)
         rec.update(ok=True, changed=True, how="area cut and filled again")
         return rec
@@ -707,3 +807,951 @@ def _faces_of(m: dict, cells: np.ndarray) -> np.ndarray:
     own, nei = m["owner"], m["neighbour"]
     ni = len(nei)
     return np.flatnonzero(cells[own[:ni]] | cells[nei])
+
+
+# =================================================================================================================
+# THE LAYERS REDONE IN THE AREA (LAD-cfd-tmp96, part 2)
+# =================================================================================================================
+#: the new stack eases from the border columns (kept point for point) to the asked stack over this many rows of wall
+#: nodes, so the layer top has no step at the area's edge
+RIM_ROWS = 2
+#: a column's new top stays under this share of the room the area gives it (the distance from its wall node to the
+#: nearest cell kept above it): the fill needs cells between the layer top and the cells round the hole
+ROOM_SHARE = 0.6
+#: when the fill cannot close on the new layer top (it crosses itself where the stack is too tall for the room), the
+#: stack is lowered by this factor and tried again, at most this many times
+LOWER_FACTOR, LOWER_TRIES = 0.7, 3
+
+
+def level_pattern(O: np.ndarray, n: int) -> dict:
+    """How a stack of len(O) - 1 layers (levels O, mm) becomes n layers with every old level kept (more layers: the
+    thickest old layers split, again and again) or n + 1 old levels kept (fewer: the thinnest pair of layers merged,
+    again and again). Returns the levels each kind of column holds as positions: "old_pos" in an old column and
+    "new_pos" in a new one, both one per shared level; "split" the pieces of each old layer (more) or "keep" the old
+    levels kept (fewer)."""
+    n_old = len(O) - 1
+    if n_old <= 0:
+        return {"kind": "none", "old_pos": [0], "new_pos": list(range(n + 1))}
+    if n >= n_old:
+        pieces = [1] * n_old
+        th = np.diff(O)
+        for _ in range(n - n_old):
+            j = int(np.argmax([th[k] / pieces[k] for k in range(n_old)]))
+            pieces[j] += 1
+        return {"kind": "split", "split": pieces, "old_pos": list(range(n_old + 1)),
+                "new_pos": [0, *np.cumsum(pieces).tolist()]}
+    keep = list(range(n_old + 1))
+    while len(keep) - 1 > n:
+        th = [O[keep[k + 1]] - O[keep[k - 1]] for k in range(1, len(keep) - 1)]
+        del keep[1 + int(np.argmin(th))]
+    return {"kind": "keep", "keep": keep, "old_pos": keep, "new_pos": list(range(n + 1))}
+
+
+def eased_heights(O: np.ndarray, H: np.ndarray, row: int, pat: dict | None = None) -> np.ndarray:
+    """A node's new level heights (mm), `row` wall nodes in from the border (row RIM_ROWS + 1 and more: inside): the
+    first row in holds the old levels as the pattern turns them into the asked count (old layers split, or old
+    levels left out), so each cell next to the border is a whole old prism with extra points on one side - its
+    centre stays over the prism (a layer ending inside a 0.2 mm stack under a 7 mm triangle leaves a sliver: lab, 79
+    to 88 degrees); then the levels ease to the asked ladder H over the rows."""
+    n = len(H) - 1
+    if row > RIM_ROWS:
+        return H.astype(float).copy()
+    if pat is None or pat["kind"] == "none":           # a column unlike the area's usual stack
+        return _eased_free(O, H, row)
+    if pat["kind"] == "split":
+        R = [O[0]]
+        for j, p in enumerate(pat["split"]):
+            R += [O[j] + (O[j + 1] - O[j]) * q / p for q in range(1, p + 1)]
+        R = np.asarray(R)
+    else:
+        R = O[pat["keep"]]
+    a = (row - 1) / RIM_ROWS
+    return (1.0 - a) * R + a * H[:len(R)] if len(R) == n + 1 else _eased_free(O, H, row)
+
+
+def _eased_free(O: np.ndarray, H: np.ndarray, row: int) -> np.ndarray:
+    """The new level heights of a column unlike the area's usual stack (its count differs): the levels both stacks
+    have ease from the old heights to the asked ones; extra new levels start thin on top, extra old ones thin out
+    and stop inside; where counts differ the stack ends in one wedge cell per wall triangle (column_cells)."""
+    n, n_old = len(H) - 1, len(O) - 1
+    if row > RIM_ROWS:
+        return H.astype(float).copy()
+    c = min(n, n_old)
+    h = np.zeros(max(n, n_old) + 1)
+    if n >= n_old:
+        a = (row - 1) / RIM_ROWS
+        b = row / (RIM_ROWS + 1.0)
+        h[:c + 1] = (1.0 - a) * O[:c + 1] + a * H[:c + 1]
+        h[c + 1:] = h[c] + b * (H[c + 1:] - H[c])
+        return h
+    a = row / RIM_ROWS
+    b = row / (RIM_ROWS + 1.0)
+    h[:c + 1] = (1.0 - a) * O[:c + 1] + a * H
+    h[c + 1:] = h[c] + (1.0 - b) * (O[c + 1:] - O[c])
+    return h
+
+
+def _cell_faces(m: dict) -> tuple[np.ndarray, np.ndarray]:
+    """(faces, start): each cell's faces, cell c's in faces[start[c]:start[c + 1]]."""
+    own, nei = m["owner"], m["neighbour"]
+    ni = len(nei)
+    c = np.concatenate([own, nei])
+    f = np.concatenate([np.arange(len(own)), np.arange(ni)])
+    o = np.argsort(c, kind="stable")
+    return f[o], np.searchsorted(c[o], np.arange(m["n_cells"] + 1))
+
+
+def columns(m: dict, kind: np.ndarray, wall_faces: np.ndarray) -> dict:
+    """Each wall face's prism stack walked from the wall: {"cells": {face: [cells bottom up]}, "points": {node: [point
+    at level 0, 1, ...]}}. A stack stops at the first cell that is not a prism standing on the triangle below."""
+    cf, cs = _cell_faces(m)
+    own, nei = m["owner"], m["neighbour"]
+    ni = len(nei)
+    cells: dict[int, list[int]] = {}
+    pts: dict[int, list[int]] = {}
+    for f0 in wall_faces.tolist():
+        tri = _face(m, f0)
+        if len(tri) != 3:
+            cells[f0] = []
+            continue
+        col = {int(v): [int(v)] for v in tri}
+        cur, c, stack = tri, int(own[f0]), []
+        while kind[c] == PRISM:
+            fs = cf[cs[c]:cs[c + 1]]
+            tris = [f for f in fs.tolist() if m["size"][f] == 3]
+            quads = [f for f in fs.tolist() if m["size"][f] == 4]
+            here = {int(x) for x in cur}
+            bot = [f for f in tris if set(_face(m, f).tolist()) == here]
+            if len(bot) != 1 or len(tris) != 2 or len(quads) != 3:
+                break
+            top_f = tris[0] if tris[1] == bot[0] else tris[1]
+            top = _face(m, top_f)
+            up: dict[int, int] = {}
+            for q in quads:
+                v = _face(m, q).tolist()
+                for i in range(4):
+                    a, b = v[i], v[(i + 1) % 4]
+                    if a in here and b not in here:
+                        up[a] = b
+                    elif b in here and a not in here:
+                        up[b] = a
+            if len(up) != 3:
+                break
+            stack.append(c)
+            for v0 in tri.tolist():
+                col[int(v0)].append(up[col[int(v0)][-1]])
+            cur = top
+            if top_f >= ni:
+                break
+            c = int(nei[top_f]) if int(own[top_f]) == c else int(own[top_f])
+        cells[f0] = stack
+        for v0, lst in col.items():
+            if len(lst) > len(pts.get(v0, [])):
+                pts[v0] = lst
+    return {"cells": cells, "points": pts}
+
+
+def ladder(n: int, first_mm: float, growth: float) -> np.ndarray:
+    """The asked stack's level heights (mm), level 0 at the wall."""
+    g = float(growth)
+    k = np.arange(n + 1)
+    return float(first_mm) * (k if abs(g - 1.0) < 1e-12 else (g ** k - 1.0) / (g - 1.0))
+
+
+def _wall_normals(P: np.ndarray, T: np.ndarray, nodes: np.ndarray) -> np.ndarray:
+    """Per node the area-weighted normal of its wall triangles, pointing into the fluid (a wall face points out of
+    the domain)."""
+    n = np.zeros((int(P.shape[0]), 3))
+    fn = 0.5 * np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+    for j in range(3):
+        np.add.at(n, T[:, j], -fn)
+    out = n[nodes]
+    return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-30)
+
+
+def _polys_of(m: dict, faces: list[int], flip: list[bool]) -> list[np.ndarray]:
+    return [(_face(m, f)[::-1] if fl else _face(m, f)) for f, fl in zip(faces, flip, strict=False)]
+
+
+def layer_area(m: dict, kind: np.ndarray, patches: list[dict], picked: np.ndarray, stack_mm: float) -> dict:
+    """The wall faces whose stacks the area holds, their columns, and the cells the rework redoes: the stacks, the
+    fill above them as far as the new stack reaches (with room for the fill), and the picked fill cells."""
+    walls = [p for p in patches if p["type"] == "wall"]
+    wf = np.concatenate([np.arange(p["startFace"], p["startFace"] + p["nFaces"]) for p in walls]) if walls \
+        else np.zeros(0, np.int64)
+    C = columns(m, kind, wf)
+    in_area = np.array([any(picked[c] for c in C["cells"][f]) or picked[m["owner"][f]] for f in wf.tolist()], bool)
+    WA = wf[in_area]
+    col_cells = np.array(sorted({c for f in WA.tolist() for c in C["cells"][f]}), np.int64)
+    area = np.zeros(m["n_cells"], bool)
+    area[col_cells] = True
+    # the fill above the stacks, as far as the new stack reaches and two of its cells more
+    _v, cc = CM_volumes(m)
+    if len(WA):
+        from scipy.spatial import cKDTree
+        P = m["points"]
+        fc = np.array([P[_face(m, f)].mean(axis=0) for f in WA.tolist()])
+        h_cell = np.median(edge_size(m, np.flatnonzero(picked & (kind != PRISM)))) if (picked & (kind != PRISM)).any() \
+            else np.median(edge_size(m, col_cells)) * 3
+        reach = stack_mm / 1000.0 * 1.2 + 2.0 * h_cell
+        d, _ = cKDTree(fc).query(cc, k=1)
+        area |= (d <= reach) & (kind != PRISM)
+    area |= picked & (kind != PRISM)
+    return {"wall_faces": WA, "columns": C, "area": area, "col_cells": col_cells}
+
+
+def CM_volumes(m: dict):
+    from meshpipeline.engines import cfd_cell_measures as CM
+    return CM.volumes_and_centres(m)
+
+
+def new_columns(m: dict, la: dict, area: np.ndarray, n: int, first_mm: float, growth: float,
+                scale: float = 1.0) -> dict:
+    """The new column points. A wall node whose column touches a kept cell or a boundary face other than the wall
+    keeps its column point for point (the border); every other node gets the asked stack along its column's
+    direction, eased from the border over RIM_ROWS rows, and capped by the room the area gives it."""
+    P = m["points"]
+    WA = la["wall_faces"]
+    cols = la["columns"]["points"]
+    T = np.array([_face(m, f) for f in WA.tolist()], np.int64).reshape(-1, 3)
+    nodes = np.unique(T)
+    own, nei = m["owner"], m["neighbour"]
+    ni = len(nei)
+    # the points on a kept cell's face or on a boundary face that is not one of the area's wall faces: a node with any
+    # of them is pinned (its column stays point for point)
+    keep_face = np.r_[~area[own[:ni]] | ~area[nei], ~area[own[ni:]]]
+    wall_bf = np.zeros(len(own), bool)
+    for f in WA.tolist():
+        wall_bf[f] = True
+    bnd_other = np.r_[np.zeros(ni, bool), np.ones(len(own) - ni, bool)] & ~wall_bf
+    fixed = np.zeros(len(P), bool)
+    fid = np.repeat(np.arange(len(own)), m["size"])
+    fixed[m["verts"][(keep_face | bnd_other)[fid]]] = True
+    pinned = np.array([any(fixed[p] for p in cols.get(int(v), [int(v)])) for v in nodes.tolist()], bool)
+    # rows from the border over the wall triangles' edges
+    row = np.full(len(nodes), 10 ** 6)
+    pos = {int(v): i for i, v in enumerate(nodes.tolist())}
+    nb: dict[int, set[int]] = {i: set() for i in range(len(nodes))}
+    for a, b, c in T.tolist():
+        for x, y in ((a, b), (b, c), (c, a)):
+            nb[pos[x]].add(pos[y])
+            nb[pos[y]].add(pos[x])
+    frontier = list(np.flatnonzero(pinned))
+    row[frontier] = 0
+    r = 0
+    while frontier:
+        r += 1
+        nxt = []
+        for i in frontier:
+            for j in nb[i]:
+                if row[j] > r:
+                    row[j] = r
+                    nxt.append(j)
+        frontier = nxt
+    H = ladder(n, first_mm, growth) * float(scale)
+    nrm = _wall_normals(P * 1000.0, T, nodes)
+    from scipy.spatial import cKDTree
+    _v, cc = CM_volumes(m)
+    kept_c = cc[~area] * 1000.0
+    room_tree = cKDTree(kept_c) if len(kept_c) else None
+    new_pts: list[np.ndarray] = []
+    ids: dict[int, list[int]] = {}
+    cpos: dict[int, list[int] | None] = {}
+    old_tot = {}
+    # the level pattern every column shares, from the area's usual stack: which old layers split (more layers) or
+    # which old levels stay (fewer), so two columns side by side always nest
+    cnt_old = np.array([len(cols.get(int(v), [v])) - 1 for v in nodes.tolist()])
+    n_ref = int(np.median(cnt_old)) if len(cnt_old) else 0
+    O_ref = np.median(np.array([[np.linalg.norm(P[p] - P[int(v)]) * 1000.0 for p in cols[int(v)]]
+                                for v in nodes.tolist() if len(cols.get(int(v), [v])) - 1 == n_ref]), axis=0) \
+        if n_ref else np.zeros(1)
+    pat = level_pattern(O_ref, n)
+    for i, v in enumerate(nodes.tolist()):
+        col = cols.get(v, [v])
+        if pinned[i]:
+            ids[v] = list(col)
+            cpos[v] = pat["old_pos"] if len(col) - 1 == n_ref else None
+            continue
+        cpos[v] = pat["new_pos"]
+        base = P[v] * 1000.0
+        if len(col) > 1:
+            d = P[col[-1]] * 1000.0 - base
+            old_tot[v] = float(np.linalg.norm(d))
+            d = d / max(old_tot[v], 1e-30)
+        else:
+            d = nrm[i]
+            old_tot[v] = 0.0
+        O = np.array([np.linalg.norm(P[p] - P[v]) * 1000.0 for p in col])          # the old levels, mm
+        hv = eased_heights(O, H, int(row[i]), pat if len(col) - 1 == n_ref else None)
+        if room_tree is not None:
+            room, _ = room_tree.query(base, k=1)
+            cap = ROOM_SHARE * float(room)
+            if hv[-1] > cap:
+                hv = hv * (cap / hv[-1])
+        lst = [v]
+        for k in range(1, len(hv)):
+            new_pts.append(base + d * hv[k])
+            lst.append(-len(new_pts))           # a new point: numbered once every point is known
+        ids[v] = lst
+    base_n = len(P)
+    for v, lst in ids.items():
+        ids[v] = [x if x >= 0 else base_n + (-x - 1) for x in lst]
+    return {"T": T, "nodes": nodes, "pinned": pinned, "ids": ids, "cpos": cpos,
+            "points_mm": np.asarray(new_pts).reshape(-1, 3), "n": n, "pattern": pat}
+
+
+def column_cells(NC: dict) -> tuple[list[list[np.ndarray]], np.ndarray]:
+    """The new layer cells: prisms, level by level on each wall triangle, up to the lowest count of its corners; where
+    the counts differ, one wedge cell above them up to every corner's top (a polyhedron: its side on an edge is the
+    quads both columns have, then one face from the shorter column's top up the taller one). A wedge never splits
+    into slivers (collapsed prisms in a half-millimetre stack under a 10 mm triangle: 80 degrees in the lab; a
+    stair-step under the fill: 88). Two triangles build the same faces on the edge they share. Returns (cells as
+    lists of faces, each triangle's top)."""
+    out: list[list[np.ndarray]] = []
+    tops = []
+    for t in NC["T"].tolist():
+        cols = [NC["ids"][v] for v in t]
+        cps = [NC.get("cpos", {}).get(v) for v in t]
+        if all(c is not None for c in cps) and len({len(c) for c in cps}) == 1 and \
+                all(cps[i][-1] == len(cols[i]) - 1 for i in range(3)):
+            out += _nested_cells(cols, cps)
+            tops.append([c[-1] for c in cols])
+            continue
+        cnt = [len(c) - 1 for c in cols]
+        L = min(cnt)
+        for k in range(L):
+            b = [c[k] for c in cols]
+            u = [c[k + 1] for c in cols]
+            faces = [np.array(b, np.int64), np.array(u, np.int64)]
+            for i in range(3):
+                j = (i + 1) % 3
+                faces.append(np.array([b[i], b[j], u[j], u[i]], np.int64))
+            out.append(faces)
+        if max(cnt) > L:
+            faces = [np.array([c[L] for c in cols], np.int64), np.array([c[-1] for c in cols], np.int64)]
+            for i in range(3):
+                j = (i + 1) % 3
+                faces += _edge_faces(cols[i], cols[j], L)
+            out.append(faces)
+        tops.append([c[-1] for c in cols])
+    return out, np.array(tops, np.int64).reshape(-1, 3)
+
+
+def _nested_cells(cols: list[list[int]], cps: list[list[int]]) -> list[list[np.ndarray]]:
+    """A wall triangle's stack where its columns share levels (cps: each column's positions of the shared levels):
+    between two shared levels, prisms where every corner holds as many levels, else one cell with the extra points
+    on its sides (an edge whose two ends hold as many levels keeps its quads, so the triangle beside it matches)."""
+    out: list[list[np.ndarray]] = []
+    for c in range(len(cps[0]) - 1):
+        a = [cp[c] for cp in cps]
+        b = [cp[c + 1] for cp in cps]
+        k = [b[i] - a[i] for i in range(3)]
+        if k[0] == k[1] == k[2]:
+            for s in range(k[0]):
+                lo = [cols[i][a[i] + s] for i in range(3)]
+                hi = [cols[i][a[i] + s + 1] for i in range(3)]
+                faces = [np.array(lo, np.int64), np.array(hi, np.int64)]
+                for i in range(3):
+                    j = (i + 1) % 3
+                    faces.append(np.array([lo[i], lo[j], hi[j], hi[i]], np.int64))
+                out.append(faces)
+            continue
+        faces = [np.array([cols[i][a[i]] for i in range(3)], np.int64),
+                 np.array([cols[i][b[i]] for i in range(3)], np.int64)]
+        for i in range(3):
+            j = (i + 1) % 3
+            ci, cj = cols[i], cols[j]
+            if k[i] == k[j]:
+                faces += [np.array([ci[a[i] + s], cj[a[j] + s], cj[a[j] + s + 1], ci[a[i] + s + 1]], np.int64)
+                          for s in range(k[i])]
+            else:
+                faces.append(np.array([ci[a[i]], *cj[a[j]:b[j] + 1], *ci[a[i] + 1:b[i] + 1][::-1]], np.int64))
+        out.append(faces)
+    return out
+
+
+def _edge_faces(ci: list[int], cj: list[int], L: int) -> list[np.ndarray]:
+    """The faces on the edge between two columns above level L: the quads both have, then (counts differing) one
+    face from the shorter column's top up the taller one."""
+    ni, nj = len(ci) - 1, len(cj) - 1
+    m = min(ni, nj)
+    out = [np.array([ci[k], cj[k], cj[k + 1], ci[k + 1]], np.int64) for k in range(L, m)]
+    if ni < nj:
+        out.append(np.array([ci[ni], *cj[m:]], np.int64))
+    elif nj < ni:
+        out.append(np.array([ci[m], cj[nj], *ci[m + 1:][::-1]], np.int64))
+    return out
+
+
+def _orient_cells(P: np.ndarray, cells: list[list[np.ndarray]]) -> list[list[np.ndarray]]:
+    """Each cell's faces pointing out of it (by its points' mean)."""
+    out = []
+    for faces in cells:
+        c = P[np.unique(np.concatenate(faces))].mean(axis=0)
+        fx = []
+        for f in faces:
+            x = P[f]
+            a = 0.5 * np.cross(x - x[0], np.roll(x, -1, axis=0) - x[0]).sum(axis=0)
+            fx.append(f if float(np.dot(a, x.mean(axis=0) - c)) >= 0 else f[::-1])
+        out.append(fx)
+    return out
+
+
+def stitch_cells(m: dict, patches: list[dict], area: np.ndarray, new_pts_m: np.ndarray,
+                 cells: list[list[np.ndarray]]) -> dict:
+    """The new polyMesh: kept cells in their order, then `cells` (faces as point numbers into the old points followed
+    by new_pts_m, each face pointing out of its cell). Every new face must be another new cell's face, a face (or a
+    triangle of a face, split in its plane) of a kept cell round the hole, or a boundary face of the area (or a
+    triangle of one); every face round the hole must be covered. Same return as `stitch`."""
+    own, nei, start, size, verts = m["owner"], m["neighbour"], m["start"], m["size"], m["verts"]
+    ni = len(nei)
+    keep = ~area
+    new_id = np.cumsum(keep) - 1
+    K = int(keep.sum())
+    P = np.vstack([m["points"], np.asarray(new_pts_m, float).reshape(-1, 3)])
+    # the faces round the hole: whole (key) and split (triangle keys)
+    old_whole: dict[tuple, tuple[int, str, int]] = {}      # key -> (face, "in"|"patch", kept cell | patch)
+    old_tri: dict[tuple, tuple[int, np.ndarray, str, int]] = {}
+    patch_of = np.full(len(own), -1)
+    for pi, p in enumerate(patches):
+        patch_of[p["startFace"]:p["startFace"] + p["nFaces"]] = pi
+    io, inn = area[own[:ni]], area[nei]
+    hole_faces = np.r_[np.flatnonzero(io ^ inn), np.flatnonzero(area[own[ni:]]) + ni]
+    for f in hole_faces.tolist():
+        v = _face(m, f)
+        if f < ni:
+            kept_is_owner = not area[own[f]]
+            src = ("in", int(own[f]) if kept_is_owner else int(nei[f]))
+            vv = v if kept_is_owner else v[::-1]
+        else:
+            src = ("patch", int(patch_of[f]))
+            vv = v
+        old_whole[_keyv(vv)] = (f, src[0], src[1], vv)
+        if len(vv) > 3:
+            for t in split(vv, P):
+                old_tri[_key(t)] = (f, t, src[0], src[1])
+    covered_whole: set[int] = set()
+    covered_tri: dict[int, int] = {}
+    seen: dict[tuple, tuple[int, np.ndarray]] = {}
+    int_rows: list[tuple[int, int, np.ndarray]] = []
+    patch_rows: list[list[tuple[int, np.ndarray]]] = [[] for _ in patches]
+    for ci, faces in enumerate(cells):
+        cid = K + ci
+        for f in faces:
+            k = _keyv(f)
+            if k in seen:
+                c0, f0 = seen.pop(k)
+                int_rows.append((c0, cid, f0))      # c0 < cid: f0 points out of c0
+                continue
+            if k in old_whole:
+                fo, kind, a, vv = old_whole[k]
+                covered_whole.add(fo)
+                if kind == "in":
+                    int_rows.append((int(new_id[a]), cid, vv))
+                else:
+                    patch_rows[a].append((cid, vv))
+                continue
+            if len(f) == 3 and k in old_tri:
+                fo, t, kind, a = old_tri[k]
+                covered_tri[fo] = covered_tri.get(fo, 0) + 1
+                if kind == "in":
+                    int_rows.append((int(new_id[a]), cid, t))
+                else:
+                    patch_rows[a].append((cid, t))
+                continue
+            seen[k] = (cid, f)
+    if seen:
+        # a new cell's face that meets nothing whole (a layer cell's top or stair-step side under the fill): split in
+        # its plane, as the fill's surface split it, and matched triangle by triangle
+        tri_seen: dict[tuple, tuple[int, np.ndarray]] = {}
+        for _k, (cid, f) in list(seen.items()):
+            parts = split(f, P) if len(f) > 3 else [f]
+            for t in parts:
+                tk = _key(t)
+                if tk in tri_seen:
+                    c0, t0 = tri_seen.pop(tk)
+                    lo_c, f_lo = (c0, t0) if c0 < cid else (cid, t)
+                    int_rows.append((lo_c, max(c0, cid), f_lo))
+                elif tk in old_tri:
+                    fo, tt, kind, a = old_tri[tk]
+                    covered_tri[fo] = covered_tri.get(fo, 0) + 1
+                    if kind == "in":
+                        int_rows.append((int(new_id[a]), cid, tt))
+                    else:
+                        patch_rows[a].append((cid, tt))
+                else:
+                    tri_seen[tk] = (cid, t)
+        if tri_seen:
+            raise RuntimeError(f"{len(tri_seen)} face(s) of the new cells meet nothing (the new cells do not close on "
+                               "the cells round them)")
+    for f in hole_faces.tolist():
+        sz_f = int(m["size"][f])
+        if f not in covered_whole and not (sz_f > 3 and covered_tri.get(f, 0) == sz_f - 2):
+            raise RuntimeError("a face round the hole is not covered by the new cells")
+    kept_int = np.flatnonzero(keep[own[:ni]] & keep[nei])
+    rows = [(int(new_id[own[f]]), int(new_id[nei[f]]), None, int(f)) for f in kept_int.tolist()]
+    rows += [(o, n_, v, -1) for o, n_, v in int_rows]
+    rows.sort(key=lambda r: (r[0], r[1]))
+    out_v: list[np.ndarray] = []
+    out_o: list[int] = []
+    out_n: list[int] = []
+    for o, n_, v, f in rows:
+        out_v.append(verts[start[f]:start[f] + size[f]] if f >= 0 else np.asarray(v, np.int64))
+        out_o.append(o)
+        out_n.append(n_)
+    new_patches = []
+    for pi, p in enumerate(patches):
+        s0 = len(out_v)
+        fs = np.arange(p["startFace"], p["startFace"] + p["nFaces"])
+        for f in fs[keep[own[fs]]].tolist():
+            out_v.append(verts[start[f]:start[f] + size[f]])
+            out_o.append(int(new_id[own[f]]))
+        for c, t in patch_rows[pi]:
+            out_v.append(np.asarray(t, np.int64))
+            out_o.append(int(c))
+        new_patches.append({**p, "startFace": s0, "nFaces": len(out_v) - s0})
+    sz = np.array([len(v) for v in out_v], np.int64)
+    V = np.concatenate(out_v).astype(np.int64)
+    used = np.unique(V)
+    remap = np.full(len(P), -1, np.int64)
+    remap[used] = np.arange(len(used))
+    return {"points": P[used], "verts": remap[V], "start": np.r_[0, np.cumsum(sz)[:-1]], "size": sz,
+            "owner": np.asarray(out_o, np.int64), "neighbour": np.asarray(out_n, np.int64), "patches": new_patches,
+            "n_cells": K + len(cells), "kept_cells": K, "n_internal": len(out_n),
+            "point_of_old": remap[:len(m["points"])]}
+
+
+def _keyv(v) -> tuple:
+    return tuple(sorted(int(x) for x in v))
+
+
+def rework_layers(case_dir, where: dict, args: dict, *, wall_points_mm: np.ndarray | None = None,
+                  reach_mm: float | None = None, limit_deg: float = 65.0, threads: int = 1) -> dict:
+    """The layers redone in the area: args n (count), first_mm, growth (each defaults to what the area's stacks
+    have). Border columns are kept point for point; the new stack eases to them; the fill above is redone. Never
+    raises; written only when finished. Same record as `rework`, with "layers" (asked, built: count, first, total)."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    from meshpipeline.engines.bodyfit import band_mend as BM
+    from meshpipeline.engines.bodyfit.hexcore_block import read_boundary
+    t0 = time.monotonic()
+    rec: dict[str, Any] = {"rule": RULE, "tool": "layers", "where": where, "ok": False, "changed": False}
+    pm = Path(case_dir) / "constant" / "polyMesh"
+    try:
+        m = CM.read(case_dir)
+        if m is None:
+            rec["why"] = "the mesh could not be read"
+            return rec
+        patches = read_boundary(pm)
+        kind = CM.kind_of_cells(m)
+        vol, cc = CM.volumes_and_centres(m)
+        picked = area_cells(m, where, cc=cc, wall_points_mm=wall_points_mm, reach_mm=reach_mm)
+        probe = layer_area(m, kind, patches, picked, 0.0)
+        if not len(probe["wall_faces"]):
+            rec["why"] = "the area holds no wall to grow layers on"
+            return rec
+        # what the area's stacks have now
+        P = m["points"]
+        cols = probe["columns"]["points"]
+        nodes = np.unique(np.array([_face(m, f) for f in probe["wall_faces"].tolist()]))
+        counts = np.array([len(cols.get(int(v), [v])) - 1 for v in nodes])
+        firsts = np.array([np.linalg.norm(P[cols[int(v)][1]] - P[int(v)]) * 1000 for v in nodes
+                           if len(cols.get(int(v), [])) > 1])
+        totals = np.array([np.linalg.norm(P[cols[int(v)][-1]] - P[int(v)]) * 1000 for v in nodes
+                           if len(cols.get(int(v), [])) > 1])
+        have = {"count": int(np.median(counts)) if len(counts) else 0,
+                "first_mm": round(float(np.median(firsts)), 6) if len(firsts) else None,
+                "total_mm": round(float(np.median(totals)), 6) if len(totals) else 0.0}
+        n = int(args.get("n") or have["count"] or 0)
+        first = float(args.get("first_mm") or have["first_mm"] or 0.0)
+        if n <= 0 or first <= 0:
+            rec["why"] = "the layers tool needs n and first_mm where the area has no layers to take them from"
+            return rec
+        growth = float(args.get("growth") or _growth_of(have, n, first))
+        H = ladder(n, first, growth)
+        rec["layers"] = {"had": have, "asked": {"n": n, "first_mm": first, "growth": round(growth, 4),
+                                                "total_mm": round(float(H[-1]), 6)}}
+        la = layer_area(m, kind, patches, picked, float(H[-1]))
+        area, reg = regular_area(m, la["area"], (kind == PRISM) & ~np.isin(np.arange(m["n_cells"]), la["col_cells"]),
+                                 patches)
+        if reg.get("pinched_left"):
+            rec["why"] = "the area touches itself at points no cell round them could take out"
+            return rec
+        if not np.all(area[la["col_cells"]]):
+            rec["why"] = "making the area regular would cut a stack halfway"
+            return rec
+        rec["area"] = {"cells_picked": int(picked.sum()), "wall_faces": int(len(la["wall_faces"])),
+                       "layer_cells_redone": int(len(la["col_cells"])), "cells_redone": int(area.sum()),
+                       "regular": reg}
+        no0 = BM.face_non_ortho(m, P, cc)
+        touch = _faces_of(m, area)
+        rec["before"] = {"cells": int(m["n_cells"]), "area_worst_non_ortho": round(float(no0[touch].max()), 3),
+                         "worst_non_ortho": round(float(no0.max()), 3)}
+        lo, hi = cc[area].min(axis=0) * 1000.0, cc[area].max(axis=0) * 1000.0
+        rec["area"]["box_mm"] = [round(float(x), 3) for x in (*lo, *hi)]
+        aim = min(float(limit_deg), max(float(rec["before"]["area_worst_non_ortho"]), TET_FLOOR_DEG))
+        rec["aim_non_ortho"] = round(aim, 3)
+        inner = cc[area] * 1000.0
+        inner_size = edge_size(m, np.flatnonzero(area)) * 1000.0
+        best = None
+        scale = 1.0
+        for _try in range(LOWER_TRIES + 1):
+            NC = new_columns(m, la, area, n, first, growth, scale)
+            Pn = NC["points_mm"] / 1000.0
+            P_ext = np.vstack([P, Pn])
+            lay_cells, tops = column_cells(NC)
+            lay_cells = _orient_cells(P_ext, lay_cells)
+            T_fill = fill_surface(m, area, patches, la, NC, lay_cells, tops, P_ext)
+            for growth_f, algo in FILL_TRIES:
+                t1 = time.monotonic()
+                try:
+                    size_at = graded_size(T_fill, P_ext, None, inner, inner_size, growth=growth_f)
+                    F = fill(P_ext, T_fill, size_at, optimise=True, threads=threads, algorithm=algo)
+                    Pf = np.vstack([Pn, np.asarray(F["points_mm"], float).reshape(-1, 3) / 1000.0])
+                    # the fill numbered its new points after P_ext: they follow the new column points
+                    tet_cells = _orient_cells(np.vstack([P, Pf]), [[t[[1, 2, 3]], t[[0, 3, 2]], t[[0, 1, 3]],
+                                                                    t[[0, 2, 1]]] for t in F["tets"]])
+                    M = stitch_cells(m, patches, area, Pf, lay_cells + tet_cells)
+                except Exception as exc:  # noqa: BLE001 - the next fill is tried; a stack too tall is lowered
+                    rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f,
+                                                        "algorithm": algo,
+                                                        "why": f"{type(exc).__name__}: {exc}"[:200]})
+                    continue
+                mm = {"points": M["points"], "verts": M["verts"], "start": M["start"], "size": M["size"],
+                      "owner": M["owner"], "neighbour": M["neighbour"][:M["n_internal"]], "n_cells": M["n_cells"]}
+                v1, c1 = CM.volumes_and_centres(mm)
+                if np.any(v1 <= 0):
+                    rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f,
+                                                        "algorithm": algo, "why": "a new cell turned inside out"})
+                    continue
+                new_cells = np.zeros(mm["n_cells"], bool)
+                new_cells[M["kept_cells"]:] = True
+                # the fill's own inner points moved where a face is past the aim (the kept cells and every new
+                # layer point pinned: the layers are as built)
+                k3 = np.full(mm["n_cells"], HEX, np.int64)
+                k3[M["kept_cells"] + len(lay_cells):] = TET
+                k3[M["kept_cells"]:M["kept_cells"] + len(lay_cells)] = PRISM
+                only3 = np.zeros(len(mm["neighbour"]), bool)
+                only3[_faces_of(mm, new_cells)] = True
+                over = int((BM.face_non_ortho(mm, mm["points"], c1)[only3] > aim).sum())
+                if 0 < over <= MEND_FACES_MAX:
+                    X3, r3 = BM.mend_points(mm, aim, kind=k3, faces=only3)
+                    if r3.get("changed"):
+                        M["points"] = mm["points"] = X3
+                        v1, c1 = CM.volumes_and_centres(mm)
+                w = float(BM.face_non_ortho(mm, mm["points"], c1)[_faces_of(mm, new_cells)].max())
+                rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f, "algorithm": algo,
+                                                    "area_worst_non_ortho": round(w, 3),
+                                                    "seconds": round(time.monotonic() - t1, 2)})
+                if best is None or w < best[0]:
+                    best = (w, M, mm, NC, len(lay_cells))
+                if w <= aim or (len(rec["tries"]) >= ENOUGH_TRIES and best[0] <= float(limit_deg)):
+                    break
+            if best is not None:
+                break
+            scale *= LOWER_FACTOR
+        if best is None:
+            rec["why"] = "the new layers could not be built in the room the area gives: " + "; ".join(
+                t.get("why", "") for t in rec.get("tries", []))
+            return rec
+        w, M, mm, NC, n_lay = best
+        v1, c1 = CM.volumes_and_centres(mm)
+        no1 = BM.face_non_ortho(mm, mm["points"], c1)
+        new_cells = np.zeros(mm["n_cells"], bool)
+        new_cells[M["kept_cells"]:] = True
+        k1 = CM.kind_of_cells(mm)
+        free = ~NC["pinned"]
+        built_tot = [float(np.linalg.norm(_new_point(NC, mm, M, NC["ids"][v][-1])
+                                          - _new_point(NC, mm, M, NC["ids"][v][0]))) * 1000
+                     for v in NC["nodes"][free].tolist()]
+        rec["layers"]["built"] = {"cells": int(n_lay), "prisms": int((k1[new_cells] == PRISM).sum()),
+                                  "border_nodes_kept": int(NC["pinned"].sum()),
+                                  "total_mm_median": round(float(np.median(built_tot)), 6) if built_tot else 0.0,
+                                  "lowered_to": round(float(scale), 3)}
+        rec["after"] = {"cells": int(mm["n_cells"]), "area_cells": int(new_cells.sum()),
+                        "area_worst_non_ortho": round(float(no1[_faces_of(mm, new_cells)].max()), 3),
+                        "worst_non_ortho": round(float(no1.max()), 3)}
+        rec["outside"] = outside_same(m, area, {**mm, "point_of_old": M["point_of_old"]})
+        if rec["outside"]["cells_changed_outside"] or not rec["outside"]["kept_points_identical"]:
+            rec["why"] = "a cell outside the area changed: not written"
+            return rec
+        if _worse(rec, limit_deg):
+            return rec
+        rec["views"] = area_views(mm, new_cells, no1, c1)
+        write(pm, M)
+        rec.update(ok=True, changed=True, how="layers grown again in the area, the fill above redone")
+        return rec
+    except Exception as exc:  # noqa: BLE001 - local fix, never fatal: the mesh stays exactly as it was
+        logger.warning("local rework (layers): not applied", exc_info=True)
+        rec.update(ok=False, changed=False, why=f"{type(exc).__name__}: {str(exc)[:300]}")
+        return rec
+    finally:
+        rec["seconds"] = round(time.monotonic() - t0, 2)
+
+
+def _new_point(NC: dict, mm: dict, M: dict, pid: int) -> np.ndarray:
+    """A column point (old or new) where it is in the stitched mesh (metres)."""
+    n_old = len(M["point_of_old"])
+    if pid < n_old:
+        return mm["points"][M["point_of_old"][pid]]
+    return NC["points_mm"][pid - n_old] / 1000.0
+
+
+def _growth_of(have: dict, n: int, first: float) -> float:
+    """The growth that keeps the stack's total where it is with n layers from `first` (1.2 when there is none)."""
+    tot = float(have.get("total_mm") or 0.0)
+    if tot <= first * n:
+        return 1.2 if not tot else 1.0
+    lo, hi = 1.0, 3.0
+    for _ in range(60):
+        g = 0.5 * (lo + hi)
+        if float(ladder(n, first, g)[-1]) < tot:
+            lo = g
+        else:
+            hi = g
+    return 0.5 * (lo + hi)
+
+
+def fill_surface(m: dict, area: np.ndarray, patches: list[dict], la: dict, NC: dict,
+                 lay_cells: list[list[np.ndarray]], tops: np.ndarray, P_ext: np.ndarray) -> np.ndarray:
+    """The closed surface the tetrahedra fill: the hole's faces (split into triangles) that no new layer cell covers,
+    and the new layer top."""
+    covered = set()
+    for faces in lay_cells:
+        for f in faces:
+            covered.add(_keyv(f))
+    hole_keys = set()
+    own, nei = m["owner"], m["neighbour"]
+    ni = len(nei)
+    io, inn = area[own[:ni]], area[nei]
+    rows = []
+    for f in np.r_[np.flatnonzero(io ^ inn), np.flatnonzero(area[own[ni:]]) + ni].tolist():
+        v = _face(m, f)
+        hole_keys.add(_keyv(v))
+        if _keyv(v) in covered:
+            continue
+        if f < ni and area[own[f]]:
+            v = v[::-1]
+        tris = split(v, P_ext)
+        if len(v) > 3 and all(_key(t) in covered for t in tris):
+            continue
+        rows += [t for t in tris if _key(t) not in covered]
+    # the new layer cells' faces that meet no other new layer cell and no face round the hole: their tops and the
+    # sides of their stair-steps (a quad split in two, as the stitch splits it)
+    cnt: dict[tuple, int] = {}
+    first: dict[tuple, np.ndarray] = {}
+    for faces in lay_cells:
+        for f in faces:
+            k = _keyv(f)
+            cnt[k] = cnt.get(k, 0) + 1
+            first.setdefault(k, f)
+    for k, c in cnt.items():
+        if c == 1 and k not in hole_keys:
+            rows += split(first[k], P_ext)
+    # a bare wall node with no layers (count 0) leaves its triangles' tops on the wall: those are the hole's own
+    del tops
+    return np.asarray(rows, np.int64).reshape(-1, 3)
+
+
+# =================================================================================================================
+# A BUILD'S REWORKS, WHERE THE MESH IS CHECKED (the hex core's runner hands a case holding REWORK_FILE here)
+# =================================================================================================================
+#: the reworks a build runs on its base build's mesh (written by engineer/routes/hexcore.py beside the copied case)
+REWORK_FILE = "rework_spec.json"
+#: each rework's row and the views of each redone area (read back by the route's measure step)
+RESULTS_FILE = "rework_results.json"
+#: the tools, as the engineer names them
+TOOLS = ("remesh_size", "improve_quality", "layers")
+#: a close-up of an area's edge is drawn this many of the area's cells wide either side
+EDGE_VIEW_CELLS = 8.0
+
+
+def area_views(mm: dict, new_cells: np.ndarray, no: np.ndarray, cc: np.ndarray) -> list[dict]:
+    """The views of a redone area for the checker: the whole area, and close-ups of its edge at the worst face on it
+    and at the point of the edge farthest from there (mm)."""
+    own, nei = mm["owner"], mm["neighbour"]
+    ni = len(nei)
+    c_mm = cc[new_cells] * 1000.0
+    lo, hi = c_mm.min(axis=0), c_mm.max(axis=0)
+    out = [{"what": "the whole redone area", "at_mm": [round(float(x), 3) for x in 0.5 * (lo + hi)],
+            "radius_mm": round(float(0.5 * np.linalg.norm(hi - lo)) * 1.1 + 1e-3, 3)}]
+    border = np.flatnonzero(new_cells[own[:ni]] ^ new_cells[nei])
+    if not len(border):
+        return out
+    fid = np.repeat(np.arange(len(own)), mm["size"])
+    sel = np.isin(fid, border)
+    sums = np.zeros((len(own), 3))
+    np.add.at(sums, fid[sel], mm["points"][mm["verts"][sel]])
+    fc = sums[border] / mm["size"][border][:, None] * 1000.0
+    size = float(np.median(edge_size(mm, np.flatnonzero(new_cells)))) * 1000.0
+    w = int(np.argmax(no[border]))
+    far = int(np.argmax(np.linalg.norm(fc - fc[w], axis=1)))
+    for i, what in ((w, f"the area's edge at its worst face ({float(no[border[w]]):.1f} degrees)"),
+                    (far, "the area's edge on the far side")):
+        out.append({"what": what, "at_mm": [round(float(x), 3) for x in fc[i]],
+                    "radius_mm": round(EDGE_VIEW_CELLS * size, 3)})
+    return out
+
+
+def _where_words(where: dict) -> str:
+    if where.get("faces"):
+        return ", ".join(map(str, where["faces"]))
+    if where.get("box") is not None:
+        return "the box " + ", ".join(f"{float(v):g}" for v in where["box"]) + " mm"
+    if where.get("point") is not None:
+        return (f"{float(where.get('radius_mm') or 0):g} mm round ("
+                + ", ".join(f"{float(v):g}" for v in where["point"]) + ")")
+    return "the area"
+
+
+def _tool_words(tool: str, rec: dict, args: dict) -> str:
+    if tool == "remesh_size":
+        t = rec.get("target_mm") or args.get("size_mm")
+        return f"cells of {float(t):g} mm" if t else "a new size"
+    if tool == "improve_quality":
+        return "better cell shapes at the size it had"
+    if tool == "layers":
+        a = (rec.get("layers") or {}).get("asked") or args
+        bits = [f"{int(a['n'])} layers" if a.get("n") else "layers"]
+        if a.get("first_mm"):
+            bits.append(f"from {float(a['first_mm']):g} mm")
+        if a.get("growth"):
+            bits.append(f"growing {float(a['growth']):g}x")
+        return " ".join(bits)
+    return str(tool)
+
+
+def rework_words(c: dict, rec: dict, base: str) -> str:
+    """A rework's row, in plain words with its numbers."""
+    tw, ww = _tool_words(str(c.get("tool")), rec, c.get("args") or {}), _where_words(c.get("where") or {})
+    if not rec.get("changed"):
+        return f"{tw} in {ww} not done: {rec.get('why') or 'nothing to change'}; that area is as it was in {base}"
+    b, a = rec.get("before") or {}, rec.get("after") or {}
+    o = rec.get("outside") or {}
+    redone = (rec.get("area") or {}).get("cells_redone") or (rec.get("area") or {}).get("cells_picked") or 0
+    words = (f"{tw} in {ww}: {int(redone):,} cells of {base} redone; worst non-orthogonality there "
+             f"{float(b.get('area_worst_non_ortho') or 0):.1f} -> {float(a.get('area_worst_non_ortho') or 0):.1f} "
+             f"degrees; the {int(o.get('kept_cells_after') or 0):,} cells outside are exactly as they were "
+             f"({float(rec.get('seconds') or 0):.0f} s)")
+    lay = (rec.get("layers") or {}).get("built")
+    if lay:
+        words += (f"; {int(lay.get('border_nodes_kept') or 0)} wall points at the edge keep their old stack, the "
+                  "new one eases to it")
+        if float(lay.get("lowered_to") or 1.0) < 1.0:
+            words += f"; the stack was lowered to {float(lay['lowered_to']):.0%} of the asked height to fit the room"
+    return words
+
+
+def _new_errors(before: dict, after: dict) -> str:
+    """What checkMesh finds after a rework that it did not find before (plain words), or ''."""
+    said = []
+    if before.get("mesh_ok", True) and not after.get("mesh_ok"):
+        said.append("the mesh no longer passes: " + ", ".join(after.get("failed_check_names") or ["a check failed"]))
+    if len(after.get("fatal") or []) > len(before.get("fatal") or []):
+        said.append("new fatal defects: " + "; ".join(map(str, (after.get("fatal") or [])[:3])))
+    elif int(after.get("failed_checks") or 0) > int(before.get("failed_checks") or 0) and not said:
+        said.append(f"{int(after['failed_checks'])} checks fail against {int(before.get('failed_checks') or 0)} before")
+    return "; ".join(said)
+
+
+def run_reworks(workspace, *, bashrc: str) -> dict:
+    """The reworks in workspace/REWORK_FILE run on the case's mesh one after another, each checked with checkMesh
+    and undone when the check finds an error it did not find before; then the mesh's quality record written as a
+    build writes it. A rework that cannot finish never ends the run: its area stays as it was and its row says why."""
+    import json
+    import shutil
+
+    from meshpipeline.engines import cell_census as CC
+    from meshpipeline.engines.bodyfit import plan as PL
+    from meshpipeline.engines.bodyfit import runner as R
+    from meshpipeline.engines.bodyfit.foam_exec import check_mesh
+    from meshpipeline.engines.cfd_cell_measures import kind_volume_shares
+    from meshpipeline.sandbox.safe_exec import describe_native_result
+    ws = Path(workspace)
+    t0 = time.monotonic()
+    spec = json.loads((ws / REWORK_FILE).read_text())
+    base = str(spec.get("base") or "the base build")
+    limit = float(spec.get("limit_deg") or 65.0)
+    pm = ws / "constant" / "polyMesh"
+    try:
+        q0 = json.loads((ws / R.QUALITY_FILE).read_text())
+    except (OSError, ValueError):
+        q0 = {}
+    # the base checked again here, by the same checkMesh that checks each rework (the record that came with the
+    # case may be another machine's)
+    (ws / R.QUALITY_FILE).unlink(missing_ok=True)
+    now = check_mesh(ws, bashrc=bashrc)
+    rows: list[dict] = []
+    views: list[dict] = []
+    keep = ws / "_rework_keep"
+    todo = list(spec.get("reworks") or [])
+    if not now.get("cells"):
+        # no checkMesh here: no rework can be checked, so none is tried and the mesh is the base's
+        for c in todo:
+            rows.append({"id": c.get("id"), "op": "rework", "done": False,
+                         "note": rework_words(c, {"why": "checkMesh could not run where the mesh is, so the rework "
+                                                         "could not be checked"}, base)})
+        todo = []
+        now = q0
+    for c in todo:
+        tool, where, args = str(c.get("tool") or ""), dict(c.get("where") or {}), dict(c.get("args") or {})
+        wp = np.asarray(c["wall_points_mm"], float) if c.get("wall_points_mm") else None
+        shutil.rmtree(keep, ignore_errors=True)
+        shutil.copytree(pm, keep)
+        try:
+            if tool == "layers":
+                rec = rework_layers(ws, where, args, wall_points_mm=wp, reach_mm=c.get("reach_mm"), limit_deg=limit)
+            else:
+                rec = rework(ws, where, tool, args, wall_points_mm=wp, reach_mm=c.get("reach_mm"), limit_deg=limit)
+        except Exception as exc:  # noqa: BLE001 - local fix, never fatal (rework itself never raises; belt and braces)
+            rec = {"ok": False, "changed": False, "why": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        if rec.get("changed"):
+            (ws / R.QUALITY_FILE).unlink(missing_ok=True)
+            q1 = check_mesh(ws, bashrc=bashrc)
+            new = _new_errors(now, q1)
+            if new:
+                shutil.rmtree(pm, ignore_errors=True)
+                shutil.copytree(keep, pm)
+                rec.update(ok=False, changed=False, why=f"checkMesh found what it did not before ({new}), so it was "
+                                                       "undone")
+            else:
+                now = q1
+                rec["checkmesh"] = {k: q1.get(k) for k in ("mesh_ok", "max_non_ortho", "max_skewness",
+                                                            "failed_checks")}
+                views += [{**v, "rework": c.get("id"), "tool": tool} for v in rec.get("views") or []]
+        shutil.rmtree(keep, ignore_errors=True)
+        rows.append({"id": c.get("id"), "op": "rework", "done": bool(rec.get("changed")),
+                     "note": rework_words(c, rec, base),
+                     "record": {k: rec.get(k) for k in ("tool", "area", "before", "after", "outside", "layers",
+                                                        "checkmesh", "seconds", "why") if rec.get(k) is not None}})
+    # the mesh's record, as a build writes it: the check, the layer census, the kinds
+    (ws / R.QUALITY_FILE).unlink(missing_ok=True)
+    q = {**q0, **(check_mesh(ws, bashrc=bashrc) if todo else now)}
+    pspec = PL.read_spec(ws) or {}
+    try:
+        q.update(R._census(ws, [str(pspec.get("wall_name") or "wall")], int(pspec.get("layers") or 0),
+                           pspec.get("first_m")))
+    except Exception:  # noqa: BLE001 - the census is figures; the mesh stands without them
+        logger.warning("rework: layer census failed", exc_info=True)
+    q["cell_census"] = CC.census(q)
+    vshare = kind_volume_shares(ws)
+    if vshare:
+        q["cell_census_volume_pct"] = vshare
+    q.setdefault("bodyfit", {})
+    q["bodyfit"] = {**(q.get("bodyfit") or {}), "reworked": {"base": base, "rows": [r["note"] for r in rows]}}
+    try:
+        R.export_volume_vtk(ws, bashrc=bashrc)
+    except Exception:  # noqa: BLE001 - an export never loses a mesh
+        logger.warning("rework: foamToVTK failed", exc_info=True)
+    (ws / R.QUALITY_FILE).write_text(json.dumps(q, default=str))
+    (ws / RESULTS_FILE).write_text(json.dumps({"base": base, "rows": rows, "views": views}, default=str))
+    try:
+        record = json.loads((ws / R.REPORT_FILE).read_text())
+    except (OSError, ValueError):
+        record = {}
+    record["rework"] = {"base": base, "rows": rows, "seconds": round(time.monotonic() - t0, 1)}
+    record["built"] = {"route": "rework", "cells": q.get("cells")}
+    (ws / R.REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+    out = describe_native_result(returncode=0, args=[R.MODULE], stage="bodyfit",
+                                 output="\n".join(r["note"] for r in rows))
+    out.update(quality=q, bodyfit=record, timing={"total_s": round(time.monotonic() - t0, 1)})
+    return out

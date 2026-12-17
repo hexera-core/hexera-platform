@@ -209,3 +209,167 @@ def test_tmp96_an_unknown_tool_or_an_empty_area_is_said(tmp_path):
     assert "not a hex core rework tool" in LR.rework(tmp_path, {"box": [0, 0, 0, 20, 20, 20]}, "twist", {})["why"]
     assert "no cell" in LR.rework(tmp_path, {"box": [500, 500, 500, 600, 600, 600]}, "remesh_size",
                                   {"size_mm": 1.0})["why"]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# the layers redone in the area (part 2)
+# ---------------------------------------------------------------------------------------------------------------
+def _stack_at(case: Path, x_mm: float, y_mm: float) -> tuple[int, float, float]:
+    """(layers, first height mm, total mm) of the wall face nearest (x, y) on the floor."""
+    from meshpipeline.engines.bodyfit.hexcore_block import read_boundary
+    m = CM.read(case)
+    wall = next(p for p in read_boundary(case / "constant" / "polyMesh") if p["name"] == "wall")
+    wf = np.arange(wall["startFace"], wall["startFace"] + wall["nFaces"])
+    P = m["points"] * 1000.0
+    fc = np.array([P[LR._face(m, f)].mean(axis=0) for f in wf])
+    f = int(wf[np.argmin(np.linalg.norm(fc[:, :2] - [x_mm, y_mm], axis=1))])
+    C = LR.columns(m, CM.kind_of_cells(m), np.array([f]))
+    v = int(LR._face(m, f)[0])
+    h = [float(np.linalg.norm(P[p] - P[v])) for p in C["points"][v]]
+    return len(C["cells"][f]), h[1], h[-1]
+
+
+@pytest.mark.parametrize("args, layers", [({"n": 3, "first_mm": 0.1, "growth": 1.6}, 3),
+                                          ({"n": 5}, 5),
+                                          ({"n": 2, "first_mm": 0.6}, 2)])
+def test_tmp96_layers_redone_in_the_area_keep_every_cell_outside(tmp_path, args, layers):
+    _layered_box(tmp_path)
+    assert _stack_at(tmp_path, 20, 20)[0] == 3
+    rec = LR.rework_layers(tmp_path, {"point": [20, 20, 1], "radius_mm": 16}, args)
+    assert rec["ok"] and rec["changed"], rec.get("why")
+    assert rec["outside"]["cells_changed_outside"] == 0 and rec["outside"]["kept_points_identical"]
+    assert rec["area"]["layer_cells_redone"] > 0
+    v = _valid(tmp_path)
+    assert all(v[k] for k in ("positive", "closed", "pointing", "upper", "unique_faces")), v
+    assert v["volume"] == pytest.approx(40 * 40 * 20 * 1e-9, rel=1e-9)
+    n, first, total = _stack_at(tmp_path, 20, 20)
+    assert n == layers
+    if "first_mm" in args:
+        assert first == pytest.approx(args["first_mm"], rel=1e-6)
+    else:                                       # the count changed at the stack's own height
+        assert total == pytest.approx(3.0, rel=1e-6)
+    # far from the area the stack is the old one, point for point
+    assert _stack_at(tmp_path, 3, 3) == pytest.approx((3, 0.6, 3.0))
+    # never worse inside the area than it was, past the limit
+    assert rec["after"]["area_worst_non_ortho"] <= max(rec["before"]["area_worst_non_ortho"], 65.0)
+
+
+def test_tmp96_a_count_change_nests_the_new_levels_in_the_old_at_the_border():
+    pat = LR.level_pattern(np.array([0.0, 0.2, 0.7, 1.7]), 5)
+    assert pat["kind"] == "split" and sum(pat["split"]) == 5 and pat["split"][2] == 3   # the thickest split most
+    assert pat["new_pos"] == [0, 1, 2, 5]
+    first_row = LR.eased_heights(np.array([0.0, 0.2, 0.7, 1.7]), LR.ladder(5, 0.2, 1.2), 1, pat)
+    assert first_row[[0, 1, 2, 5]] == pytest.approx([0.0, 0.2, 0.7, 1.7])       # every old level still there
+    down = LR.level_pattern(np.array([0.0, 0.2, 0.7, 1.7]), 2)
+    assert down["kind"] == "keep" and down["keep"] == [0, 2, 3]                    # the thinnest pair merged
+
+
+def test_tmp96_layers_where_the_area_holds_no_wall_are_said(tmp_path):
+    _layered_box(tmp_path)
+    before = _hash(tmp_path)
+    rec = LR.rework_layers(tmp_path, {"point": [20, 20, 16], "radius_mm": 2}, {"n": 4})
+    assert not rec["ok"] and not rec["changed"] and "no wall" in rec["why"]
+    assert _hash(tmp_path) == before
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# a build's reworks in a row, where the mesh is checked (run_reworks; checkMesh stood in for)
+# ---------------------------------------------------------------------------------------------------------------
+def _spec_case(case: Path, reworks: list[dict]) -> None:
+    import json
+    _layered_box(case)
+    (case / LR.REWORK_FILE).write_text(json.dumps({"base": "b1", "reworks": reworks, "limit_deg": 65}))
+    (case / "mesh_quality.json").write_text(json.dumps({"mesh_ok": True, "fatal": [], "failed_checks": 0,
+                                                        "cells": 1777}))
+
+
+def _fake_check(monkeypatch, verdicts: list[dict]):
+    import meshpipeline.engines.bodyfit.foam_exec as FE
+    import meshpipeline.engines.bodyfit.runner as RN
+    calls = []
+
+    def check(ws, **_k):
+        calls.append(ws)
+        return dict(verdicts[min(len(calls), len(verdicts)) - 1])
+    monkeypatch.setattr(FE, "check_mesh", check)
+    monkeypatch.setattr(RN, "export_volume_vtk", lambda *a, **k: None)
+    monkeypatch.setattr(RN, "_census", lambda *a, **k: {"layers_mean": 3.0})
+    return calls
+
+
+def test_tmp96_a_builds_reworks_run_in_a_row_and_say_each_with_its_numbers(tmp_path, monkeypatch):
+    import json
+    _spec_case(tmp_path, [{"id": "c7", "tool": "layers", "where": {"point": [20, 20, 1], "radius_mm": 16},
+                           "args": {"n": 5}},
+                          {"id": "c8", "tool": "move_nodes", "where": {"box": [0, 0, 0, 5, 5, 5]}}])
+    calls = _fake_check(monkeypatch, [{"mesh_ok": True, "fatal": [], "failed_checks": 0, "max_non_ortho": 60.0,
+                                       "cells": 1777}])
+    out = LR.run_reworks(tmp_path, bashrc="/none")
+    assert out["rc"] == 0 and out["quality"]["bodyfit"]["reworked"]["base"] == "b1"
+    got = json.loads((tmp_path / LR.RESULTS_FILE).read_text())
+    rows = {r["id"]: r for r in got["rows"]}
+    assert rows["c7"]["done"] and "5 layers" in rows["c7"]["note"] and "exactly as they were" in rows["c7"]["note"]
+    assert not rows["c8"]["done"] and "not a hex core rework tool" in rows["c8"]["note"]
+    assert "that area is as it was in b1" in rows["c8"]["note"]
+    assert {v["rework"] for v in got["views"]} == {"c7"} and len(got["views"]) == 3     # the whole area, two edges
+    assert len(calls) == 3                       # the base, after the rework that changed the mesh, at the end
+    q = json.loads((tmp_path / "mesh_quality.json").read_text())
+    assert q["bodyfit"]["reworked"]["base"] == "b1" and q["layers_mean"] == 3.0
+    assert _stack_at(tmp_path, 20, 20)[0] == 5
+
+
+def test_tmp96_a_rework_checkmesh_fails_is_undone_and_said(tmp_path, monkeypatch):
+    import json
+    _spec_case(tmp_path, [{"id": "c7", "tool": "layers", "where": {"point": [20, 20, 1], "radius_mm": 16},
+                           "args": {"n": 5}}])
+    before = _hash(tmp_path)
+    ok = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 1777}
+    _fake_check(monkeypatch, [ok, {"mesh_ok": False, "fatal": ["negative volume cells"], "failed_checks": 1,
+                                   "failed_check_names": ["negative volume cells"], "cells": 1800}, ok])
+    LR.run_reworks(tmp_path, bashrc="/none")
+    row = json.loads((tmp_path / LR.RESULTS_FILE).read_text())["rows"][0]
+    assert not row["done"] and "undone" in row["note"] and "negative volume" in row["note"]
+    assert _hash(tmp_path) == before
+
+
+def test_tmp96_where_checkmesh_cannot_run_no_rework_is_tried_and_that_is_said(tmp_path, monkeypatch):
+    import json
+    _spec_case(tmp_path, [{"id": "c7", "tool": "layers", "where": {"point": [20, 20, 1], "radius_mm": 16},
+                           "args": {"n": 5}}])
+    before = _hash(tmp_path)
+    calls = _fake_check(monkeypatch, [{"mesh_ok": False, "fatal": [], "failed_checks": 0}])   # an empty log
+    out = LR.run_reworks(tmp_path, bashrc="/none")
+    row = json.loads((tmp_path / LR.RESULTS_FILE).read_text())["rows"][0]
+    assert not row["done"] and "checkMesh could not run" in row["note"] and "as it was in b1" in row["note"]
+    assert _hash(tmp_path) == before and len(calls) == 1 and out["rc"] == 0
+    assert json.loads((tmp_path / "mesh_quality.json").read_text())["cells"] == 1777       # the base's record
+
+
+def test_tmp96_a_hole_in_two_parts_is_filled_part_by_part():
+    """Two closed boxes side by side (a ball reaching both sides of a thin wing) and a box with a box inside it (an
+    area round a whole small body): each region gets its own volume, the inner box a cavity."""
+    def box(lo, hi, flip=False):
+        x0, y0, z0 = lo
+        x1, y1, z1 = hi
+        P = np.array([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                      [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], float)
+        quads = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+        T = np.array([t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))])
+        return P, (T[:, ::-1] if flip else T)
+    P1, T1 = box((0, 0, 0), (10, 10, 2))
+    P2, T2 = box((0, 0, 5), (10, 10, 7), flip=True)          # one shell turned the other way: orientation is not used
+    P = np.vstack([P1, P2]) / 1000.0
+    T = np.vstack([T1, T2 + 8])
+    regions = LR.regions_of(P * 1000.0, T)
+    assert len(regions) == 2 and all(not cav for _o, cav in regions)
+    F = LR.fill(P, T, lambda x: np.full(len(x), 2.0))
+    vol = np.abs(LR._tet_volume(np.vstack([P * 1000.0, F["points_mm"]]), F["tets"])).sum()
+    assert vol == pytest.approx(2 * 10 * 10 * 2, rel=1e-6)
+    Pi, Ti = box((3, 3, 0.5), (7, 7, 1.5))
+    P = np.vstack([P1, Pi]) / 1000.0
+    T = np.vstack([T1, Ti + 8])
+    (outer, cav), = LR.regions_of(P * 1000.0, T)
+    assert len(cav) == 1
+    F = LR.fill(P, T, lambda x: np.full(len(x), 2.0))
+    vol = np.abs(LR._tet_volume(np.vstack([P * 1000.0, F["points_mm"]]), F["tets"])).sum()
+    assert vol == pytest.approx(10 * 10 * 2 - 4 * 4 * 1, rel=1e-6)
