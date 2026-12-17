@@ -187,11 +187,57 @@ def _published_volume(ws: Path, volume_path: str | None) -> str | None:
     #
     # Absence is a real, stated state; a stand-in path is not.
     if not full.is_file():
-        logger.warning("manifest: volume %r is not a file in %s - none published (it was most "
-                       "likely left behind to get the archive home; see return_scope.json)",
-                       p.name, ws)
+        logger.warning("manifest: volume %r is not a file in %s - none published (%s)",
+                       p.name, ws, _why_no_volume(ws, p.name))
         return None
     return volume_path
+
+
+def _why_no_volume(ws: Path, name: str) -> str:
+    """What THIS workspace's own records say about a volume whose path has no file behind it.
+
+    THE WARNING ABOVE USED TO ASSERT ONE CAUSE FOR EVERY ABSENCE - "it was most likely left behind
+    to get the archive home; see return_scope.json" - and that cause is real but it is not the only
+    one, and the file it names is often not written at all.
+
+    MEASURED, job 79e1a3e4, 2026-12-16. The coolant interior was 2,312,113,568 bytes at
+    `VTK/fluid/decomposed_0/internal.vtu`. It was cut, six pictures were drawn from it, the slab
+    reduction was REFUSED because the interior holds 87,199,253 cells against the 10,000,000 that
+    aid will clip inside one heartbeat, and then `native._drop_cut_volume` deleted it on purpose.
+    The engine recorded all of that under `review.cuts_render.volume_dropped`. There is no
+    `return_scope.json` in that workspace at all, so the warning sent a reader to a file that does
+    not exist and told them the transfer budget did something it never did. A diagnostic that names
+    the wrong cause is worse than one that names none: it ends the search in the wrong file.
+
+    SO THIS READS THE RECORD INSTEAD OF GUESSING. The prune writes `left_out` naming every file it
+    gave up, so its record either names this one or it does not, and either answer is informative.
+    Where the prune is not the cause, the reason is in the engine's own report under whatever that
+    engine calls it, and saying so beats inventing a cause this generic writer cannot know.
+    """
+    from meshpipeline.engines.return_scope import RETURN_SCOPE_FILE
+
+    scope = ws / RETURN_SCOPE_FILE
+    if not scope.is_file():
+        return (f"no {RETURN_SCOPE_FILE} is on disk, so the archive budget did not take it - the "
+                "engine's own report records why it is gone")
+    try:
+        record = json.loads(scope.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return f"{RETURN_SCOPE_FILE} is on disk but unreadable, so why it is gone is unrecorded"
+    if not isinstance(record, dict):
+        return f"{RETURN_SCOPE_FILE} is on disk but is not a record, so why is unrecorded"
+    for entry in record.get("left_out") or ():
+        if not isinstance(entry, dict):
+            continue
+        if Path(str(entry.get("file") or "")).name != name:
+            continue
+        size = entry.get("bytes")
+        if isinstance(size, int):
+            return (f"left behind to get the archive home, {size:,} bytes, recorded in "
+                    f"{RETURN_SCOPE_FILE}")
+        return f"left behind to get the archive home, recorded in {RETURN_SCOPE_FILE}"
+    return (f"{RETURN_SCOPE_FILE} is on disk and does not name it, so the archive budget is not "
+            "why - the engine's own report records that")
 
 
 def _published_surface(ws: Path, name: str = "mesh.msh") -> str | None:
