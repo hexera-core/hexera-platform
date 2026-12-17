@@ -311,8 +311,11 @@ def test_tmp96_a_builds_reworks_run_in_a_row_and_say_each_with_its_numbers(tmp_p
     assert rows["c7"]["done"] and "5 layers" in rows["c7"]["note"] and "exactly as they were" in rows["c7"]["note"]
     assert not rows["c8"]["done"] and "not a hex core rework tool" in rows["c8"]["note"]
     assert "that area is as it was in b1" in rows["c8"]["note"]
-    assert {v["rework"] for v in got["views"]} == {"c7"} and len(got["views"]) == 3     # the whole area, two edges
-    assert len(calls) == 3                       # the base, after the rework that changed the mesh, at the end
+    # the whole area, two edges, and where the new stack meets the kept ones (a few stack heights across)
+    assert {v["rework"] for v in got["views"]} == {"c7"} and len(got["views"]) == 4
+    assert "kept ones" in got["views"][3]["what"] and got["views"][3]["radius_mm"] < got["views"][0]["radius_mm"]
+    assert np.load(tmp_path / LR.MADE_FILE).max() == 1                    # the cells c7 made, for the edge picture
+    assert len(calls) == 2                       # the base (on a copy), after the rework that changed the mesh
     q = json.loads((tmp_path / "mesh_quality.json").read_text())
     assert q["bodyfit"]["reworked"]["base"] == "b1" and q["layers_mean"] == 3.0
     assert _stack_at(tmp_path, 20, 20)[0] == 5

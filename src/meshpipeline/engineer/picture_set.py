@@ -118,7 +118,8 @@ def spots(scene, mesh, lines: list[dict[str, Any]], measured: dict[str, Any], *,
         # as a cut through the flow mesh, so the layers and the cells running on across it show
         add({"kind": "reworked area", "why": f"{v.get('what')} ({v.get('tool')}, rework {v.get('rework')})",
              "at_mm": v["at_mm"], "radius_mm": v["radius_mm"], "label": [], "mark": False,
-             "cut": _cut_through(scene, v["at_mm"], float(v["radius_mm"]))})
+             "cut": {**_cut_through(scene, v["at_mm"], float(v["radius_mm"])),
+                     **({"rework_index": int(v["rework_index"])} if v.get("rework_index") else {})}})
     worst = list((f.get("bad_elements") or {}).get("worst") or [])
     if (f.get("bad_elements") or {}).get("cfd"):
         # A HEX CORE MESH: its worst cells by checkMesh's measures (no element shape figure there)
@@ -349,7 +350,8 @@ def draw(scene, mesh, items: list[dict[str, Any]], cut=None) -> tuple[bytes, lis
             cap["at_mm"] = [round(float(v), 3) for v in it["at_mm"]]
             cap["radius_mm"] = round(float(it["radius_mm"]), 4)
         for key in ("colour_scale", "labels_shown", "highlights_hidden", "edges", "outlined", "cut", "cells_cut",
-                    "layer_cells_cut", "past_limit", "how", "cad_line", "note"):
+                    "layer_cells_cut", "redone_cells_cut", "area_edge_faces_cut", "past_limit", "how", "cad_line",
+                    "note"):
             if info.get(key):
                 cap[key] = info[key]
         captions.append(cap)
