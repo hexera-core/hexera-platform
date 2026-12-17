@@ -5,7 +5,7 @@
 
 Job 79e1a3e4, the two-region cold plate, measured 2026-12-16: checkMesh wrote thirteen poor-cell
 sets and the viewer served twelve. The one left out is the coolant's concave cells - 1,339,131 of
-them against 205,214 underdetermined cells and 82,041 low-weight faces, the two largest that DID
+them against 82,041 low-weight faces and 71,529 under-determined cells, the two largest that DID
 draw - because its own surface is 6,834,655 polygons in a 293,946,010-byte file, past every
 budget this product has measured (settings/viewer_limits: ~92 B of VRAM per drawn polygon, 1.9 M
 polygons verified on one page in a real browser; this set alone would want 628.8 MB).

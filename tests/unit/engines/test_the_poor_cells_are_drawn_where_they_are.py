@@ -205,14 +205,25 @@ def test_the_true_size_is_the_members_and_not_the_surface(tmp_path, monkeypatch)
 
 def test_a_set_whose_count_nothing_published_says_so_rather_than_inventing_one(tmp_path,
                                                                               monkeypatch):
-    """`nonOrthoFaces` has no per-region count in the manifest - nothing writes one. A set of
-    those that could not be drawn is still listed, with no member count, and says as much."""
+    """`nonOrthoFaces` has no per-region count in the manifest - nothing writes one, which was
+    grepped: foam_exec's `_REGION` patterns and both manifest producers carry `max_non_ortho` and
+    `avg_non_ortho` and no count of the faces. A set of those that could not be drawn is still
+    listed, with no member count, and says as much.
+
+    AND IT MAY NOT SAY IT WAS COUNTED. Both halves of this sentence used to end "so this set is
+    counted and not drawn". On the plate's concave cells that is true. On this one nothing counted
+    anything: there is no `members` key, so the roster chip beside the row is blank, and a row
+    that claims a count while showing none is a sentence that is honest on one job and false on
+    the next. 10 of foam_exec.POOR_SETS' 16 reach here, `nonOrthoFaces` among them - the set most
+    likely to BE the one over the budget on a mesh that failed the non-orthogonality check."""
     monkeypatch.setattr(V, "POOR_MAX_TRIANGLES", SLAB_POLYS - 1)
     _set_file(tmp_path, "solid", "nonOrthoFaces")
     _manifest(tmp_path, region="solid", concave_cells=4)
     rec = V._poor_rows(tmp_path)[1][0]
     assert "members" not in rec and "counts" not in rec
-    assert "the manifest records" in rec["reason"]
+    assert "publishes no count of its members" in rec["reason"], rec["reason"]
+    assert "counted" not in rec["reason"], (
+        f"nothing counted this set and the row shows no number: {rec['reason']!r}")
     assert rec["surface_faces"] == SLAB_POLYS
 
 

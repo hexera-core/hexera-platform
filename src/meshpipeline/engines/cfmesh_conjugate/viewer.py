@@ -406,10 +406,18 @@ def _poor_rows(ws: Path) -> tuple[list[dict], list[dict]]:
     THE SECOND RETURN IS THE POINT. An undrawn set used to be a log line and nothing else: the
     payload carried 12 of this plate's 13 sets and the roster listed 12, so the single largest
     quality finding in the delivered mesh - 1,339,131 concave cells in the coolant, against
-    82,041 low-weight faces and 205,214 underdetermined cells that both drew - was the only one a
+    82,041 low-weight faces and 71,529 under-determined cells that both drew - was the only one a
     reader could not see and the only one the panel did not mention. These rows carry the set's
     name, its TRUE member count from the manifest, the size of the surface that could not be
     drawn, and why, so `render.mesh_facts.parts` can list it beside the twelve that drew.
+
+    THOSE TWO COMPARISONS ARE MEMBER COUNTS, and that sentence said 205,214 until it was checked
+    against the thing it is about. 205,214 is the POLYGON count in
+    `poor_cells/fluid/underdeterminedCells.vtp`'s own header; checkMesh's log for the same run
+    says "Writing 71529 under-determined cells to set underdeterminedCells" and the manifest
+    carries 71,529 under `small_determinant_cells`. Publishing the first as a count of bad cells
+    is the exact error the rest of this function exists to prevent, so it is worth saying that
+    this docstring made it: a set's file is its BOUNDARY, and nothing about it is a member count.
     """
     import json
 
@@ -435,11 +443,24 @@ def _poor_rows(ws: Path) -> tuple[list[dict], list[dict]]:
         members = _true_members(man, region, stem)
         if members:
             rec["counts"], rec["members"] = members
-        size = (f"{rec['members']:,} {rec['counts']}" if members
-                else "more members than the manifest records")
-        rec["reason"] = (
-            f"{size}: their surface is {polys:,} polygons, past the {POOR_MAX_TRIANGLES:,} a "
-            "highlight may draw, so this set is counted and not drawn")
+        # AND THE SENTENCE MAY ONLY CLAIM A COUNT WHEN THERE IS ONE. Both halves ended
+        # "so this set is counted and not drawn", which is true of the plate's concave cells and
+        # FALSE of every set the manifest publishes no count for - 10 of foam_exec.POOR_SETS' 16,
+        # `nonOrthoFaces` among them, which is the set most likely to be the one over the budget
+        # on a mesh that failed the non-orthogonality check. Nothing counts those: `_true_members`
+        # returns None, no `members` key is set, and the roster chip beside the row is blank. A
+        # row that says it was counted and shows no number is the reader's problem, not a fact.
+        # "more members than the manifest records" read as a comparison against a number the
+        # manifest has, too, where the truth is that it has none.
+        reason_tail = (f"their surface is {polys:,} polygons, past the {POOR_MAX_TRIANGLES:,} a "
+                       "highlight may draw, so this set is ")
+        if members:
+            size = f"{rec['members']:,} {rec['counts']}"
+            rec["reason"] = f"{size}: {reason_tail}counted and not drawn"
+        else:
+            size = "no published count of its members"
+            rec["reason"] = (f"{reason_tail}not drawn, and the manifest publishes no count of "
+                             "its members to show in the picture's place")
         omitted.append(rec)
         logger.info("conjugate viewer: %s is %s polygons by its own header, past %s - not drawn, "
                     "listed as %s", rec["name"], format(polys, ","),
