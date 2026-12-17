@@ -304,8 +304,15 @@ def test_the_moved_contracts_keep_their_field_names():
 
     assert set(Criterion.__dataclass_fields__) == {
         "key", "label", "op", "threshold", "gating", "rationale", "evidence_url"}
+    # `says` (2026-12-16): what a PASSED gate is published as on THIS run, when one fixed `proves`
+    # would claim more than the check established. Declared here because this test is what makes a
+    # field addition to the gate contract explicit - job 79e1a3e4's plate failed five checkMesh
+    # checks per region and published "Both the coolant and the metal clear the quality bars this
+    # engine requires" as an affirmative tick. It is read ONLY at the publication site
+    # (gates.passed_statement, called from pipeline/executor); `run_gates` never calls it, so no
+    # gate's verdict can depend on it.
     assert set(GateSpec.__dataclass_fields__) == {"key", "check", "blocking", "section", "proves",
-                                                  "cause"}
+                                                  "cause", "says"}
     assert set(GateCtx.__dataclass_fields__) == {
         "workspace", "engine", "domain", "intake_patches", "engine_params", "manifest"}
     assert {"name", "validation_axis", "guidance", "requires", "visual_only"} <= set(

@@ -89,6 +89,49 @@ class GateSpec:
     # sentence for every gate. A check whose branches mean different things returns a
     # GateFeedback naming its own cause; this is the cause for everything else it rejects.
     cause: str = ""
+    # ...AND WHAT IT PROVED ON *THIS* RUN, when a fixed sentence would claim more than the check
+    # established. `proves` is one string for every mesh this gate ever passes, which is right for
+    # a gate whose pass means one thing - but a gate with a branch that passes WITHOUT measuring
+    # (`flowable` on a part that declared no ports) or whose bars cover less than its words say
+    # (`quality_floor`, whose only hard mesh bar is fatal topology) publishes a tick a customer
+    # reads as evidence for something nobody checked.
+    #
+    # MEASURED, job 79e1a3e4 (2026-12-16), the 279,286,964-cell Corintis plate: its own manifest
+    # carries `checkmesh_verdict: "failed"` with five named failed checks on the coolant and five
+    # on the metal, and both of those gates PASSED - so the page carried "Both the coolant and the
+    # metal clear the quality bars this engine requires" and "The coolant has a way in and a way
+    # out, with faces behind both" over a record saying `coolant_flowable: false`.
+    #
+    # IT NEVER CHANGES A VERDICT. `run_gates` does not call it; only the publication site does
+    # (pipeline/executor, through `passed_statement`). A gate that returns True still passes, and
+    # a gate that returns False is still refused with its own feedback - what this changes is only
+    # what the tick SAYS.
+    says: Callable[[GateCtx], str] | None = None
+
+
+#: What a passed gate is published as when its own `says` could not say. Deliberately NOT the
+#: gate's `proves`: falling back to the affirmative sentence is exactly the over-claim `says`
+#: exists to stop, and a check whose statement crashed has established nothing it can be quoted on.
+UNSTATED = "The {key} check passed; what it establishes could not be stated for this run"
+
+
+def passed_statement(gate: GateSpec, ctx: GateCtx) -> str:
+    """The sentence a PASSED gate is published to the customer under, for this run.
+
+    `GateSpec.says` when the gate declares one - a gate whose pass means different things on
+    different runs says which - else its fixed `proves`, else its key. A `says` that raises is a
+    defect in the statement and never in the mesh, so it is logged and the gate is published as
+    UNSTATED rather than as the sentence it could not stand behind.
+    """
+    if gate.says is None:
+        return gate.proves or gate.key
+    try:
+        said = str(gate.says(ctx) or "").strip()
+    except Exception:   # noqa: BLE001 - a statement that crashed must not fail a sound mesh
+        logger.exception("gate %r: its own statement crashed - publishing it as unstated",
+                         gate.key)
+        said = ""
+    return said or UNSTATED.format(key=gate.key)
 
 
 def run_gates(gates: tuple, ctx: GateCtx, on_result=None) -> tuple[bool, str, str]:
@@ -112,4 +155,5 @@ def run_gates(gates: tuple, ctx: GateCtx, on_result=None) -> tuple[bool, str, st
     return True, "", ""
 
 
-__all__ = ["GateCtx", "GateFeedback", "GateSpec", "cause_of", "facts_of", "refuse", "run_gates"]
+__all__ = ["UNSTATED", "GateCtx", "GateFeedback", "GateSpec", "cause_of", "facts_of",
+           "passed_statement", "refuse", "run_gates"]

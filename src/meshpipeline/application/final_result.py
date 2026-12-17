@@ -1038,6 +1038,8 @@ def _render_outcome(fr: FinalResult) -> str:
                          if kinds == {MEASURED_VERDICT} else
                          "Delivered with a stated caveat:" if kinds == {REVIEW_INCONCLUSIVE} else
                          "Delivered with the reviewer's concerns:" if kinds == {REVIEW_CONCERNS}
+                         else "Delivered with what checkMesh said about it:"
+                         if kinds == {MESH_QUALITY_SHORT}
                          else "Delivered with a note on its narrowest gaps:"
                          if kinds and kinds <= {NARROW_PASSAGES, _RESOLUTION_SHORT}
                          else "Delivered with a note on its size:"
@@ -1090,6 +1092,8 @@ def _render_outcome(fr: FinalResult) -> str:
                     lines.extend(_narrow_passage_lines(c))
                 elif kind == PHYSICAL_SCALE:
                     lines.extend(_physical_scale_lines(c))
+                elif kind == MESH_QUALITY_SHORT:
+                    lines.extend(_mesh_quality_lines(c))
                 elif kind in (_RESOLUTION_SHORT, _OVER_CELL_LIMIT):
                     # a sound mesh short of one of our own bars: the note says it all
                     from meshpipeline.engines.resolution_policy import note_lines
@@ -1099,7 +1103,11 @@ def _render_outcome(fr: FinalResult) -> str:
                                  "(see the result record)")
             # the narrow-gap note says everything it needs in its own lines; the closing speaks
             # for the rest
-            core = kinds - {NARROW_PASSAGES, PHYSICAL_SCALE, _RESOLUTION_SHORT, _OVER_CELL_LIMIT}
+            # MESH_QUALITY_SHORT is excluded for the reason the others are - its own lines say
+            # everything it needs - and for one more: every closing below says some form of "every
+            # mesh-quality check passed", which is the sentence this caveat exists to contradict.
+            core = kinds - {NARROW_PASSAGES, PHYSICAL_SCALE, _RESOLUTION_SHORT, _OVER_CELL_LIMIT,
+                            MESH_QUALITY_SHORT}
             if MEASURED_VERDICT in core:
                 lines.append(MEASURED_CONCERNS_CLOSING)
             elif core == {"domain_extent"}:
@@ -1804,6 +1812,98 @@ def narrow_passage_caveat(outcome: RunOutcome) -> dict | None:
 #: LAD-cfd-3 the narrowest gap under the floor, LAD-cfd-4 more cells than one job is sized for).
 _RESOLUTION_SHORT = "resolution_short"
 _OVER_CELL_LIMIT = "over_cell_limit"
+
+
+#: The caveat kind a delivery carries when checkMesh - OpenFOAM's own mesh check, the one the
+#: customer would run themselves - failed checks of its own on the delivered mesh.
+#:
+#: MEASURED, job 79e1a3e4 (2026-12-16), the real Corintis cold plate at 279,286,964 cells: its own
+#: manifest carries `checkmesh_verdict: "failed"`, `mesh_ok: false` and ten named failed checks -
+#: 1,339,131 concave cells, 71,529 of small determinant and 82,041 faces of small interpolation
+#: weight in the coolant; 401 concave and 16,464 of small determinant in the metal - and BOTH
+#: checkMesh logs end "Failed 5 mesh checks." Nothing a customer reads said so. No gate and no
+#: declared criterion reads `checkmesh_verdict`, `mesh_ok` or a concave count; `quality_floor`'s
+#: only hard bar is FATAL_TOPOLOGY and `fatal` is `[]` in both regions, so the stored
+#: `requirement_caveats` was `[]`, `optional_warnings` was `[]`, and the prose said nothing about
+#: mesh quality at all. [[project-corintis-delivered-20261204]]
+#:
+#: IT IS A CAVEAT AND NOT A BAR, deliberately. Nobody has measured a mesh-quality production limit
+#: for a conjugate mesh, and a threshold invented to fit this part would refuse meshes we have
+#: already delivered - so this reports the verdict and refuses nothing. Like the narrow-gap and
+#: size notes it is authored at TERMINAL ASSEMBLY and never enters the graph state, so it can
+#: never start a retry and never counts as a requirement near-miss (`_near_misses` reads the
+#: graph's own caveats): the measured-limits verdict is untouched by it.
+MESH_QUALITY_SHORT = "mesh_quality_short"
+
+
+def mesh_quality_caveat(outcome: RunOutcome) -> dict | None:
+    """THE one predicate for the checkMesh note, read at terminal assembly from the delivered
+    mesh's own quality record through the same reader the gate's tick uses
+    (engines/checkmesh_record), so the page and the record cannot disagree about one mesh.
+
+    None unless the executor validated the mesh with no gate failed AND checkMesh published a
+    `failed` verdict on it. A mesh with no verdict published is NOT caveated here: that is a
+    different defect (nothing judged it) and `quality_floor`'s own statement says it.
+    """
+    if not outcome.executor_success or outcome.failed_gate:
+        return None
+    from meshpipeline.engines.checkmesh_record import REGION_WORDS, shortfall
+    q = outcome.quality if isinstance(outcome.quality, Mapping) else {}
+    record = shortfall(dict(q), words=REGION_WORDS)
+    if record is None:
+        return None
+    return {"kind": MESH_QUALITY_SHORT, **record}
+
+
+#: How many of one region's failed checks are named in the prose before it stops naming them. Five
+#: is what the plate actually printed per region, so nothing is elided on the case this was built
+#: for; the cap is here so a pathological log cannot turn the delivery message into a mesh report.
+_MESH_QUALITY_NAMES_SHOWN = 8
+
+
+def _mesh_quality_lines(c: Mapping) -> list[str]:
+    """What checkMesh said, region by region, in its own words - and what that does and does not
+    mean for the mesh.
+
+    CHECKMESH'S WORDING IS QUOTED, never paraphrased: these are classes of cell shape this
+    pipeline does not measure itself, and a second description of them here would be a claim
+    nobody took a reading for.
+    """
+    from meshpipeline.engines.checkmesh_record import said
+    rows = [r for r in (c.get("regions") or ()) if isinstance(r, Mapping)]
+    head = said(c)
+    lines = ["  - checkMesh, OpenFOAM's own mesh check, failed "
+             + (head if head else "checks of its own on this mesh") + "."]
+    for r in rows:
+        names = [str(n) for n in (r.get("names") or ())]
+        for n in names[:_MESH_QUALITY_NAMES_SHOWN]:
+            lines.append(f"    {r.get('words') or r.get('region')}: {n}")
+        if len(names) > _MESH_QUALITY_NAMES_SHOWN:
+            lines.append(f"    {r.get('words') or r.get('region')}: "
+                         f"and {len(names) - _MESH_QUALITY_NAMES_SHOWN} more")
+    lines.append(MESH_QUALITY_MEANS)
+    return lines
+
+
+#: WHAT THE FAILED CHECKS DO AND DO NOT MEAN, in the one place the delivery says it.
+#:
+#: THE FIRST CLAUSE IS TRUE BY CONSTRUCTION: this caveat is authored only on a mesh the executor
+#: validated with no gate failed, and `quality_floor` refuses a mesh whose `fatal` list is
+#: non-empty OR absent (engines/quality_criteria.gate_declared_criteria over FATAL_TOPOLOGY), so a
+#: delivered mesh has had checkMesh's fatal classes read and found empty.
+#:
+#: AND THE LAST CLAUSE DOES NOT OVERCLAIM IN THE OTHER DIRECTION. Nothing here bounds the error -
+#: there is no measured production limit for these counts on this engine - so what it says is that
+#: nothing bounds it, and not how large it is.
+MESH_QUALITY_MEANS = (
+    "    None of these is one of checkMesh's fatal classes, and that is checked: no cell is open, "
+    "inverted or of negative volume, every gate this engine declares passed, and the mesh is a "
+    "sound geometric deliverable. What the checks above describe is cell SHAPE where a wall falls "
+    "across the cell lattice. Bulk conduction through the metal is solved on cell volumes and is "
+    "not affected in the same way; what IS affected is anything read off those cells at the wall - "
+    "a wall heat flux, a near-wall temperature gradient, a near-wall velocity - and nothing "
+    "measured here bounds that error. Weigh it before you rely on those quantities, or tell me "
+    "what to change for a new run.")
 
 
 #: The caveat kind a delivery carries when the mesh is not a believable size for what it is: the

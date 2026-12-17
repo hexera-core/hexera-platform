@@ -456,7 +456,25 @@ def quality_of(ws: Path, report: dict) -> dict:
     q["coolant_ports_declared"] = bool(_ports.get("inlet") or _ports.get("outlet"))
     q["coolant_inlet_faces"] = _faces_of("inlet")
     q["coolant_outlet_faces"] = _faces_of("outlet")
-    q["coolant_flowable"] = q["coolant_inlet_faces"] > 0 and q["coolant_outlet_faces"] > 0
+    # ...AND THE FLAG ONLY WHERE THERE WAS SOMETHING TO JUDGE. `coolant_flowable` is a conjunction
+    # over the faces behind the inlet and the outlet THE PORT PLAN NAMED, so on a part that named
+    # neither it was a conjunction over an absent input - published as a definite `false`, which
+    # every reader takes for "this coolant is sealed".
+    #
+    # MEASURED, job 79e1a3e4, the real Corintis plate: `report["ports"]` is None, because the
+    # customer declared both openings as `opening` and `mouths.port_rows` names no end when no
+    # role was declared. The manifest published `coolant_flowable: false` on a coolant that is
+    # OPEN - patch_face_counts gives mouth_1 1,365 faces and mouth_2 1,394, and
+    # constant/fluid/polyMesh/boundary carries both - and the flowable gate, which passes that
+    # case without measuring, published "The coolant has a way in and a way out, with faces behind
+    # both" beside it.
+    #
+    # ABSENT, NOT FALSE, is this file's own standing rule for a reading nobody took: `peak_gib` a
+    # dozen lines up, `checkmesh_verdict` below, `fatal` in `quality_criteria`. The gate is
+    # unchanged - it already returns early on `coolant_ports_declared` and never reaches this key
+    # in that branch (`gates._gate_flowable`) - and what the pass SAYS is `gates._says_flowable`.
+    if q["coolant_ports_declared"]:
+        q["coolant_flowable"] = q["coolant_inlet_faces"] > 0 and q["coolant_outlet_faces"] > 0
     q["coolant_pieces_short"] = _pieces_short(q)
     # AND WHETHER THAT VERDICT IS A VERDICT ON ANYTHING. `coolant_pieces_short` is empty for two
     # opposite reasons - the counts agree, or nobody declared a count to compare against - and the

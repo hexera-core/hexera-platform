@@ -11,7 +11,10 @@ from collections.abc import Mapping
 #: Bump when the manifest's SHAPE changes in a way a reader has to know about. It is a separate
 #: version from FINAL_RESULT_SCHEMA_VERSION because this is a different document with a different
 #: audience: the final result is the run's verdict, this is the parcel's contents.
-DELIVERY_MANIFEST_VERSION = 1
+#:
+#: v2: `mesh_quality` - what checkMesh said about the delivered mesh, lifted out of the caveats so
+#: a reader of the shelf sees it without pattern-matching a caveat kind or opening an OpenFOAM log.
+DELIVERY_MANIFEST_VERSION = 2
 
 #: Classes a customer may download. `viewer_data` is deliberately absent - it is what the viewer
 #: consumes, not a file anybody asked for, and listing it would put an internal JSON blob in the
@@ -47,6 +50,32 @@ def _artifact_entry(row) -> dict:
     }
 
 
+def mesh_quality(final_result: Mapping | None) -> dict:
+    """What checkMesh said about the mesh in this parcel, or {} when it said nothing against it.
+
+    READ OFF THE TERMINAL RECORD'S OWN CAVEAT (final_result.mesh_quality_caveat), not re-derived:
+    by the time anybody reads a parcel the workspace and both checkMesh logs are long gone, and
+    two authorities on what a mesh check said would be one too many. `{}` covers both "checkMesh
+    passed" and "no verdict was published" - this document reports, it does not judge - and
+    `checkmesh_verdict` inside says which, because it is only ever written when there is one.
+
+    WHY IT IS LIFTED OUT OF `requirement_caveats` AT ALL, given the caveat is already in the
+    parcel below. A downstream reader of the shelf - the next engineer, a support request, a
+    delivery audit - asks "what is known about this mesh's quality" and should not have to know
+    that the answer is hiding behind one of nine caveat `kind` discriminators. Job 79e1a3e4's
+    parcel would have carried `requirement_caveats: []` and nothing else: five failed checks per
+    region, both logs ending "Failed 5 mesh checks.", and a parcel that read as a clean one.
+    """
+    from meshpipeline.application.final_result import MESH_QUALITY_SHORT
+    for c in (final_result or {}).get("requirement_caveats") or ():
+        if isinstance(c, Mapping) and c.get("kind") == MESH_QUALITY_SHORT:
+            return {"checkmesh_verdict": c.get("verdict"),
+                    "failed_checks_total": int(c.get("failed_total") or 0),
+                    "regions": [dict(r) for r in (c.get("regions") or ())
+                                if isinstance(r, Mapping)]}
+    return {}
+
+
 def build(*, job_id: str, artifacts, final_result: Mapping | None = None) -> dict:
     """The manifest for one job: every artifact row, the verdict, and the lineage behind it.
 
@@ -80,6 +109,11 @@ def build(*, job_id: str, artifacts, final_result: Mapping | None = None) -> dic
         # near-miss is a different thing from one delivered without, and the parcel should say so.
         "requirement_caveats": list(fr.get("requirement_caveats") or []),
         "optional_warnings": list(fr.get("optional_warnings") or []),
+        # AND WHAT THE MESH CHECK ITSELF SAID, lifted out of those caveats so it is readable
+        # without knowing the caveat vocabulary. `{}` means checkMesh held nothing against this
+        # mesh that was published - see `mesh_quality`, which says why that is two states and not
+        # one, and never a judgement of its own.
+        "mesh_quality": mesh_quality(fr),
         # WHICH BYTES THIS WAS BUILT FROM. "We fixed your file and meshed the fix" is a different
         # claim from "we meshed your file", and the manifest is where a customer sees which.
         "built_from_repaired_geometry": repaired,

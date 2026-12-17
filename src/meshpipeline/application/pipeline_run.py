@@ -1026,6 +1026,13 @@ async def _run_async(req: JobRequest) -> dict:
         # file that states none is the likely cause, and only the user can say which it is
         from meshpipeline.application.final_result import physical_scale_caveat
         _scale_caveat = physical_scale_caveat(_run_outcome)
+        # and what checkMesh itself said about the delivered mesh: a mesh that failed checks of
+        # OpenFOAM's own is delivered - it is sound and every gate passed - with those checks named
+        # where the customer's prose reads them. Job 79e1a3e4's plate failed five per region and
+        # the stored record carried requirement_caveats [] and optional_warnings []. Authored here
+        # like the two notes above, so it never enters the graph state and can never start a retry.
+        from meshpipeline.application.final_result import mesh_quality_caveat
+        _checkmesh_caveat = mesh_quality_caveat(_run_outcome)
         # and, once the measured limits decide (VERDICT_BY_LIMITS), their verdict and the AI
         # reviewer's notes - the notes shown, labelled, deciding nothing. Both None in shadow.
         from meshpipeline.application.final_result import (
@@ -1274,6 +1281,7 @@ async def _run_async(req: JobRequest) -> dict:
                                      + ([_review_caveat] if _review_caveat else [])
                                      + ([_narrow_caveat] if _narrow_caveat else [])
                                      + ([_scale_caveat] if _scale_caveat else [])
+                                     + ([_checkmesh_caveat] if _checkmesh_caveat else [])
                                      + ([_verdict_caveat] if _verdict_caveat else [])
                                      + ([_notes_caveat] if _notes_caveat else [])),
                 review_blocking=list(_review_blocking),

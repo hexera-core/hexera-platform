@@ -334,7 +334,7 @@ async def node_executor(state: PipelineState) -> dict:
         # whatever the catalog row declares - no per-engine branches here. Crash
         # semantics (gate crash = SystemFailure, never a mesh rejection) live in
         # run_gates, written once.
-        from meshpipeline.engines.gates import GateCtx, facts_of, run_gates
+        from meshpipeline.engines.gates import GateCtx, facts_of, passed_statement, run_gates
         from meshpipeline.engines.registry import get_spec
         _ctx = GateCtx(
             workspace=Path(workspace),
@@ -345,6 +345,7 @@ async def node_executor(state: PipelineState) -> dict:
         )
         _spec = get_spec(state.get("engine", ""))
         _proves = {g.key: (g.proves or g.key) for g in _spec.gates}
+        _by_key = {g.key: g for g in _spec.gates}
 
         _gate_results: list[tuple[str, bool]] = []
         # THE NOTE GATES that said no (engines/resolution_policy.NOTE_GATES, declared
@@ -367,8 +368,15 @@ async def node_executor(state: PipelineState) -> dict:
                 continue
             # Report what the gate PROVES, in the engineer's language - never the internal key.
             # This is a TRUST surface: the user is being shown the checks their mesh survived,
-            # so it must read as evidence. The statement is ENGINE-declared (GateSpec.proves).
-            await _pub.acheck(_proves.get(_key, _key), ok=_ok)
+            # so it must read as evidence. The statement is ENGINE-declared (GateSpec.proves) -
+            # or, for a gate whose pass means different things on different runs, what it says it
+            # established on THIS one (GateSpec.says, read through gates.passed_statement). Job
+            # 79e1a3e4 put "Both the coolant and the metal clear the quality bars this engine
+            # requires" on the page eight rows above its refusal, over a manifest carrying
+            # checkmesh_verdict: failed with ten named failed checks.
+            await _pub.acheck(
+                passed_statement(_by_key[_key], _ctx) if _ok and _key in _by_key
+                else _proves.get(_key, _key), ok=_ok)
         if not _gates_ok:
             executor_success = False
             failed_gate = _gate_key

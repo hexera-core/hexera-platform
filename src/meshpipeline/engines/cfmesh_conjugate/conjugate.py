@@ -45,6 +45,7 @@ try:
 except ImportError:                                      # pragma: no cover - absent on Windows
     resource = None  # type: ignore[assignment]
 
+from meshpipeline.engines import checkmesh_record as _CM
 from meshpipeline.engines.cfmesh_conjugate.foam_exec import (
     _DEFAULT_BASHRC,
     CHECK_TIMEOUT_S,
@@ -1552,25 +1553,18 @@ class ConjugateReport:
         return not self.problems
 
 
-#: THE TWO WORDS A VERDICT CAN BE, beside the third state of having none. Constants rather than
-#: literals because `checkmesh_said` below and every reader on the other side of `native._as_dict`
-#: have to agree on the spelling, and a string compared in four files is a string that drifts in
-#: one of them.
-CHECKMESH_OK = "ok"
-CHECKMESH_FAILED = "failed"
-
-#: The spellings a verdict may arrive from `foam_exec` under, folded onto those two words. The
-#: parser owns the text and this module owns the three-state shape, so a reasonable synonym is
-#: translated rather than refused - and anything unrecognised is carried through VERBATIM, never
-#: quietly turned into either word. An unknown verdict is a thing to look at; it is not a pass.
-_VERDICT_WORDS = {
-    "ok": CHECKMESH_OK, "mesh ok": CHECKMESH_OK, "mesh_ok": CHECKMESH_OK,
-    "pass": CHECKMESH_OK, "passed": CHECKMESH_OK,
-    "fail": CHECKMESH_FAILED, "failed": CHECKMESH_FAILED, "failure": CHECKMESH_FAILED,
-}
-#: And the spellings that mean "checkMesh printed no verdict", which must become None and not a
-#: verdict named after the absence.
-_VERDICT_ABSENT = ("", "none", "null", "absent", "missing", "unknown", "no verdict", "unmeasured")
+#: THE TWO WORDS A VERDICT CAN BE, beside the third state of having none, AND THE TABLE THAT FOLDS
+#: EVERY SPELLING ONTO THEM - both now held in `engines/checkmesh_record`, imported here so there
+#: is ONE of each. Constants rather than literals because `checkmesh_said` below and every reader
+#: on the other side of `native._as_dict` have to agree on the spelling, and a string compared in
+#: four files is a string that drifts in one of them. The table moved out when a THIRD reader
+#: appeared - the delivered record's own caveat, which has to say what checkMesh said about a mesh
+#: whose logs are long gone - and two engines write these keys under different words ("failed"
+#: here, "passed" in bodyfit), so a second copy of the table is a second reading of one mesh.
+CHECKMESH_OK = _CM.CHECKMESH_OK
+CHECKMESH_FAILED = _CM.CHECKMESH_FAILED
+_VERDICT_WORDS = _CM.VERDICT_WORDS
+_VERDICT_ABSENT = _CM.VERDICT_ABSENT
 
 
 #: WHICH KEY THE FAILED-CHECK COUNT AND THE *** LINES ARRIVE UNDER, and there are two candidates

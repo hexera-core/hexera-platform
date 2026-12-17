@@ -9,6 +9,7 @@ from pathlib import Path
 import meshpipeline.settings.policy as polcfg
 from meshpipeline.contracts.failure_cause import FailureCause
 from meshpipeline.engines.cfmesh_conjugate.conjugate import FLUID_REGION, SOLID_REGION
+from meshpipeline.engines.checkmesh_record import REGION_WORDS, said, shortfall, verdict_of
 from meshpipeline.engines.gates import GateCtx, GateSpec, refuse
 
 #: `regions ( fluid ( fluid ) solid ( solid ) );` - the OpenFOAM multi-region declaration.
@@ -398,7 +399,12 @@ def _gate_named_patches(ctx: GateCtx) -> tuple[bool, str]:
 
 
 def _gate_flowable(ctx: GateCtx) -> tuple[bool, str]:
-    """The coolant has a way in and a way out, with faces behind both.
+    """A DECLARED inlet and outlet have faces behind them, and nothing is asked when none was.
+
+    TWO WAYS TO PASS AND ONLY ONE OF THEM MEASURES ANYTHING, which is why `_says_flowable`
+    and not a fixed sentence says what a pass here proved. This summary line read "The
+    coolant has a way in and a way out, with faces behind both", which is the measured
+    branch only - and was published as a tick on a part that declared no port at all.
 
     THE FIRST THING A SOLVE NEEDS, and nothing in this row measured it. `ConjugateReport.flowable`
     has existed since the engine was written and no gate read it, so a sealed coolant cleared all
@@ -472,13 +478,96 @@ def _gate_patch_contract(ctx: GateCtx) -> tuple[bool, str]:
     return False, refuse(str(diag), FailureCause.CONTRACT_MISMATCH, **facts_of(diag))
 
 
+def checkmesh_shortfall(ctx: GateCtx) -> dict | None:
+    """What checkMesh held against the delivered mesh, or None when it held nothing it published.
+
+    ONE READER AND ONE WORDING, SHARED WITH THE DELIVERED RECORD. `engines/checkmesh_record` is
+    also what `application/final_result` reads to author the delivery's caveat, and `REGION_WORDS`
+    is imported from there rather than copied - so the tick on the page and the caveat on the
+    record can neither disagree about one mesh nor rename its regions two different ways.
+    """
+    return shortfall(_q(ctx), words=REGION_WORDS)
+
+
+#: What `quality_floor` ACTUALLY establishes, said in the engineer's words. The bars are this
+#: engine's own declared gating criteria (cfmesh_conjugate/criteria.py) and the only HARD one over
+#: mesh quality is FATAL_TOPOLOGY: non-orthogonality, skewness, interpolation weight and volume
+#: ratio are all declared `gating=False`, and checkMesh's own verdict is not a criterion at all.
+_FLOOR_CHECKED = ("neither the coolant nor the metal has a fatal topology defect, and every bar "
+                  "this engine gates on - the coolant's volume and piece count, the interface, "
+                  "the regions and the named boundaries - is clear")
+
+
+def _says_quality_floor(ctx: GateCtx) -> str:
+    """What this gate's PASS means on THIS mesh, which is not what one fixed sentence can say.
+
+    THE SENTENCE IT REPLACES CLAIMED THE WHOLE OF MESH QUALITY. "Both the coolant and the metal
+    clear the quality bars this engine requires" went on the page for job 79e1a3e4's 279,286,964-
+    cell Corintis plate - eight rows above that run's refusal - over a manifest of its own carrying
+    `checkmesh_verdict: "failed"`, `mesh_ok: false` and ten named failed checks: 1,339,131 concave
+    cells, 71,529 of small determinant and 82,041 faces of small interpolation weight in the
+    coolant, 401 concave and 16,464 of small determinant in the metal. Every one of those is under
+    an ADVISORY criterion here, so the gate was right to pass and the sentence was wrong to be
+    affirmative. [[project-corintis-delivered-20261204]]
+
+    NO BAR IS ADDED AND NONE IS MOVED. Nobody has measured a mesh-quality production limit for
+    this engine, and a bar drawn today would refuse meshes already delivered - so the verdict is
+    REPORTED. This function changes what the tick says and nothing about what the gate decides.
+    """
+    verdict = verdict_of(_q(ctx))
+    record = checkmesh_shortfall(ctx)
+    if record is not None:
+        # THE SHORTFALL FIRST, because a reader skims the first clause. What passed is said after
+        # it, and what passed is real.
+        return (f"checkMesh failed {said(record)}, and no bar this engine gates on refuses that - "
+                f"what is established here is that {_FLOOR_CHECKED}")
+    if verdict is None:
+        return (f"On this mesh {_FLOOR_CHECKED} - but checkMesh published no verdict on at least "
+                "one region, so nothing here says it passed its own checks")
+    return (f"On this mesh {_FLOOR_CHECKED}, and checkMesh reported Mesh OK on both regions"
+            if verdict == "ok" else
+            f"On this mesh {_FLOOR_CHECKED}, and checkMesh reported {verdict!r} on it")
+
+
+def _says_flowable(ctx: GateCtx) -> str:
+    """Which of the two ways this gate passes, because they are not the same statement.
+
+    IT PASSES WITHOUT MEASURING WHENEVER NOBODY DECLARED A PORT, and that branch published "The
+    coolant has a way in and a way out, with faces behind both" - on job 79e1a3e4, whose manifest
+    records `coolant_flowable: false`, `coolant_inlet_faces: 0` and `coolant_outlet_faces: 0`.
+
+    AND `coolant_flowable: false` THERE DOES NOT MEAN SEALED. Its producer
+    (`finalize.quality_of`) counts the faces behind the inlet and outlet the PORT PLAN named, and
+    that plan named neither: `report["ports"]` is None because the customer declared both of their
+    openings as `opening` and `mouths.port_rows` names no end when no role was declared. The
+    coolant is in fact open - `patch_face_counts` gives mouth_1 1,365 faces and mouth_2 1,394, and
+    constant/fluid/polyMesh/boundary carries both - so the flag was a conjunction over an absent
+    input, published as a definite False. `finalize` now leaves it ABSENT in that case, which is
+    this codebase's own standing rule for a reading nobody took, and this says which case it was.
+    """
+    q = _q(ctx)
+    if not q.get("coolant_ports_declared"):
+        return ("Nothing declared an inlet or an outlet for this coolant, so no way in and no way "
+                "out was looked for - the openings this engine cut are delivered as named, "
+                "unassigned patches for a solver setup to take up")
+    return (f"The coolant has a way in and a way out, with faces behind both - "
+            f"{int(q.get('coolant_inlet_faces') or 0):,} on the inlet and "
+            f"{int(q.get('coolant_outlet_faces') or 0):,} on the outlet")
+
+
 CONJUGATE_GATES: tuple[GateSpec, ...] = (
     GateSpec(key="manifest_valid", check=_gate_manifest_valid, section="MANIFEST",
              proves="The coupled case is sound - both regions declared and meshed, no fatal "
                     "defects, inside the cell budget",
              cause=FailureCause.ENGINE_CRASHED),
     GateSpec(key="quality_floor", check=_gate_quality_floor, section="MESH",
-             proves="Both the coolant and the metal clear the quality bars this engine requires",
+             # NOT "both regions clear the quality bars": the bars it gates on are this engine's
+             # own declared gating criteria, and over mesh quality that is FATAL_TOPOLOGY alone.
+             # What the run's own checkMesh said rides in `says` (_says_quality_floor), because it
+             # is a different sentence on a mesh that failed five checks per region.
+             proves="Neither the coolant nor the metal has a fatal topology defect, and every bar "
+                    "this engine gates on is clear - with checkMesh's own verdict said beside it",
+             says=_says_quality_floor,
              cause=FailureCause.MESH_QUALITY),
     GateSpec(key="coolant_volume", check=_gate_coolant_volume, section="GEOMETRY",
              proves="The meshed coolant is the coolant in your CAD, to the accuracy this "
@@ -497,8 +586,11 @@ CONJUGATE_GATES: tuple[GateSpec, ...] = (
                     "shared surface carry the same faces",
              cause=FailureCause.REGION_SPLIT),
     GateSpec(key="flowable", check=_gate_flowable, section="GEOMETRY",
+             # TWO WAYS TO PASS AND ONLY ONE OF THEM MEASURED ANYTHING (_says_flowable): this
+             # sentence is the measured one, and a part that declared no port gets its own.
              proves="The coolant has a way in and a way out, with faces behind both - without "
                     "them nothing fixes the pressure and no solver will run",
+             says=_says_flowable,
              cause=FailureCause.REGION_SPLIT),
     GateSpec(key="named_patches", check=_gate_named_patches, section="GROUPS",
              proves="Every boundary you named has a surface behind it in the region that owns it",
@@ -508,5 +600,6 @@ CONJUGATE_GATES: tuple[GateSpec, ...] = (
              cause=FailureCause.CONTRACT_MISMATCH),
 )
 
-__all__ = ["CONJUGATE_GATES", "DECLARED", "engine_own_patches", "meshed_regions",
-           "outer_patch_of", "patch_contract_verdict", "region_properties_names"]
+__all__ = ["CONJUGATE_GATES", "DECLARED", "REGION_WORDS", "checkmesh_shortfall",
+           "engine_own_patches", "meshed_regions", "outer_patch_of", "patch_contract_verdict",
+           "region_properties_names"]
