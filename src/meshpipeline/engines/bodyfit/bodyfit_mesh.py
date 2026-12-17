@@ -640,11 +640,23 @@ def _import_cad(gmsh, ws: Path, cad: dict) -> None:
     for k, v in HEAL_OPTIONS.items():
         # WALL-tmp1: the kernel's shape fixes only on the second way (the first meshes the file exactly as drawn)
         gmsh.option.setNumber(k, v if HEAL[0] else 0)
-    gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
-    with gmsh_import_path(ws / cad["file"]) as imported:
-        gmsh.model.occ.importShapes(str(imported))
-    gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
-    gmsh.model.occ.synchronize()
+    from meshpipeline.engineer.gmsh_facts import close_faces
+
+    def once() -> None:
+        gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
+        try:
+            with gmsh_import_path(ws / cad["file"]) as imported:
+                gmsh.model.occ.importShapes(str(imported))
+        finally:
+            gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
+        gmsh.model.occ.synchronize()
+    once()
+    # A FILE OF FACES THAT CLOSE (17 Dec, MESH-1 as the FEA run reads it): most IGES writers write trimmed faces with
+    # no solid, and the hex core called such a wing "not closed" and went to the wrap; its faces are sewn into the
+    # solid they bound first (engineer/gmsh_facts.close_faces); faces that do not close stay as drawn
+    made = close_faces(gmsh, once, str(cad.get("file") or ""))
+    if made:
+        print(f"[surface] the file holds faces only: {made} solid(s) made from the faces that close", flush=True)
 
 
 #: WALL-tmp25, PIECES A HAIR APART ARE JOINED: solids the join left separate but closer than JOIN_CLOSE_SHARE of the

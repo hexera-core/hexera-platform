@@ -456,6 +456,19 @@ def ecxml_placed(src: Path, dest: Path) -> CanonicalGeometry:
         physics={**physics_summary(sidecar), "placed_parts": True})
 
 
+def surface_stl(canonical: CanonicalGeometry, workdir) -> Path:
+    """A canonical SURFACE as an STL file, for a reader that takes only STL (the engineer's gmsh, 17 Dec): the STL
+    itself, or the triangles of a surface passed through under its own format (VTP) written as one, read and cleaned
+    the way any surface upload is. Raises IngestError for a CAD canonical or a surface that cannot be read."""
+    path = Path(canonical.path)
+    if canonical.kind is not GeometryKind.surface:
+        raise IngestError("internal: only a surface has an STL form")
+    if path.suffix.lower() == ".stl":
+        return path
+    dest = Path(workdir) / f"{path.stem}.surface.stl"
+    return _surface_to_stl(path, canonical.source_format, dest).path
+
+
 def _surface_to_stl(src: Path, key: str, dest: Path) -> CanonicalGeometry:
     from meshpipeline.cad.ingest import limits
     from meshpipeline.cad.ingest.readers import read_surface

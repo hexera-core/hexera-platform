@@ -23,6 +23,9 @@ class GmshFea:
 
     name = "gmsh"
     purpose = "fea"
+    #: how the part was read (engineer/part_input.PartInput.job: the reading, the check's box to compare with), told
+    #: to the scene child; None = the file as it is
+    part: dict[str, Any] | None = None
 
     def __init__(self, cad_path: str | Path, unit_to_mm: float = 1.0, threads: int = 2):
         self.cad = str(cad_path)
@@ -54,7 +57,8 @@ class GmshFea:
                               "says the worst linear shape before any pass"}
 
     def scene(self, run_dir: Path) -> Path:
-        job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(run_dir / "scene")}
+        job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(run_dir / "scene"),
+               **({"part": dict(self.part)} if self.part else {})}
         write_json(run_dir / "scene" / "job.json", job)
         code, _s, tail = run_child(MODULE, ["scene", str(run_dir / "scene" / "job.json")],
                                    log=run_dir / "scene" / "scene.log", watch=run_dir / "scene")
@@ -96,7 +100,16 @@ def _scene(job: dict[str, Any]) -> None:
     gmsh.option.setNumber("General.Terminal", 1)
     try:
         loaded = GF.load(gmsh, job["cad"], float(job.get("unit_to_mm") or 1.0))
-        facts, arrays = GF.scene_facts(gmsh)
+        facts, arrays = GF.scene_facts(gmsh, surface=bool(loaded.get("surface")))
+        part = dict(job.get("part") or {})
+        loaded.update({k: v for k, v in part.items() if k != "check_box_mm"})
+        if part.get("check_box_mm"):
+            # THE SIZES AGREE WITH THE CHECK'S (17 Dec): the part's box as read here against the box the geometry
+            # check measured; a difference is said in the facts Opus reads
+            from meshpipeline.engineer.part_input import agreement
+            got = agreement(facts.get("box_mm"), part["check_box_mm"])
+            if got is not None:
+                loaded["check"] = got
         facts["loaded"] = loaded
         np.savez_compressed(out / "scene.npz", **arrays)
         write_json(out / "scene.json", facts)
@@ -614,26 +627,48 @@ def _build(job: dict[str, Any]) -> None:
     try:
         if any(c.get("op") == "rework" for c in controls) and _rework(gmsh, job, out, controls, scene, result):
             return
-        GF.load(gmsh, job["cad"], float(job.get("unit_to_mm") or 1.0))
-        sizer = Sizer(gmsh, scene)
-        field = sizer.run(controls)
-        result["applied"] += sizer.applied
-        result["automatic_refinement"] = getattr(sizer, "auto_rows", [])
-        set_background(gmsh, field)
-        gmsh.option.setNumber("Mesh.Algorithm", 6)
-        gmsh.option.setNumber("Mesh.Algorithm3D", 1)
-        gmsh.option.setNumber("Mesh.Optimize", 1)
-        # curved (second order) elements: the elastic + optimisation pass that untangles midside nodes moved
-        # onto the CAD
-        gmsh.option.setNumber("Mesh.HighOrderOptimize", 2)
-        # quadratic hexahedra, prisms and pyramids as the solvers take them (20, 15 and 13 nodes, no face or centre
-        # nodes); a quadratic tetrahedron has 10 nodes either way
-        gmsh.option.setNumber("Mesh.SecondOrderIncomplete", 1)
-        order = _elements(gmsh, controls, result["applied"])
-        mesher = _volume_mesher(gmsh, controls, result["applied"])
-        _compounds(gmsh, controls, result)
-        merges = _small_features(gmsh, controls, sizer, field, result["applied"])
-        structured = _structured(gmsh, controls, result["applied"])
+        def setup(into: dict[str, Any]) -> tuple[Any, ...]:
+            loaded = GF.load(gmsh, job["cad"], float(job.get("unit_to_mm") or 1.0))
+            sizer = Sizer(gmsh, scene)
+            field = sizer.run(controls)
+            into["applied"] += sizer.applied
+            into["automatic_refinement"] = getattr(sizer, "auto_rows", [])
+            set_background(gmsh, field)
+            if loaded.get("surface"):
+                # A PART READ FROM TRIANGLES (17 Dec): gmsh cannot tell inside from outside a volume of triangles
+                # before it is meshed, so "this size inside the part" reaches none of its faces (they meshed
+                # unbounded, and a long face never finished): the largest size asked caps every size instead
+                asked = [float(c["size_mm"]) for c in controls if isinstance(c.get("size_mm"), int | float)]
+                gmsh.option.setNumber("Mesh.MeshSizeMax", max([float(sizer._owner_base()), *asked]))
+            gmsh.option.setNumber("Mesh.Algorithm", 6)
+            gmsh.option.setNumber("Mesh.Algorithm3D", 1)
+            gmsh.option.setNumber("Mesh.Optimize", 1)
+            # curved (second order) elements: the elastic + optimisation pass that untangles midside nodes moved
+            # onto the CAD
+            gmsh.option.setNumber("Mesh.HighOrderOptimize", 2)
+            # quadratic hexahedra, prisms and pyramids as the solvers take them (20, 15 and 13 nodes, no face or
+            # centre nodes); a quadratic tetrahedron has 10 nodes either way
+            gmsh.option.setNumber("Mesh.SecondOrderIncomplete", 1)
+            order = _elements(gmsh, controls, into["applied"])
+            mesher = _volume_mesher(gmsh, controls, into["applied"])
+            _compounds(gmsh, controls, into)
+            merges = _small_features(gmsh, controls, sizer, field, into["applied"])
+            structured = _structured(gmsh, controls, into["applied"])
+            return loaded, sizer, field, order, mesher, merges, structured
+
+        loaded, sizer, field, order, mesher, merges, structured = setup(result)
+
+        def fresh_mesh(tried: bool) -> tuple[Any, ...]:
+            # A PART READ FROM TRIANGLES (17 Dec): its faces stand on the triangles read, and clearing the mesh wipes
+            # them (gmsh then looped for ever on a solid read from a volume .msh): every try after the first reads
+            # the part again, with the same commands (their rows already said once)
+            if not loaded.get("surface"):
+                gmsh.model.mesh.clear()
+                return loaded, sizer, field, order, mesher, merges, structured
+            if not tried:
+                return loaded, sizer, field, order, mesher, merges, structured
+            gmsh.clear()
+            return setup({"applied": [], "notes": []})
         straight = any(c.get("op") == "optimise" and c.get("method") == "straight_midsides" for c in controls)
         for c in controls:
             if c.get("op") == "exports":
@@ -662,6 +697,7 @@ def _build(job: dict[str, Any]) -> None:
         factor = 1.0
         tries: list[tuple[float, int]] = []
         filled = False
+        tried = mesher == "ftetwild"      # fTetWild clears the mesh before its own pass
         if mesher == "ftetwild":
             c_v = next(c for c in reversed(controls) if c.get("op") == "volume_mesher")
             filled = _ftetwild(gmsh, out, str(job["cad"]), sizer._owner_base(), order, result["applied"], c_v.get("id"))
@@ -671,7 +707,8 @@ def _build(job: dict[str, Any]) -> None:
                 target = None
         for _i in range(0 if filled else (COUNT_TRIES if target else 1)):
             gmsh.option.setNumber("Mesh.MeshSizeFactor", factor)
-            gmsh.model.mesh.clear()
+            loaded, sizer, field, order, mesher, merges, structured = fresh_mesh(tried)
+            tried = True
             _generate(gmsh, merges)
             n = sum(len(t) for t in gmsh.model.mesh.getElements(3)[1])
             tries.append((factor, n))
@@ -682,7 +719,7 @@ def _build(job: dict[str, Any]) -> None:
             best_f, best_n = min(tries, key=lambda fn: abs(fn[1] / target - 1.0))
             if best_f != tries[-1][0]:
                 gmsh.option.setNumber("Mesh.MeshSizeFactor", best_f)
-                gmsh.model.mesh.clear()
+                loaded, sizer, field, order, mesher, merges, structured = fresh_mesh(True)
                 _generate(gmsh, merges)
             c = next(c for c in reversed(controls) if c.get("op") == "count_target")
             result["applied"].append({"id": c.get("id"), "op": "count_target", "done": True,

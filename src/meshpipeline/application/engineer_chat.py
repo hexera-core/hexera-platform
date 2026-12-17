@@ -456,31 +456,15 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
                 source: dict | None, images: list | None = None,
                 running: bool = False, on_tool=None, into: str = "",
                 on_reply=None, purpose: str = "fea", on_live=None) -> tuple[str, str, dict | None, bool]:
-    from meshpipeline.application.geometry_materializer import session_upload_path
-    from meshpipeline.contracts.geometry_source import GeometrySourceRef
+    from meshpipeline.application.engineer_part import talk_part
     from meshpipeline.engineer.ports import router_checker, router_engineer
-    from meshpipeline.engineer.routes.gmsh_fea import GmshFea
     from meshpipeline.engineer.session import EngineerSession
     from meshpipeline.engines import fea_engineer as FE
 
-    step = ""
-    if source:
-        step = await asyncio.to_thread(session_upload_path, session_id, GeometrySourceRef.from_payload(source))
-    scene = here / "scene" / "scene.json"
-    if not step and not scene.exists():
-        return "", "", None, False
-    unit = 1.0
-    if scene.exists():
-        unit = float((json.loads(scene.read_text(encoding="utf-8")).get("loaded") or {}).get("unit_to_mm") or 1.0)
-    if purpose == "cfd":
-        # (the talk builds nothing: the run plans each hex core case from the run's staged body and state)
-        from meshpipeline.engineer.routes.hexcore import HexCore
-        from meshpipeline.engines import cfd_engineer as CE
-        route, name, check = HexCore(step, unit), "bodyfit", CE.final_check
-    else:
-        route, name, check = GmshFea(step, unit), "gmsh", FE.final_check
-    if not scene.exists():
-        await asyncio.to_thread(route.scene, here)
+    # THE PART, READ AS THE CHECK READ IT (17 Dec): any accepted file; one that cannot be read leaves the turn answering
+    # from the check's own facts, said in a line - a file never kills the chat (application/engineer_part)
+    part = await asyncio.to_thread(talk_part, here, session_id, source, purpose, on_tool)
+    route, name, check, step = part.route, part.name, part.check, part.upload
     session = EngineerSession(here, purpose=purpose, routes={name: route},
                               engineer=router_engineer(session_id, owner_id),
                               checker=router_checker(session_id, owner_id), final_check=check)
