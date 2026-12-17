@@ -519,8 +519,16 @@ def _says_quality_floor(ctx: GateCtx) -> str:
     if record is not None:
         # THE SHORTFALL FIRST, because a reader skims the first clause. What passed is said after
         # it, and what passed is real.
-        return (f"checkMesh failed {said(record)}, and no bar this engine gates on refuses that - "
-                f"what is established here is that {_FLOOR_CHECKED}")
+        # ...AND IT IS A SENTENCE EVEN WHEN NOTHING NAMED THE CHECKS. `said` is "" for a failed
+        # verdict with no *** lines behind it, which `conjugate.checkmesh_verdict` reaches from the
+        # failed-check COUNT alone (the count and the lines are two independent readings of one
+        # log, and that file says so where it parses them). That published "checkMesh failed , and
+        # no bar this engine gates on refuses that"; `final_result._mesh_quality_lines` already
+        # spells the same case out, and the tick must not read worse than the record.
+        what = said(record)
+        return (f"checkMesh failed {what if what else 'checks of its own on this mesh'}, and no "
+                f"bar this engine gates on refuses that - what is established here is that "
+                f"{_FLOOR_CHECKED}")
     if verdict is None:
         return (f"On this mesh {_FLOOR_CHECKED} - but checkMesh published no verdict on at least "
                 "one region, so nothing here says it passed its own checks")

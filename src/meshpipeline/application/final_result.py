@@ -1108,7 +1108,20 @@ def _render_outcome(fr: FinalResult) -> str:
             # mesh-quality check passed", which is the sentence this caveat exists to contradict.
             core = kinds - {NARROW_PASSAGES, PHYSICAL_SCALE, _RESOLUTION_SHORT, _OVER_CELL_LIMIT,
                             MESH_QUALITY_SHORT}
-            if MEASURED_VERDICT in core:
+            if MESH_QUALITY_SHORT in kinds:
+                # AND NO CLOSING MAY SAY EVERY QUALITY CHECK PASSED WHILE THAT NOTE IS ABOVE IT.
+                # Taking the kind out of `core` stops it REACHING a closing on its own and does
+                # nothing when another caveat sits beside it - which is the ordinary case, since
+                # the margin, review, limits and notes caveats are all authored at this same
+                # assembly. MEASURED, 2026-12-16, on the plate's own quality block: with a domain
+                # margin caveat the message closed "Every mesh-quality check passed; only the
+                # margins above fell short of the request", and with a review-inconclusive one
+                # "Every automatic check on the mesh passed - it is sound, its cells clear this
+                # engine's quality bars" - both directly above checkMesh's five failed checks per
+                # region. The caveats' own lines carry what each of them means, so what is left to
+                # say is said without the claim this note exists to contradict.
+                lines.append(MESH_QUALITY_CLOSING)
+            elif MEASURED_VERDICT in core:
                 lines.append(MEASURED_CONCERNS_CLOSING)
             elif core == {"domain_extent"}:
                 lines.append("Every mesh-quality check passed; only the margins above fell "
@@ -1904,6 +1917,21 @@ MESH_QUALITY_MEANS = (
     "a wall heat flux, a near-wall temperature gradient, a near-wall velocity - and nothing "
     "measured here bounds that error. Weigh it before you rely on those quantities, or tell me "
     "what to change for a new run.")
+
+
+#: THE CLOSING FOR A DELIVERY CARRYING THE CHECKMESH NOTE, whatever else it carries. Every other
+#: closing opens by affirming the mesh's quality ("Every automatic check on the mesh passed - it is
+#: sound, its cells clear this engine's quality bars", "Every mesh-quality check passed"), which is
+#: false beside a note naming five failed checks per region.
+#:
+#: BOTH CLAUSES ARE TRUE BY CONSTRUCTION. `mesh_quality_caveat` is authored only on a run the
+#: executor validated with no gate failed, and this block renders only for a delivered mesh. The
+#: second clause is the measured finding behind the note: no gate and no declared criterion of any
+#: engine reads `checkmesh_verdict`, `mesh_ok` or a concave count.
+MESH_QUALITY_CLOSING = (
+    "Every gate this engine requires passed and the mesh is delivered; what checkMesh said above "
+    "is not something any of those gates reads. Weigh the points above before you rely on the "
+    "results, or tell me what to change for a new run.")
 
 
 #: The caveat kind a delivery carries when the mesh is not a believable size for what it is: the

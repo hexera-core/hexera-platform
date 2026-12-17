@@ -110,6 +110,20 @@ def test_a_mesh_no_checkmesh_judged_is_not_published_as_one_that_passed():
     assert "nothing here says it passed its own checks" in said, said
 
 
+def test_the_tick_is_a_sentence_when_a_failed_verdict_named_no_check():
+    """A FAILED VERDICT WITH NO *** LINES IS REACHABLE, not malformed input.
+    `conjugate.checkmesh_verdict` reaches CHECKMESH_FAILED from the failed-check COUNT alone - the
+    count and the *** lines are two independent readings of one log, which is why that file keeps
+    them apart - so `checkmesh_failed_names` can be empty under `checkmesh_verdict: failed`. The
+    tick read "checkMesh failed , and no bar this engine gates on refuses that"."""
+    said = _said("quality_floor", {**PLATE_QUALITY, "checkmesh_failed_names": []})
+    assert said.lower().startswith("checkmesh failed"), said
+    assert " ," not in said and "  " not in said, said
+    assert "checks of its own on this mesh" in said, said
+    # and the sentence still says what DID pass
+    assert "fatal topology defect" in said, said
+
+
 # #
 # (2) the flowable gate, and the flag under it
 # #

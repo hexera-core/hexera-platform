@@ -131,6 +131,38 @@ def test_the_prose_never_claims_every_mesh_quality_check_passed():
     assert "clear this engine's quality bars" not in msg
 
 
+#: A caveat of every other kind this assembly can author beside the checkMesh note
+#: (application/pipeline_run._run_async: the margin caveats come off the graph state, the rest are
+#: built in the same block). Each one pulls the message onto a different closing.
+_BESIDE = [
+    ({"direction": "upstream", "requested": 5.0, "measured": 3.2, "ruler_m": 0.01},
+     "a domain-margin caveat"),
+    ({"kind": "review_inconclusive", "reason": "api_failure", "attempts": 1},
+     "a review-inconclusive caveat"),
+    ({"kind": "review_concerns", "concerns": [{"axis": "mesh_quality", "finding": "x"}]},
+     "a reviewer-concerns caveat"),
+]
+
+
+@pytest.mark.parametrize("other, what", [(o, w) for o, w in _BESIDE], ids=[w for _, w in _BESIDE])
+def test_no_closing_claims_the_quality_checks_passed_whatever_else_is_caveated(other, what):
+    """A SECOND CAVEAT MUST NOT RESTORE THE SENTENCE THIS NOTE CONTRADICTS. Keeping the kind out of
+    the closing's `core` set stops it reaching a closing ALONE and nothing more: with any other
+    caveat beside it the message named five failed checks per region and then closed "Every
+    mesh-quality check passed" (margin) or "its cells clear this engine's quality bars" (review).
+    Both are ordinary deliveries - every one of these caveats is authored in the same block."""
+    msg = render_message(_delivered([other, mesh_quality_caveat(_plate())]))
+    assert "checkMesh" in msg, what
+    for overclaim in ("Every mesh-quality check passed",
+                      "Every automatic check on the mesh passed",
+                      "clear this engine's quality bars",
+                      "passes all structural quality gates"):
+        assert overclaim not in msg, f"{what}: {overclaim!r}"
+    # ...and what is true is still said: the gates did pass and the mesh is delivered
+    assert "Every gate this engine requires passed" in msg, what
+    assert "Mesh generation completed successfully" in msg, what
+
+
 def test_the_prose_does_not_call_a_sound_mesh_broken():
     """IT IS A SOUND GEOMETRIC DELIVERABLE AND THE WORDING HAS TO SAY SO. Every gate passed and
     neither region has a fatal topology defect; what is not trustworthy is near-wall quantities."""
