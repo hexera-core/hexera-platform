@@ -1,6 +1,6 @@
-# Responsibility: Push a chat reply's live state to the page the moment it changes: the AI mesh engineer's status line while it works ("Building mesh 2…") and the word that its checked reply is ready.
-# Owns: the one payload shape ({key, status, doing}) and the port the runtime binds (set_chat_push); publishing never raises.
-# Boundaries: no reply text travels here - the page fetches the checked reply from its route, so nothing unchecked is shown; no socket handling (api/v1/ws.py); no Redis (adapters/event_stream/redis.py binds it).
+# Responsibility: Push a chat reply's live state to the page the moment it changes: the AI mesh engineer's status line while it works ("Building mesh 2…"), its thinking lines and reply text as they stream, and the word that its checked reply is ready.
+# Owns: the payload shapes ({key, status, doing} and {key, status: live, text, plan, lines, thought_s}) and the port the runtime binds (set_chat_push); publishing never raises.
+# Boundaries: the streamed text is not the kept reply - the page still fetches the checked reply from its route and replaces what streamed (saying so when it differs); no socket handling (api/v1/ws.py); no Redis (adapters/event_stream/redis.py binds it).
 # Collaborates with: application/engineer_chat.py (publishes), api/v1/ws.py (the page's socket), runtime/composition.py (binds the Redis side).
 """THE CHAT'S PUSH (Areen, 15 Dec: a reply shows the moment it is ready, the 10 s poll only as the fallback).
 
@@ -8,18 +8,29 @@ A message to the AI mesh engineer is answered by a worker. While it works, each 
 line in plain words from the tool itself (never a number not measured); once its reply has passed the number check,
 the page is told it is ready and fetches it. Both go over this port when the runtime has bound one; with none bound,
 publishing does nothing and the page's poll carries the same states.
+
+LIVE (Areen, 17 Dec: the chat should feel like Claude; this replaces the 15 Dec "no reply text early" rule): while a
+talk reply is written, its own thinking lines and the reply text so far go here too (status "live"). The page shows
+them at once; the checked reply it fetches at the end takes their place. With no push bound, the poll shows the checked
+reply only, as before.
 """
 from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
 
 #: the states a payload may carry
-THINKING, DONE, FAILED = "thinking", "done", "failed"
+THINKING, DONE, FAILED, LIVE = "thinking", "done", "failed", "live"
+#: the fields a live payload may carry, and the most text one carries (a reply is one short chat message)
+LIVE_FIELDS = ("text", "plan", "lines", "thought_s")
+LIVE_TEXT_CHARS = 8000
+#: every field a pushed payload may have (api/v1/ws.py forwards nothing else)
+FIELDS = frozenset({"key", "status", "doing", *LIVE_FIELDS})
 
 
 class ChatListener(Protocol):
@@ -56,9 +67,44 @@ def publish(session_id: str, key: str, status: str, doing: str = "") -> None:
         logger.info("chat push: not sent - session=%s", session_id, exc_info=True)
 
 
+#: a code name in running text (the engineer's own tools: set_size, look_views): written as words before it is shown
+_CODE_NAME = re.compile(r"\b([a-z]+(?:_[a-z0-9]+)+)\b")
+
+
+def _plain(text: str) -> str:
+    from meshpipeline.contracts.engine_text import without_tool_names
+    return _CODE_NAME.sub(lambda m: m.group(1).replace("_", " "), without_tool_names(text))
+
+
+def live_payload(key: str, live: dict[str, Any]) -> dict[str, Any]:
+    """{key, status: live, text, plan, lines, thought_s} - as the page reads them, tool and code names written out of
+    the text (the checked reply that follows is held to the same)."""
+    out: dict[str, Any] = {"key": str(key), "status": LIVE}
+    for f in ("text", "plan"):
+        if isinstance(live.get(f), str) and live[f]:
+            out[f] = _plain(live[f])[:LIVE_TEXT_CHARS]
+    lines = live.get("lines")
+    if isinstance(lines, list):
+        out["lines"] = [_plain(str(x))[:200] for x in lines[-12:]]
+    if isinstance(live.get("thought_s"), (int, float)):
+        out["thought_s"] = round(float(live["thought_s"]), 1)
+    return out
+
+
+def publish_live(session_id: str, key: str, live: dict[str, Any]) -> None:
+    """What the reply's writer has written so far. Never raises: a page that misses it gets the checked reply."""
+    if _publish is None:
+        return
+    try:
+        _publish(str(session_id), json.dumps(live_payload(key, live)))
+    except Exception:  # noqa: BLE001 - the checked reply comes all the same
+        logger.info("chat push: live text not sent - session=%s", session_id, exc_info=True)
+
+
 def listener(session_id: str) -> ChatListener | None:
     """The page's side: this conversation's pushes, or None when the runtime bound no push (the page polls)."""
     return _listen(str(session_id)) if _listen is not None else None
 
 
-__all__ = ["DONE", "FAILED", "THINKING", "ChatListener", "listener", "payload", "publish", "set_chat_push"]
+__all__ = ["DONE", "FAILED", "FIELDS", "LIVE", "THINKING", "ChatListener", "listener", "live_payload", "payload",
+           "publish", "publish_live", "set_chat_push"]

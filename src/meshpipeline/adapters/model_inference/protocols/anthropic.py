@@ -27,6 +27,7 @@ from meshpipeline.adapters.model_inference.protocols import _EmptyResponse, anth
 from meshpipeline.adapters.model_inference.protocols.anthropic_normalize import AnthropicReply
 from meshpipeline.adapters.model_inference.protocols.anthropic_request import build_request
 from meshpipeline.adapters.model_inference.routing import Usage
+from meshpipeline.contracts import live_reply
 from meshpipeline.contracts.model_inference import (
     Conversation,
     ModelRoundResult,
@@ -53,10 +54,19 @@ async def consume_anthropic_stream(stream: Any, *, label: str,
     t_beat = t_start
     n_events = 0
     reasoning: list[str] = []
+    # LIVE OUTPUT (contracts/live_reply): only when the caller watches this call - the thinking summary, each tool's
+    # input and the text so far, as the SDK has parsed them. Each attempt starts its watcher afresh.
+    watched = live_reply.active()
+    if watched:
+        live_reply.started()
+    tool_names: dict[int, str] = {}
+    text_parts: list[str] = []
     async for event in stream:
         n_events += 1
         now = time.monotonic()
         kind = getattr(event, "type", None)
+        if watched:
+            _watch(event, kind, tool_names, text_parts)
         if t_first is None and kind in _CONTENT_EVENTS:
             t_first = now
             logger.info("consume_anthropic_stream[%s]: first output after %.1fs", label, now - t_start)
@@ -78,12 +88,34 @@ async def consume_anthropic_stream(stream: Any, *, label: str,
                             await emitted
                     except Exception:            # never let a trace failure break the stream
                         on_reasoning = None
+        if watched and kind == "thinking" and reasoning:
+            live_reply.thinking("".join(reasoning))
     message = await stream.get_final_message()
     logger.info("consume_anthropic_stream[%s]: done stop=%s events=%d elapsed=%.1fs",
                 label, getattr(message, "stop_reason", None), n_events, time.monotonic() - t_start)
     return AnthropicReply(message=message,
                           ttft_s=(t_first - t_start) if t_first is not None else None,
                           reasoning_text="".join(reasoning))
+
+
+def _watch(event: Any, kind: Any, tool_names: dict[int, str], text_parts: list[str]) -> None:
+    """One stream event handed to the call's watcher: a tool's input so far (with the tool's name, from its block's
+    start), or the plain text so far. Thinking goes from the loop above, with the reasoning it already keeps."""
+    if kind == "content_block_start":
+        block = getattr(event, "content_block", None)
+        if getattr(block, "type", None) in ("tool_use", "server_tool_use"):
+            tool_names[int(getattr(event, "index", 0) or 0)] = str(getattr(block, "name", "") or "")
+    elif kind == "input_json":
+        snap = getattr(event, "snapshot", None)
+        if isinstance(snap, dict):
+            # (the SDK's event carries no index: the newest tool block is the one streaming)
+            name = tool_names[max(tool_names)] if tool_names else ""
+            live_reply.tool_input(name, snap)
+    elif kind == "text":
+        delta = getattr(event, "text", "") or ""
+        if delta:
+            text_parts.append(delta)
+            live_reply.text("".join(text_parts))
 
 
 class AnthropicMessages:

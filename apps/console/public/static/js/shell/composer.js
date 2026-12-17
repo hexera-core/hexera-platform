@@ -19,6 +19,7 @@ import { modelAfterWords, onModelChanged } from "../render/model_panel.js";
 import * as chips from "./chips.js";
 import { idle, mountAttach, onPartFiles, say as sayUnder, sentRows } from "./attach.js";
 import { sayDoing } from "../render/thinking.js";
+import { hasLiveText, settleLive, showLive } from "../render/live_reply.js";
 
 
 const MAX_INPUT_HEIGHT = 140;
@@ -271,8 +272,10 @@ let FOLLOW_UP_POLL_MS = 10000;
 /* support hook for the ui tier: a quicker pace for the engineer's reply poll and its follow-up wait */
 export function setEngineerPoll(ms) { ENGINEER_POLL_MS = ms || 3000; FOLLOW_UP_POLL_MS = ms || 10000; }
 /* THE CHAT'S PUSH (Areen, 15 Dec): one socket per conversation while a reply is owed - the engineer's status line
-   and "reply ready" the moment they happen. No reply text comes this way: the checked reply is always fetched from
-   its route. Without a socket (none offered, or it dropped) the poll below carries the same states. */
+   and "reply ready" the moment they happen. LIVE (17 Dec: the chat should feel like Claude): its own thinking lines
+   and the reply text as it is written come this way too (render/live_reply.js); the checked reply, always fetched
+   from its route, takes their place. Without a socket (none offered, or it dropped) the poll below carries the
+   states and the checked reply only. */
 let _push = null;   // {sessionId, ws, keys: Map(key -> handler)}
 async function pushFor(sessionId, key, handler) {
   if (typeof WebSocket === "undefined") return false;
@@ -320,9 +323,14 @@ function engineerLater(sessionId, key, waiting) {
     if (got && (got.status === "done" || got.status === "failed")) {
       if (!said) {
         said = true;
-        drop();
-        // the whole reply, checked on the server, typed out quickly now it is here
-        if (got.reply) deps.chat("assistant", got.reply, { typed: true });
+        if (got.reply && hasLiveText(waiting)) {
+          // the answer already showed as it was written: the checked reply takes its place (said when corrected)
+          settleLive(waiting, deps.chat("assistant", got.reply), Boolean(got.corrected));
+        } else {
+          drop();
+          // the whole reply, checked on the server, typed out quickly now it is here
+          if (got.reply) deps.chat("assistant", got.reply, { typed: true });
+        }
         if (got.brief) deps.brief(got.brief);
       }
       const f = got.followup;
@@ -342,6 +350,7 @@ function engineerLater(sessionId, key, waiting) {
   };
   again();
   pushFor(sessionId, key, (d) => {
+    if (d.status === "live") { if (!said && waiting) showLive(waiting, d); return; }
     if (d.status === "thinking") { if (!said && d.doing && waiting) sayDoing(waiting, d.doing); return; }
     if (d.status === "done" || d.status === "failed") again(0);   // ready: fetch it now
   }).then((open) => { live = open; });
