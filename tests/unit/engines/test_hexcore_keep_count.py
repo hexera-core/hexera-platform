@@ -133,11 +133,13 @@ def test_tmp38_the_census_counts_the_extrusions_own_layer_cells(tmp_path):
     per, why = LC.census(pm, 3, ["body"])
     assert not why and per["body"]["layer_count_basis"] == "extrusion"
     assert per["body"]["area_with_full_layers"] == pytest.approx(1.0)
-    # the same mesh with no record: the shape tests read these tall cells as no layer (as before, for every engine)
+    # the same mesh with no record: read by shape - and a triangular prism walked triangle to triangle is a layer cell
+    # however tall against its face (layer_census.PRISM_ANY_HEIGHT, 16 Dec: the missile's nose cone on v2412 read 1-4
+    # of 5 layers with all 5 prisms on 2,958 faces), so the three tall prisms count as the full stack here too
     rec_text = (pm / LC.LAYER_CELLS_FILE).read_text()
     (pm / LC.LAYER_CELLS_FILE).unlink()
     per0, _ = LC.census(pm, 3, ["body"])
-    assert per0["body"]["layer_count_basis"] == "shape" and per0["body"]["area_with_any_layer"] == 0.0
+    assert per0["body"]["layer_count_basis"] == "shape" and per0["body"]["area_with_full_layers"] == pytest.approx(1.0)
     # a record that does not fit this mesh (another mesh in the folder) is not used
     bad = json.loads(rec_text)
     bad["samples"] = {k: [x + 1.0 for x in v] for k, v in bad["samples"].items()}
