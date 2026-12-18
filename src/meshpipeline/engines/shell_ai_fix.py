@@ -155,8 +155,8 @@ def _plural(n: int, one: str, many: str | None = None) -> str:
 #: the loop's stop, as the user reads it ("" when it ended on its own)
 STOP_WORDS = {
     "time budget spent": "It stopped at its time limit.",
-    "model call limit reached": "It stopped at its limit of AI checks.",
-    "the AI could not answer": "It stopped early because the AI could not answer; the mesh is kept as it stood.",
+    "model call limit reached": "It stopped at its limit of Opus checks.",
+    "the AI could not answer": "It stopped early because Opus could not answer; the mesh is kept as it stood.",
     "stopped by an error": "It stopped early on a problem; the mesh is kept as it stood.",
 }
 

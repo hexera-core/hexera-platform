@@ -112,7 +112,7 @@ def _with_adjudicated_deviations(brief: str, caveats: list) -> str:
 #: A mesh the AI mesh engineer built and reviewed (FEA solid): its own review is the only one (addendum 1, sections 2
 #: and 6). Nothing is said in the chat, no model is called, nothing can ask for a rebuild; the verdict recorded is the
 #: engineer's - a pass, a floor it could not reach told in its own report.
-_ENGINEER_REVIEWED = {"reviewer_result": "PASS\n(the AI mesh engineer's own review)", "reviewer_verdict": "PASS",
+_ENGINEER_REVIEWED = {"reviewer_result": "PASS\n(Opus's own review)", "reviewer_verdict": "PASS",
                       "reviewer_feedback": "", "reviewer_rebuild_required": False}
 
 

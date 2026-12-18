@@ -1395,9 +1395,9 @@ def binding(zone_list: list[dict], base_m: float = math.inf) -> dict | None:
 
 
 #: AI-fea-4: the AI step that reads the notes gave no answer (and no saved one): a count in them is not applied
-UNREAD_WORDS = ("If your notes asked for an element count, it was not applied this run: the AI step that reads "
-                "your notes did not answer, so the mesh is the rules' own plan.")
-UNREAD_REMARK = ("any element count you asked for was not applied this run: the AI step that reads your notes did "
+UNREAD_WORDS = ("If your notes asked for an element count, it was not applied this run: Opus, which reads your "
+                "notes, did not answer, so the mesh is the rules' own plan.")
+UNREAD_REMARK = ("any element count you asked for was not applied this run: Opus, which reads your notes, did "
                  "not answer, so the mesh is the rules' own plan.")
 
 
@@ -1705,7 +1705,7 @@ def target_words(plan: Mapping) -> list[str]:
                     "(below)."]
         return []
     said = asked_words(t)
-    src = {"ai": " (read from your notes by the AI)", "settings": " (from your team's settings)"}.get(
+    src = {"ai": " (read from your notes by Opus)", "settings": " (from your team's settings)"}.get(
         str(t.get("source") or ""), "")
     out: list[str] = []
     est = int((plan.get("estimate") or {}).get("elements") or 0)

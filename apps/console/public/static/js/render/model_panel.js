@@ -109,7 +109,7 @@ export function modelCardHtml(v) {
   const n = more.length + (v.bodies || []).length;
   // the last resort (NOTE-spec6): the AI reading did not come through, so fixed word rules read the words - said plainly
   const simple = v.by === "rules"
-    ?`<div class="ms-simple" role="note" title="${esc(v.by_why || "")}">Simple reading: the AI reading did not come through, so only plain word rules were used. Check each line.</div>` : "";
+    ?`<div class="ms-simple" role="note" title="${esc(v.by_why || "")}">Simple reading: Opus did not answer, so only plain word rules were used. Check each line.</div>` : "";
   return `<div class="ms-head"><b class="ms-title">Your model</b>${v.status === "stale" ? '<span class="ms-busy">Reading…</span>' : ""}</div>
     ${simple}<div class="ms-sub">${esc(head)}</div>
     ${groupsHtml(key)}

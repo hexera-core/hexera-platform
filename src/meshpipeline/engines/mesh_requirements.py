@@ -2623,7 +2623,7 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
 # #
 
 UNREAD_WORDS = ("If your notes asked for element sizes or quality limits for the whole mesh, they were not applied "
-                "this run: the AI step that reads them gave no answer. This is our rules' own mesh.")
+                "this run: Opus, which reads them, gave no answer. This is our rules' own mesh.")
 
 
 def section(status: str, *, requirements: Mapping | None = None, dropped=None, not_applied=None, note: str = "",

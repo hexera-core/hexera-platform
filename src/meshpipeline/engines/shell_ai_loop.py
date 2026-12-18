@@ -773,7 +773,7 @@ HOOK_ON: bool | None = None
 RULE_HOOK = "AILOOP-8"
 #: what the user reads when the loop could not run at all
 NOT_RUN_WORDS = {
-    "reach": "The mesh was not tidied: the AI could not be reached, so it is as first made.",
+    "reach": "The mesh was not tidied: Opus could not be reached, so it is as first made.",
     "time": "The mesh was not tidied: no time was left for it, so it is as first made.",
     "error": "The mesh was not tidied: something went wrong, so it is as first made.",
 }

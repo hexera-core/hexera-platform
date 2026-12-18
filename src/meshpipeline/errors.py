@@ -210,7 +210,7 @@ _USER_MESSAGES: dict[FailureClass, str] = {
         "for the inconvenience."
     ),
     FailureClass.PROVIDER_DOWN: (
-        "One of the AI services this pipeline depends on is currently unavailable, "
+        "Opus, which this pipeline depends on, is currently unavailable, "
         "so we couldn't complete your mesh job. This is on our side. Please try "
         "again shortly - we apologise for the inconvenience."
     ),

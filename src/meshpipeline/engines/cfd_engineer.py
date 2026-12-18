@@ -22,7 +22,7 @@ MARK_KEY = "engineer"
 #: the run's end when no mesh could be made (the ladder does not go on to another engine: the engineer said why)
 BUILD_FAILED = "cfd_engineer_build_failed"
 #: the run box's engine row on the engineer's CFD run
-ENGINE_LINE = ("Mesh engine: chosen by the AI mesh engineer - it reads your body and your words, then sets the hex "
+ENGINE_LINE = ("Mesh engine: chosen by Opus - it reads your body and your words, then sets the hex "
                "core's cells, layers and refinement")
 
 

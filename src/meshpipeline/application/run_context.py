@@ -30,7 +30,7 @@ RUNS_LOG = "chat_runs.json"
 
 FROM_MEASURED = "measured on the delivered mesh"
 FROM_ASKS = "what the user asked, and what the run measured for each"
-FROM_REVIEWER = "the AI reviewer's own notes on this mesh"
+FROM_REVIEWER = "Opus's own review notes on this mesh"
 #: CHAT-N3 (dev, 12 Dec): "what changed on that face?" got "Before: about 1.77 mm, After: about 0.90 mm, Delivered
 #: measured size: about 0.91 mm" - three sizes for two meshes, the first a different measure than the 1.85 mm the same
 #: chat had said for that face. One measure (the median surface edge on the face), one before and one after.

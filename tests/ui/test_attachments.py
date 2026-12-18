@@ -94,7 +94,7 @@ def test_the_chat_box_takes_a_pasted_picture_a_dropped_file_and_says_its_limits(
       return {before, textPaste, took, going, busy, held, withFile, afterRemove, kindLine, cleared, bigLine,
               limitLine: line(), count: row('chat').length, calls: window.__calls};
     })()""")
-    assert out["before"]["clip"] and out["before"]["tip"] == "Attach a picture or a file. It is sent to the AI with your words.", out
+    assert out["before"]["clip"] and out["before"]["tip"] == "Attach a picture or a file. It is sent to Opus with your words.", out
     assert out["before"]["first"] == "chat-input" and out["before"]["chips"] == [], out
     assert out["textPaste"] is False, "words on the clipboard were taken as a file"
     assert out["took"] is True and out["busy"] is True, out
