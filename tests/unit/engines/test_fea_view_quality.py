@@ -128,6 +128,29 @@ def test_a_shell_limit_the_user_typed_is_the_line_for_both_shapes():
                                tria_measures(SHELL_P, np.array(TRIA))["min_angle_tria"], rtol=1e-5)
 
 
+def test_a_solid_counts_every_element_for_the_plot_view():
+    # render/plot_spreads: counted where they are measured, sizes in mm (the mesh is in metres)
+    sp = _solid()["spreads"]
+    m = element_measures(POINTS[TETS])
+    assert {"scaled_jacobian", "aspect_ratio", "min_dihedral", "max_dihedral", "size", "size_step"} <= set(sp)
+    assert all(sum(r["counts"]) == r["n"] == 2 for r in sp.values())
+    assert sp["scaled_jacobian"]["limit"] == 0.1 and sp["scaled_jacobian"]["past"] == 1     # the sliver
+    assert sp["max_dihedral"]["past"] == int((m["max_dihedral"] > sp["max_dihedral"]["limit"]).sum())
+    assert all(r["seen_counts"] == r["counts"] for r in sp.values())                        # both are on the surface
+    assert sp["size"]["edges"][0] > 100.0                           # about a metre an edge: hundreds of mm, never 1
+
+
+def test_a_shell_counts_its_elements_and_their_sizes_for_the_plot_view():
+    f = FV.shell_fields(SHELL_P, [("Face_1", QUADS), ("Face_2", TRIA)], {})
+    sp = f["spreads"]
+    assert sp["warp"]["n"] == 2 and sp["warp"]["past"] == 1         # (a triangle has no warp)
+    assert sp["size"]["n"] == 3 and sp["size_step"]["n"] == 3       # the three stand in a row: all have a neighbour
+    assert sp["size"]["edges"][-1] > 1000.0
+    # the drawn skin of a model with solids never passes for its elements' sizes
+    skin = FV.shell_fields(SHELL_P, [("Face_1", QUADS)], {}, skin=True)["spreads"]
+    assert "size" not in skin and skin["warp"]["where"] == "surface"
+
+
 def test_nothing_that_goes_wrong_costs_the_view(tmp_path):
     resp = {"kind": "stl", "patches": [{"name": "Face_1"}]}
     FV.attach(resp, {"points": None, "patches": [("Face_1", [[0, 1, 2]])], "tets": [np.zeros((1, 3))]},

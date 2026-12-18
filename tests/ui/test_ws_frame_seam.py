@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import shutil
-from pathlib import Path
 
 import pytest
 from conftest import REPO, assert_clean
@@ -25,7 +24,7 @@ REGISTRY_NAMES = ["registerWindow", "openWindow", "registerCard", "registerSideP
                   "onChoice", "setContext", "getContext", "onContext", "chat", "registerColourBy", "onViewer", "css",
                   "currentPart"]
 CHAT_NAMES = ["send", "turnRunning", "onTurnState", "stopTurn", "interceptSend", "controlsHost"]
-API_NAMES = ["listBuilds", "getBuild", "buildSurface", "gridSurface", "buildOutputs", "fields", "series", "histogram",
+API_NAMES = ["listBuilds", "getBuild", "buildSurface", "gridSurface", "buildOutputs", "fields", "series", "histogram", "spreads",
              "listStudies", "getStudy", "stopStudy", "listVersions", "getVersion", "versionDiff", "versionBundle",
              "deleteVersion", "sendMessage", "stopTurn", "history"]
 
@@ -217,6 +216,7 @@ def test_every_api_function_answers_from_the_contracts_examples(page, base_url):
         series: keys(await a.series(sid, {kind: 'scatter', x: 'base_size_mm', y: 'worst_shape', colour_by: 'growth',
                                          lines_by: null, builds: [5, 6, 7, 8, 9, 10, 11, 12], checks: true})),
         histogram: keys(await a.histogram(sid, 14, 'scaled_jacobian')),
+        spreads: keys(await a.spreads(sid, 14)),
         studies: keys(await a.listStudies(sid)), study: keys(await a.getStudy(sid, study.id)),
         round: keys(study.rounds[0]), worker: keys(study.rounds[0].workers[0]),
         stop: await a.stopStudy(sid, study.id),
@@ -242,7 +242,7 @@ def test_every_api_function_answers_from_the_contracts_examples(page, base_url):
     assert got["fields"] == sorted(_fixture("field")[0].keys()) or set(got["fields"]) >= {"key", "label", "unit", "kind"}
     assert {f["key"] for f in _fixture("field")} <= set(got["fieldKeys"])
     assert got["series"] == ["limits", "points", "spread"] or got["series"] == ["limits", "points"]
-    assert got["histogram"] == k("histogram")
+    assert got["histogram"] == k("histogram") and got["spreads"] == k("spreads")
     assert got["studies"] == ["studies"] and got["study"] == k("study")
     assert got["round"] == k("round") and got["worker"] == k("worker")
     assert got["stop"] == {"ok": True}
