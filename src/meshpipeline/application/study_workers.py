@@ -108,6 +108,9 @@ def run_worker(study_id: str, build: int) -> dict:
         SS._ledger().finish_build(sid, int(build), **fields)
     except Exception:  # noqa: BLE001 - the study's own record still says it
         logger.warning("study worker: build #%s was not finished in the ledger", build, exc_info=True)
+    # THE SAME CHECKS AS ANY BUILD (18 Dec): the part's check list marked on this build's facts, written into its row,
+    # before its round settles - the lead's "best = passes every check" reads them
+    check_study_build(sid, int(build))
     SS.worker_finished(str(study_id), int(build), ok=status != "not_delivered", status=status,
                        numbers=fields["facts"], reason=reason if status == "not_delivered" else "")
     return {"status": status}
@@ -134,6 +137,18 @@ def summary_of(status: str, facts: Mapping[str, Any]) -> str:
         parts.append(f"worst shape {facts['worst_shape']:.2f}")
     head = _SAID.get(status, "Built")
     return head + (" at " + parts[0] if parts else "") + ("; " + "; ".join(parts[1:]) if len(parts) > 1 else "") + "."
+
+
+def check_study_build(session_id: str, build: int) -> list[dict] | None:
+    """A study build checked as every build is (application/build_checks.check_build, the job-end path of a chat build):
+    the part's check list - Opus's set_checks, else Hexera's defaults for the route - marked passed, failed or not
+    measured on the build's facts and written into its ledger row. None when not written (never raises). Only on the
+    ledger itself: a test's own ledger port carries no check list."""
+    from meshpipeline.application import build_ledger
+    if SS._ledger() is not build_ledger:
+        return None
+    from meshpipeline.application import build_checks as BC
+    return BC.check_build(str(session_id), int(build))
 
 
 def held_to_ceiling(out: dict, ceiling: int) -> dict:
