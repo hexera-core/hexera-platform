@@ -48,7 +48,7 @@ export function mountRegions(api) {
   const all = Array.isArray(api.patches) ? api.patches.slice()
     : (typeof api.patches === "function" ? api.patches() : ((api.surf && api.surf.patches) || []).map((p) => p.name));
   const regions = usableRegions(api.surf, all);
-  if (!regions.length) return null;
+  if (regions.length < 2) return null;   // one region is the whole part: the Parts list already shows and hides it
   let shown = null;           // null = all
   const picked = new Set();   // region names picked for Show / Only
 
