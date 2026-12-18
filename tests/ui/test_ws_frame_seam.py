@@ -273,7 +273,7 @@ def test_mock_push_play_reaches_on_push_and_cards_land_in_the_chat(page, base_ur
       // the card in the chat, drawn by whichever package registered its kind (02's build card, or the frame's
       // stand-in when none did): judged by its kind, ref and title, not by how it is drawn
       const card = [...document.querySelectorAll('.im-card[data-card-kind="build"]')].at(-1);
-      return {{ n, heard, ref: card && card.dataset.cardRef, text: card && card.textContent.replace(/\s+/g, ' ') }};
+      return {{ n, heard, ref: card && card.dataset.cardRef, text: card && card.textContent.replace(/\\s+/g, ' ') }};
     }})()""")
     assert got["n"] == 4 and got["heard"] == ["view", "card", "study", "worker"]
     assert got["ref"] == "14", got
@@ -434,3 +434,69 @@ def test_show_patches_surface_and_section_answer_like_the_viewers_own_controls(p
     assert got["surface0"] == "edges" and got["surface1"] == "wire" and got["wirePressed"], got
     assert got["section1"] is True and got["section0"] is False, got
     assert_clean(page, "a region shown and cleared")
+
+
+# ---------------------------------------------------------------- a reload draws the conversation as the packages do
+
+# 02's package (workspace/chat) held back 2 s on the next page loads: a conversation drawn before the packages are in
+# would come out as the frame's stand-in card with no step lines. Whatever fetch the page installs is wrapped as set.
+_SLOW_CHAT = """(() => { let cur = window.fetch;
+  const wrap = (f) => (u, o) => (/\\/workspace\\/chat\\/index\\.js/.test(String(u && u.url || u)))
+    ? new Promise((r) => setTimeout(r, 2000)).then(() => f(u, o)) : f(u, o);
+  cur = wrap(cur.bind(window));
+  Object.defineProperty(window, 'fetch', { configurable: true, get: () => cur, set: (f) => { cur = wrap(f); } });
+})();"""
+
+_DRAWN = """(() => {
+  const card = document.querySelector('.im-card[data-card-kind="build"][data-card-ref="14"]');
+  return { card: !!card, theirs: !!(card && card.querySelector('.wsx-card')), standIn: !!(card && card.querySelector('.wsc-title')),
+           steps: [...document.querySelectorAll('#cc .wsx-step')].map((s) => s.textContent.trim()) };
+})()"""
+
+
+def _held_chat(page):
+    return page._send("Page.addScriptToEvaluateOnNewDocument", {"source": _SLOW_CHAT})["identifier"]
+
+
+def test_a_reload_draws_the_stored_conversation_with_the_packages_cards_and_step_lines(page, base_url):
+    page.open(f"{base_url}/ui?mock=1", ready="document.getElementById('stage').children.length > 0")
+    page.evaluate("localStorage.clear(); true")
+    held = _held_chat(page)
+    try:
+        page.open(f"{base_url}/ui?mock=1", ready="document.readyState === 'complete'")
+        page.wait_for("document.documentElement.dataset.wsDemo === 'ready'", timeout=90, what="the demo part")
+        got = page.evaluate(_DRAWN)
+    finally:
+        page._send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": held})
+    assert got["card"] and got["theirs"] and not got["standIn"], got
+    assert got["steps"][:1] == ["Read the part"], got
+    assert_clean(page, "a reload with the chat package late")
+
+
+def test_a_deep_linked_conversation_waits_for_the_packages_before_it_is_drawn(page, base_url):
+    """/ui?session=<sid> (main.js openSession): the stored messages are drawn once the packages are in."""
+    hist = {"session_id": "s-hist", "job_id": None, "geometry_filename": "wing_v3.step", "brief": None, "choices": [],
+            "messages": [{"role": "user", "content": "find the best shape under 20 M cells"},
+                         {"role": "assistant", "content": "The study is running. #14 is the best so far.",
+                          **_fixture("history_message")}]}
+    stub = """(() => { const H = __HIST__; let cur = window.fetch;
+      const wrap = (f) => (u, o) => /\\/api\\/v1\\/chat\\/history\\/s-hist$/.test(String(u && u.url || u))
+        ? Promise.resolve(new Response(JSON.stringify(H), {status: 200, headers: {'Content-Type': 'application/json'}}))
+        : f(u, o);
+      cur = wrap(cur.bind(window));
+      Object.defineProperty(window, 'fetch', { configurable: true, get: () => cur, set: (f) => { cur = wrap(f); } });
+    })();""".replace("__HIST__", json.dumps(hist))
+    page.open(f"{base_url}/ui", ready="document.readyState === 'complete'")
+    held = _held_chat(page)
+    stubbed = page._send("Page.addScriptToEvaluateOnNewDocument", {"source": stub})["identifier"]
+    try:
+        page.open(f"{base_url}/ui?session=s-hist", ready="document.readyState === 'complete'")
+        page.wait_for("!!document.querySelector('.im-card[data-card-kind=\"build\"][data-card-ref=\"14\"]')",
+                      timeout=30, what="the stored card")
+        page.settle(0.5)
+        got = page.evaluate(_DRAWN)
+    finally:
+        page._send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": held})
+        page._send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": stubbed})
+    assert got["theirs"] and not got["standIn"], got
+    assert got["steps"][:1] == ["Read the part"], got
