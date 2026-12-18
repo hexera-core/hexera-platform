@@ -1,0 +1,6 @@
+{"steps": ["Read the part", "Looked at builds #1-#4", "Estimated the time"],
+ "cards": [{"kind": "build", "ref": 14, "title": "Build #14 · Passed",
+            "rows": [["Cells", "3.4 M"], ["Worst shape", "0.23 (limit 0.10)"]],
+            "more": 6, "buttons": ["open_outputs", "show_in_viewer"]}],
+ "answered": {"question": "Aim for fewest cells or best shape?",
+              "choices": ["Fewest cells", "Best shape"], "answer": "Best shape"}}
