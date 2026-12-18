@@ -1889,10 +1889,12 @@ class EngineerSession:
             self.t["stuck"]["product_check"] = 0
 
     def _rework_blocked(self) -> str:
-        """Why the FEA route's rework set now cannot run on its base, or "": no mesh in that build, or the other
-        commands changed since it (a rework keeps every other command as it was)."""
+        """Why the rework set now cannot run on its base, or "": no mesh in that build, or the other commands changed
+        since it (a rework keeps every other command as it was). Asked only of an engine that declares it reworks a
+        kept base for this purpose (EngineSpec.reworks_kept_base_for)."""
+        from meshpipeline.engines.registry import engines_reworking_a_kept_base
         reworks = [c for c in self.s["controls"] if c.get("op") == "rework"]
-        if not reworks or self.purpose != "fea" or self.s.get("engine") != "gmsh":
+        if not reworks or self.s.get("engine") not in engines_reworking_a_kept_base(self.purpose):
             return ""
         base = str(reworks[-1].get("base") or "")
         b = self.s["builds"].get(base) or {}

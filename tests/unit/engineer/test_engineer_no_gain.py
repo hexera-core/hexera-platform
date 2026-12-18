@@ -165,6 +165,11 @@ def test_a_rework_whose_base_no_longer_matches_is_refused_before_a_rebuild_is_sp
     assert "commands changed since b1" in s._rework_blocked()
     s.s["controls"] = [size, {**rework, "base": "b7"}]
     assert "no mesh b7" in s._rework_blocked()
+    # the engine declares it (EngineSpec.reworks_kept_base_for); the other routes say it themselves
+    s.s["engine"] = "hexcore"
+    assert s._rework_blocked() == ""
+    from meshpipeline.engines.registry import engines_reworking_a_kept_base
+    assert engines_reworking_a_kept_base("fea") == ["gmsh"] and engines_reworking_a_kept_base("cfd") == []
 
 
 def test_set_exports_offers_only_the_formats_that_are_built():
