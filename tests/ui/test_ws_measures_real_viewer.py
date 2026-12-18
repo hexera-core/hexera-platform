@@ -68,3 +68,51 @@ def test_rows_key_turns_and_range_on_the_real_viewer(live):
     ends = live.evaluate(_api("[a.keyHost.querySelector('.t-lo').textContent, a.keyHost.querySelector('.t-hi').textContent]"))
     assert ends == ["0.01", "0.04"], ends
     assert_clean(live, "measures on the real viewer")
+
+
+def _menu(live, cls):
+    live.evaluate(f"document.querySelector('.{cls} .ws-menu-b').click(); true")
+    live.settle(0.2)
+
+
+def test_regions_show_only_all_none_and_follow_the_parts_eyes_on_the_real_viewer(live):
+    _open(live)
+    vis = lambda: sorted(live.evaluate(_api("a.visiblePatches()")))  # noqa: E731
+    assert vis() == ["p_belly", "p_body", "p_nose"]
+    _menu(live, "ws-menu--regions")
+    # pick "Nose cap", then Only: only its patch is drawn
+    live.evaluate("""(() => { const r = [...document.querySelectorAll('.ws-reg-r')].find((x) => x.textContent.includes('Nose cap'));
+      r.querySelector('.ws-reg-n').click(); return true; })()""")
+    live.evaluate("document.querySelector('.ws-reg-f [data-a=only]').click(); true")
+    live.settle(0.2)
+    assert vis() == ["p_nose"]
+    assert live.evaluate("document.querySelector('.ws-menu--regions .ws-menu-l').textContent") == "Regions · 1 of 4"
+    live.evaluate("document.querySelector('.ws-reg-f [data-a=none]').click(); true")
+    live.settle(0.2)
+    assert vis() == []
+    live.evaluate("document.querySelector('.ws-reg-f [data-a=all]').click(); true")
+    live.settle(0.2)
+    assert vis() == ["p_belly", "p_body", "p_nose"]
+    # hidden from elsewhere (the Parts panel's eyes): the menu reads what is drawn when it opens
+    live.evaluate(_api("a.showPatches(['p_nose', 'p_belly'])"))
+    live.evaluate("document.querySelector('.ws-menu--regions .ws-menu-b').click(); true")  # close
+    _menu(live, "ws-menu--regions")
+    eyes = live.evaluate("""Object.fromEntries([...document.querySelectorAll('.ws-reg-r')].map((r) =>
+      [r.querySelector('.ws-reg-n').textContent, r.querySelector('.ws-reg-eye').getAttribute('aria-pressed')]))""")
+    assert eyes["Upper skin"] == "false" and eyes["Nose cap"] == "true" and eyes["Body"] == "false", eyes
+    assert_clean(live, "regions on the real viewer")
+
+
+def test_surface_menu_drives_the_real_viewer(live):
+    _open(live)
+    state = lambda: live.evaluate(_api("[a.surface(), a.section()]"))  # noqa: E731
+    for v, want in [("wire", ["wire", False]), ("section", None), ("solid", ["solid", False]), ("edges", ["edges", False])]:
+        _menu(live, "ws-menu--surface")
+        live.evaluate(f"document.querySelector('.ws-menu--surface .ws-menu-i[data-v={v}]').click(); true")
+        live.settle(0.3)
+        got = state()
+        if want is None:
+            assert got[1] is True, got
+        else:
+            assert got == want, (v, got)
+    assert_clean(live, "the Surface menu on the real viewer")
