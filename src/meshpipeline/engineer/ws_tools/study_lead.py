@@ -3,7 +3,8 @@
 #   turn, and the lead's prompt fragment on how to run a study.
 # Owns: the tools' specs and handlers (role "lead", the user's chat), the hook registrations (turn_context,
 #   turn_end, study_round_done, study_ended) and the prompt text.
-# Boundaries: a handler uses only session.session_id, session.role, session.t and session.brief. Every choice is Opus's;
+# Boundaries: a handler uses only session.session_id, session.role, session.t and session.brief (start_plan also reads
+#   session.s's plan_to_build, the flag the plan card's Proceed follows). Every choice is Opus's;
 #   the handlers carry out and cap through application/study_lead.py and answer a refusal in plain words.
 # Collaborates with: engineer/ws_registry.py (tool, hook, prompt: loaded by load_all), application/study_lead.py.
 from __future__ import annotations
@@ -167,6 +168,36 @@ def end_study(session, args: dict[str, Any]) -> dict[str, Any]:
     return _run(go)
 
 
+@REG.tool(_tool(
+    "start_plan",
+    "Start the Single mesh plan on the user's clear yes in words ('looks good', 'go', 'yep do it'). said: their words "
+    "from this message, quoted. Only when your plan is on the card and nothing changes this turn. Code checks the "
+    "words are in their message and starts the build once your reply is out: reply in one short line that it is "
+    "starting. Unclear words: ask one short question instead, never this.",
+    {"said": {"type": "string", "description": "the user's own words from this message that you judged a clear yes"}},
+    ["said"]))
+def start_plan(session, args: dict[str, Any]) -> dict[str, Any]:
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.application import chat_extras as CX
+    sid = str(session.session_id)
+    front = CR.front(sid)
+    if front is not None and front.get("kind") != "plan":
+        return {"refused": f"the card in front is {front.get('title') or front.get('kind')}, not your plan: only the "
+                           "card in front can start. To build your plan, put it up again with reply(plan=...)"}
+    # (the record's own flag, as the plan card's Proceed reads it: engineer/session.py reply)
+    if not bool((getattr(session, "s", None) or {}).get("plan_to_build")):
+        return {"refused": "no plan of yours waits to be built: give it with reply(plan=...) and wait for the user"}
+    said = str(args.get("said") or "").strip()
+    refused = CR.approved(session, "plan", None, said)
+    if refused:
+        return {"refused": refused}
+    turn = CX.current(sid)
+    if turn is None or not CR.ask_plan_go(sid, turn.key, said):
+        return {"refused": "the start could not be kept just now: ask the user to press Proceed"}
+    return {"starting": True, "says": "the build starts once your reply is out; say so in one short line and change "
+                                      "nothing else this turn"}
+
+
 # ---------------------------------------------------------------------------------------------------- hooks
 @REG.hook("turn_context")
 def _turn_context(session) -> str | None:
@@ -222,11 +253,13 @@ When "best" could mean two things, say so in one line and offer both as two choi
 family, where the solver's result decides (convergence); (b) a study that picks the best mesh by quality (worst
 shape, cells). For FEA stress, lead with (a) and put its card up.
 Approval is the Proceed button OR words. You judge the words. A clear yes ("looks good", "go", "yep do it") starts
-the card in front: pass their words as `said` to study_round, start_family or make_version (a Single mesh plan's yes
-is read for you). Anything unclear ("hmm ok", "maybe", "I guess") gets one short question. Never guess.
+the card in front: pass their words as `said` to start_plan (your Single mesh plan), study_round, start_family or
+make_version. Every typed message comes to you: a unit, the other analysis named, "ok" to the conditions, "yes" after
+a run - nothing is read for you.
+Anything unclear ("hmm ok", "maybe", "I guess") gets one short question. Never guess.
 If they type changes instead, answer and put up a NEW card with the changes. Code marks the older card Replaced. Only
 one card waits at a time, and only the newest can start.
 Questions and general talk get a plain answer and no card. Nothing builds without the user's approval.""")
 
 
-__all__ = ["end_study", "look_sample_points", "look_study", "propose_study", "study_round"]
+__all__ = ["end_study", "look_sample_points", "look_study", "propose_study", "start_plan", "study_round"]

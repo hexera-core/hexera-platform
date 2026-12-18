@@ -369,7 +369,10 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
         # A CARD'S MESSAGE (the study's or a version's Proceed, or any word while a study holds the part's Proceed) is
         # Opus's to read: never the mesh plan's approval, never the "nothing is waiting" reply (dev, 18 Dec)
         card = await card_turn(inbound, locked)
-        nothing = None if card else yes_with_nothing_pending(inbound.content, gate, run, messages)
+        # NO WORD RULE BEFORE OPUS (clean-out rule 3): on the engineer's session a typed message is Opus's to read -
+        # "yes" after a delivered run included (it answers Opus's own question there)
+        opus = await opus_reads(inbound, locked, gate=gate, messages=messages)
+        nothing = None if (card or opus) else yes_with_nothing_pending(inbound.content, gate, run, messages)
         if nothing is not None:
             # A BARE YES WITH NO PLAN AWAITING IT never reaches the model: after a run refused at dispatch it wrote
             # "The run is submitted. The application handles mesh generation..." and no run was (m483 round 10)
@@ -385,7 +388,8 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
                                   transition=GateTransition(revision=revision), previous_run=previous)
 
         outcome = await _settle(inbound, db, gate=gate, locked=locked, messages=messages,
-                                revision=revision, session_repo=session_repo, logger=logger, card=card)
+                                revision=revision, session_repo=session_repo, logger=logger, card=card,
+                                opus=opus)
         try:
             await db.commit()
         except Exception:
@@ -450,6 +454,58 @@ async def card_turn(inbound: InboundMessage, locked) -> str:
         return ""
 
 
+#: the words the plan card's Proceed button sends (ui/js/main.js proceedPlan)
+PROCEED_BUTTON = "Proceed"
+#: how long a failed Opus turn counts as "Opus not reachable" for this chat: the word rules answer meanwhile
+OPUS_DOWN_S = 15 * 60
+
+
+def _opus_reachable(session_id: str) -> bool:
+    """WHETHER OPUS ANSWERS THIS CHAT NOW: no turn of the last OPUS_DOWN_S failed (the model or the worker did not
+    answer), and none is stuck past its limit. Unknown counts as reachable: the message then goes to Opus, and a turn
+    that cannot be queued says so (engineer_chat.NO_ANSWER: send it again, or press Proceed)."""
+    try:
+        from meshpipeline.application import engineer_chat as EC
+        got = EC.owed(str(session_id)) or {}
+    except Exception:  # noqa: BLE001
+        return True
+    since = float(got.get("since") or 0.0)
+    status = str(got.get("status") or "")
+    if status == "failed" and time.time() - since < OPUS_DOWN_S:
+        return False
+    return not (status == "thinking" and time.time() - since > EC.TALK_LIMIT_S + 120)
+
+
+def _proceed_armed(inbound: InboundMessage, gate: dict, messages: list) -> bool:
+    """The plan card's own Proceed, answering exactly the plan offered for this message (the approval authority's
+    verify would take it): our button, not words to read."""
+    if inbound.content.strip() != PROCEED_BUTTON or inbound.attachments or inbound.faces:
+        return False
+    approval = gate.get("approval")
+    if not ap.is_live(approval):
+        return False
+    users = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user")
+    return int((approval or {}).get("expected_confirmation_msg_count", -1)) == users
+
+
+async def opus_reads(inbound: InboundMessage, locked, *, gate: dict, messages: list) -> str:
+    """RULE 3 OF THE CLEAN-OUT (integration, 18 Dec): NO WORD RULE OVERRIDES OPUS WHILE IT IS REACHABLE. On the
+    engineer's session every message is Opus's to read - a "yes" after a delivered run, a unit, the other analysis
+    named, "ok" to the conditions, "go ahead" or "looks good" to the plan - except our own buttons: the plan card's
+    Proceed answering the plan offered for it, and a click on a choice we offered (_ours). Opus starts the plan on a
+    clear yes in words itself (start_plan: code checks the words are this message's). The word rules stay for the
+    other routes, and answer here only while Opus is not reachable. The reason in a few words for the log; ""
+    when the word rules read it."""
+    if not _engineer_session(locked):
+        return ""
+    if _proceed_armed(inbound, gate, messages) or _ours(inbound.content, messages):
+        return ""
+    import asyncio
+    if not await asyncio.to_thread(_opus_reachable, str(inbound.session_id)):
+        return ""
+    return "engineer session: Opus reads every typed message"
+
+
 def _to_engineer(revision: str) -> MessageOutcome:
     """The plan stands, nothing starts, nothing is said here: the engineer answers the message."""
     return MessageOutcome(status=MessageStatus.plan_question, awaiting_confirmation=True,
@@ -458,7 +514,12 @@ def _to_engineer(revision: str) -> MessageOutcome:
 
 
 async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: list,
-                  revision: str, session_repo, logger, card: str = "") -> MessageOutcome:
+                  revision: str, session_repo, logger, card: str = "", opus: str = "") -> MessageOutcome:
+    if opus:
+        # RULE 3: the unit, the other analysis, "ok" to the conditions, a go in words - none is read here while Opus
+        # answers this chat: the plan stands untouched and Opus reads the message (its set_unit, its start_plan)
+        logger.info("intake message: Opus reads it (%s) - no word rule - session=%s", opus, inbound.session_id)
+        return _to_engineer(revision)
     changed = await _settle_unit_change(inbound, db, locked=locked, messages=messages,
                                         revision=revision, session_repo=session_repo, logger=logger,
                                         gate=gate)
@@ -1542,10 +1603,14 @@ _REQUIREMENT_WRITES: tuple[tuple[str, str], ...] = (
 _EVENT_KEYS = ("_intake_training_event", "_intake_agent_run_event")
 
 
-async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
-    """ADDENDUM 1 (an FEA solid, application/engineer_chat): the AI mesh engineer answered a message about the plan, so
-    the plan stays offered - a fresh awaiting snapshot of the same approved submission, answerable by the user's next
-    message (a plain yes or Proceed builds what the engineer told them). False when there is no plan to offer."""
+async def offer_plan_again(session_id, *, session_repo, db_factory, again: bool = True,
+                           this_message: bool = False) -> bool:
+    """ADDENDUM 1 (an FEA solid, application/engineer_chat): the AI mesh engineer's answered reply left a plan to
+    build, so the plan is offered - a fresh awaiting snapshot of the same approved submission, answerable by the
+    user's next message (the plan card's Proceed builds what the engineer told them). `again` False: kept as it is
+    when it is already offered for the next message (a reply collected twice). `this_message`: offered for the user's
+    LAST message instead - the one Opus judged a clear yes (its start_plan), which the authority then dispatches.
+    False when there is no plan to offer."""
     async with db_factory() as db:
         locked = await session_repo.get_for_update(db, session_id)
         if locked is None:
@@ -1556,7 +1621,11 @@ async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
             return False
         users = sum(1 for m in getattr(locked, "messages", None) or [] if isinstance(m, dict)
                     and m.get("role") == "user")
-        gate["approval"] = ap.rearm(approval, user_msg_count=users)
+        if not again and not this_message and ap.is_live(approval) \
+                and int(approval.get("expected_confirmation_msg_count", -1)) == users + 1:
+            await db.rollback()
+            return True
+        gate["approval"] = ap.rearm(approval, user_msg_count=users - 1 if this_message else users)
         await session_repo.set_intake_gate(db, session_id, gate)
         await db.commit()
     return True

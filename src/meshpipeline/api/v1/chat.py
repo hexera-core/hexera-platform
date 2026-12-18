@@ -52,9 +52,11 @@ async def _study_holds(session_id) -> str | None:
 
 
 async def _plan_put_up(session_id, repo) -> None:
-    """OPUS'S NEW PLAN IS THE CARD IN FRONT when its reply left a plan to build and the card in front went up before
-    this turn began (application/card_rule.plan_after_turn): the older card shows Replaced and the plan is offered
-    again, so its Proceed (or a clear yes) builds it. A card put up during this turn is the newer one and stays."""
+    """PROCEED BUILDS WHAT OPUS LAST OFFERED (clean-out F18, 18 Dec): the plan is offered again for the user's next
+    message only when Opus's answered reply left a plan to build (engineer_chat.proceed_offered) - never re-armed
+    when a message is sent, whatever Opus then says. Its new plan is the card in front when the card in front went up
+    before this turn began (application/card_rule.plan_after_turn: the older card shows Replaced); a card put up
+    during this turn is the newer one and stays, and so does any other card waiting in front."""
     import asyncio
 
     from meshpipeline.application import card_rule as CR
@@ -63,10 +65,58 @@ async def _plan_put_up(session_id, repo) -> None:
         if not await asyncio.to_thread(EC.proceed_offered, str(session_id)):
             return
         since = (await asyncio.to_thread(EC.owed, str(session_id)) or {}).get("since")
-        if await asyncio.to_thread(CR.plan_after_turn, str(session_id), since):
-            await EC.offer_plan_again(session_id, session_repo=repo, db_factory=get_db)
+        if await asyncio.to_thread(CR.plan_after_turn, str(session_id), since) \
+                or not await asyncio.to_thread(CR.holds_plan, str(session_id)):
+            await msg.offer_plan_again(session_id, session_repo=repo, db_factory=get_db, again=False)
     except Exception:  # noqa: BLE001 - the reply stands; the card in front is unchanged
         logger.warning("chat: the engineer's new plan was not put up - session=%s", session_id, exc_info=True)
+
+
+async def _plan_go(session_id, key: str, repo, owner_id: str, organization_id: str = "") -> str | None:
+    """OPUS STARTED THE SINGLE MESH PLAN ON A CLEAR YES IN WORDS (its start_plan: code found the words in the user's
+    message of turn `key`). Started here, once that turn's reply is collected - the turn's record saved, the run reads
+    it - through the approval authority, exactly as the plan's Proceed would be: the plan offered for the message
+    Opus answered, then verified and dispatched. The run's id; None when that turn asked for no start or it could not
+    start (said in the chat, the plan offered again)."""
+    import asyncio
+
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.application import engineer_chat as EC
+    said = await asyncio.to_thread(CR.take_plan_go, str(session_id), str(key))
+    if not said:
+        return None
+    if str((await asyncio.to_thread(EC.owed, str(session_id)) or {}).get("key") or "") != str(key):
+        logger.info("chat: Opus's start is dropped - the user has sent another message since - session=%s", session_id)
+        return None
+    why = ""
+    try:
+        if not await msg.offer_plan_again(session_id, session_repo=repo, db_factory=get_db, this_message=True):
+            why = "there is no plan to build"
+        else:
+            async with get_db() as db:
+                held = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+            got = await _confirm_pending_approval(held, repo, owner_id, session_id,
+                                                  organization_id=organization_id)
+            if got.job_id:
+                await asyncio.to_thread(CR.started, str(session_id), "plan", None)
+                logger.info("chat: Opus started the plan on the user's words %r -> run %s - session=%s", said,
+                            got.job_id, session_id)
+                return str(got.job_id)
+            why = str(got.reply or "it did not start")
+    except HTTPException as exc:
+        why = str(exc.detail or "it did not start")
+    except Exception as exc:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: said, and the plan offered again
+        logger.exception("chat: Opus's start failed - session=%s", session_id)
+        why = f"it could not start just now ({type(exc).__name__})"
+    line = f"The build did not start: {why.rstrip('.')}. Press Proceed to try again."
+    try:
+        await msg.offer_plan_again(session_id, session_repo=repo, db_factory=get_db)
+        async with get_db() as db:
+            await repo.append_message(db, session_id, "assistant", line)
+            await db.commit()
+    except Exception:  # noqa: BLE001
+        logger.warning("chat: the failed start was not said - session=%s", session_id, exc_info=True)
+    return None
 
 
 def _card_of(context) -> str:
@@ -188,7 +238,7 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
     # A TYPED MESSAGE'S REPLY THE PAGE NEVER FETCHED (dev, 18 Dec, session 4605dd21: the page stopped polling after a
     # reload, so the answer was never kept and the message looked unanswered): kept now; while Opus still works, its key
     # goes back so the page polls it again
-    owed_key, kept_owed = await _keep_owed(session_id, session_repo)
+    owed_key, kept_owed = await _keep_owed(session_id, session_repo, owner_id, organization_id)
     if kept or kept_owed:
         # (a reply that ended while no page watched is in the conversation now)
         async with get_db() as db:
@@ -239,10 +289,12 @@ def _last_job_id(session) -> str | None:
     return str(got) if got else None
 
 
-async def _keep_owed(session_id, session_repo) -> tuple[str | None, bool]:
+async def _keep_owed(session_id, session_repo, owner_id: str = "",
+                     organization_id: str = "") -> tuple[str | None, bool]:
     """(the key still being answered or None, whether a finished reply was kept now). The engineer's reply to the
     user's last message is kept in the conversation by collect, once; a page that stopped polling never collected it.
-    Never an error: the reply then waits for the next read."""
+    What the reply's poll does next is done here too: the plan it left offered, and the run Opus started on the
+    user's words. Never an error: the reply then waits for the next read."""
     import asyncio
 
     from meshpipeline.application import engineer_chat as EC
@@ -253,6 +305,9 @@ async def _keep_owed(session_id, session_repo) -> tuple[str | None, bool]:
             return None, False
         res = await EC.collect(session_id, key, session_repo=session_repo, db_factory=get_db)
         status = str(res.get("status") or "")
+        if status == "done" and owner_id:
+            await _plan_put_up(session_id, session_repo)
+            await _plan_go(session_id, key, session_repo, owner_id, organization_id)
         return (key if status == "thinking" else None), status in ("done", "failed")
     except Exception:  # noqa: BLE001
         logger.warning("chat: the owed reply was not kept - session=%s", session_id, exc_info=True)
@@ -458,8 +513,9 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
                           session=None, first: bool = False, attachments=(), job_id=None,
                           context: dict | None = None) -> ChatResponse | None:
     """ADDENDUM 1: an FEA solid's message at the plan step or after a run goes to the AI mesh engineer, who answers
-    from the job record on the geometry worker; the send answers at once with the key the console polls. The plan
-    stays offered, so Proceed builds what the engineer told them. None when this is not the engineer's session (or,
+    from the job record on the geometry worker; the send answers at once with the key the console polls. The plan is
+    NOT offered again here: only once Opus's reply leaves a plan to build (_plan_put_up, when the reply is collected),
+    so a Proceed builds what Opus last offered (clean-out F18). None when this is not the engineer's session (or,
     with `first`, when the engineer has already spoken in it)."""
     import asyncio
 
@@ -478,8 +534,6 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
     running = job_id is not None
     # a card's message, or any while a study holds the part's Proceed: the old plan is not offered again
     held_by = _card_of(context) or (await _study_holds(session_id) if not running else None)
-    if not running and not held_by:
-        await EC.offer_plan_again(session_id, session_repo=session_repo, db_factory=get_db)
     from meshpipeline.application import chat_attachments as ca
     images = [r for r in ca.resolve(session, attachments or ()) if r.get("kind") == "image"]
     key = await asyncio.to_thread(EC.ask, session, owner_id=owner_id, text=text, faces=list(faces or ()),
@@ -543,6 +597,10 @@ async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depend
     got = await EC.collect(session_id, str(key), session_repo=repo, db_factory=get_db)
     if got.get("status") == "done":
         await _plan_put_up(session_id, repo)
+        # (Opus judged the message a clear yes to its plan: the run starts now, as the plan's Proceed would start it)
+        started = await _plan_go(session_id, str(key), repo, owner_id, organization_id)
+        if started:
+            got = {**got, "job_id": started, "done": True}
     if got.get("status") in ("done", "failed"):
         async with get_db() as db:
             held = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)

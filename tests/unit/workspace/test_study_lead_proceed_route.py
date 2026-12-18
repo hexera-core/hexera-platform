@@ -27,12 +27,15 @@ from meshpipeline.engineer.ws_tools import study_lead as T  # noqa: E402
 from .test_study_lead_fakes import Lead, says  # noqa: E402
 
 SID = uuid.UUID("cccc0000-1111-4222-8333-444455556666")
+#: the run a dispatch starts (the approval authority, faked)
+JOB = uuid.UUID("dddd0000-1111-4222-8333-444455556666")
 
 
 def _plan() -> dict:
+    # (offered for the user's next message - the 3rd: the plan card's Proceed answers exactly that one)
     now = time.time()
     return {"id": "a1", "status": ap.AWAITING, "payload": {"mesh_engine": "gmsh"}, "summary": ap.PROCEED_ASK,
-            "expires_at": now + 600, "created_at": now, "expected_confirmation_msg_count": 4}
+            "expires_at": now + 600, "created_at": now, "expected_confirmation_msg_count": 3}
 
 
 def _row(live_plan: bool = True) -> SimpleNamespace:
@@ -98,7 +101,7 @@ def route(fake_ledger, fake_session, monkeypatch):
     async def _confirm(session, session_repo, owner_id, session_id, organization_id=""):
         got.jobs.append(session_id)
         return chat.ChatResponse(session_id=session_id, reply="Mesh generation accepted and queued.",
-                                 awaiting_confirmation=False)
+                                 awaiting_confirmation=False, done=True, job_id=JOB)
 
     def _ask(session, **kw):
         """Opus's turn: the words and context reach it; on a study's Proceed it starts round 1 (the lead's move)."""
@@ -131,6 +134,7 @@ def route(fake_ledger, fake_session, monkeypatch):
     monkeypatch.setattr(EC, "applies", lambda s: True)
     monkeypatch.setattr(EC, "ask", _ask)
     monkeypatch.setattr(EC, "offer_plan_again", _offer)
+    monkeypatch.setattr(msg, "offer_plan_again", _offer)
     monkeypatch.setattr(EC, "owed", lambda sid: None)
     monkeypatch.setattr(EC, "plan_of", lambda sid: {"lines": []})
     monkeypatch.setattr(EC, "proceed_offered", lambda sid: True)
