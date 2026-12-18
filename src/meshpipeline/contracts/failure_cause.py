@@ -497,7 +497,7 @@ _REVIEW_STOPPED = {
 def review_stopped_reason(marker: object) -> str:
     """Why a review stopped without a verdict, in plain words, from the marker it ended with."""
     return _REVIEW_STOPPED.get(str(marker or "").strip(),
-                               "the AI service that reviews the mesh was not available")
+                               "Opus, which reviews the mesh, was not available")
 
 
 def _review(f: Mapping) -> tuple[str, str]:

@@ -2630,7 +2630,7 @@ def _way_on_words(text: str) -> str:
 
 
 #: The heading the AI reviewer's notes are shown under: notes, never a verdict.
-REVIEWER_NOTES_HEADING = ("Reviewer notes (an AI reviewer looked at the mesh; its notes are for "
+REVIEWER_NOTES_HEADING = ("Reviewer notes (Opus looked at the mesh; its notes are for "
                           "you to weigh and do not decide the result):")
 
 

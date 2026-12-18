@@ -24,7 +24,7 @@ PASSED = """Mesh generation completed successfully.
 Engine: snappy
 Mesh detail preference: Standard (system default)
 Required deliverable: ready to download
-Reviewer notes (an AI reviewer looked at the mesh; its notes are for you to weigh and do not decide the result):
+Reviewer notes (Opus looked at the mesh; its notes are for you to weigh and do not decide the result):
   - Reviewer note: Wall layers: 4.71 of 5 layers on average over 97.3412% of the wall.
 Review: passed"""
 

@@ -308,3 +308,17 @@ def test_the_engineers_run_box_quotes_the_delivered_minsicn_not_the_scaled_jacob
     assert "0.27" in why and "0.13" not in why and "limit 0.1" in why
     other = {r["label"]: r["why"] for r in N.quality_facts({**q, "fea": {}}, worst_limit=0.2)}["Worst element"]
     assert "0.13" in other                              # another route keeps its own figure
+
+
+def test_a_worst_element_under_its_limit_gives_the_reason_in_plain_words():
+    # live on dev, 18 Dec: "Not delivered" said no why - the run box now says how many elements are under the limit
+    q = {"cells": 664428, "min_sicn": 0.00976, "fea": {"made_by": "engineer"},
+         "engineer": {"panel": {"worst_shape": 0.00976, "floor": 0.1, "under_floor": 61}}}
+    rows = {r["label"]: r["why"] for r in N.quality_facts(q)}
+    assert rows["Why"] == "61 elements are under the 0.1 shape limit (worst 0.00976)"
+    one = {**q, "engineer": {"panel": {"worst_shape": 0.05, "floor": 0.1, "under_floor": 1}}}
+    assert {r["label"]: r["why"] for r in N.quality_facts(one)}["Why"].startswith("1 element is under the 0.1 ")
+    rules = {"cells": 900, "min_sicn": 0.05, "elements_under_floor": 7}         # another route: the limit it was given
+    assert {r["label"]: r["why"] for r in N.quality_facts(rules, worst_limit=0.1)}["Why"].startswith("7 elements are")
+    met = {**q, "engineer": {"panel": {"worst_shape": 0.3, "floor": 0.1, "under_floor": 0}}}
+    assert "Why" not in {r["label"] for r in N.quality_facts(met)}              # no reason when the limit is met

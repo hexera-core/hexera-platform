@@ -134,7 +134,7 @@ def test_the_review_row_tells_one_story_that_agrees_with_the_runs_verdict(live):
     }})()""", timeout=60)
     said = out["said"]
     # the run's verdict in a word or three leads (core/run_format.verdictWords), then what was checked
-    assert said[:2] == ["Passed with notes", "2 of 3 checks passed."], said
+    assert said[:2] == ["Passed with notes", "Validity checks: 2 of 3 passed."], said
     assert "The 10-layer boundary-layer stack stands on 26% of the wall" in out["items"], out["items"]
     assert "Worst face non-orthogonality: measured 77.1, limit at most 70 (97 faces past it)" in out["items"]
     # the reviewer's own finding, never the canned failure title it contradicts (dev-areen tee, 3 Dec)
@@ -181,9 +181,9 @@ def test_a_relaunched_run_counts_its_checks_once(live):
               live: (row().querySelector('.rr-now') || {}).textContent || ''};
     })()""", timeout=60)
     # while checks may still come they are counted so far, never "All"
-    assert out["running"]["said"][0] == "11 checks passed so far.", out["running"]["said"]
+    assert out["running"]["said"][0] == "11 validity checks passed so far.", out["running"]["said"]
     # s06, 3 Dec: "... and it passes." under a row still turning and saying "Reviewing the mesh…"
-    assert out["reviewed"]["said"][0] == "All 12 checks passed.", out["reviewed"]["said"]
+    assert out["reviewed"]["said"][0] == "Valid mesh: 12 of 12 checks passed.", out["reviewed"]["said"]
     assert not out["turning"] and not out["live"], out
 
 

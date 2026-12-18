@@ -242,7 +242,7 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
     from meshpipeline.engines.gmsh import fea_region_tools as RT
     from meshpipeline.engines.gmsh.abaqus_deck import KINDS, non_tet
 
-    source = "Hexera gmsh engine (AI mesh engineer)"
+    source = "Hexera gmsh engine (Opus)"
     started = not gmsh.isInitialized()
     if started:
         gmsh.initialize(["-noenv"], interruptible=False)
@@ -356,7 +356,7 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
     median = float(np.median(edges)) if len(edges) else 0.0
     (ws / "gmsh_spec.json").write_text(json.dumps({
         "element_order": order, "size": {"mode": "absolute", "value": round(median, 9)}, "optimize": True,
-        "made_by": "the AI mesh engineer", "controls": controls}, indent=1, default=str))
+        "made_by": "Opus", "controls": controls}, indent=1, default=str))
     return figures
 
 
@@ -486,7 +486,7 @@ def _mixed_sizes(mesh, FG) -> tuple[dict, Any]:
 
 
 #: the run box's engine row on the engineer's run (the row is "Choosing the engine")
-ENGINE_LINE = "Mesh engine: chosen by the AI mesh engineer - it reads your part, then picks the mesher and its settings"
+ENGINE_LINE = "Mesh engine: chosen by Opus - it reads your part, then picks the mesher and its settings"
 
 
 def is_engineer_workspace(ws: str | Path) -> bool:

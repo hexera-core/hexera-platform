@@ -790,7 +790,7 @@ def words(ai: Mapping | None, plan: Mapping | None = None) -> list[str]:
     held = [a for a in ai.get("applied") or [] if a.get("settled_by")]
     if held:
         # PLAN-fea-36: the places the notes ask finer with no number are the rules' to size
-        out.append(f"{len(held)} refinement(s) the AI asked for where your notes ask finer were not applied: the "
+        out.append(f"{len(held)} refinement(s) Opus asked for where your notes ask finer were not applied: the "
                    "rules size those places (said in the line about them).")
     if ai.get("refines_dropped"):
         out.append(f"The {len(ai['refines_dropped'])} refinement(s) asked for would take the mesh over its element "

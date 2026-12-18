@@ -113,19 +113,26 @@ export function reviewHtml(row) {
   const one = settled && c.n === 1 && c.bad.length === 1;     // "The check did not pass:" and what it was, said once
   // THE ONE FORMAT (core/run_format): the verdict in a word or three, then the same four numbers on every route - the
   // count, the worst element against its limit, the thinnest wall, the time - then the notes, then the pictures
-  if (row.verdictWord) out.push(p(row.verdictWord, " rr-verdict-h"));
   const words = (r) => String(r.why || r.value || "").trim();
-  const nums = (row.facts || []).filter((r) => r.label !== "Note").map(words).filter(Boolean).slice(0, 3);
+  // NOT DELIVERED SAYS WHY (live on dev, 18 Dec: "Not delivered" over "Worst element 0.00976 (limit 0.1)" and "All 6
+  // checks passed"): the run's "Why" fact (contracts/narration.quality_facts) is said with the verdict, once
+  const why = (row.facts || []).filter((r) => r.label === "Why").map(words).find(Boolean) || "";
+  const head = row.verdictWord === "Not delivered" && why ? `Not delivered: ${why}` : row.verdictWord;
+  if (head) out.push(p(head, " rr-verdict-h"));
+  const nums = (row.facts || []).filter((r) => r.label !== "Note" && r.label !== "Why").map(words).filter(Boolean)
+    .slice(0, 3);
   // the measured notes (contracts/narration.review_notes), each saying where on the part: listed with the reviewer's
   const measured = (row.facts || []).filter((r) => r.label === "Note").map(words).filter(Boolean);
   if (row.tookWords) nums.push(row.tookWords);
   if (nums.length) out.push(`<ul class="rr-dec rr-facts rr-nums">${nums.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`);
   if (c.n) {
-    const ok = c.n - c.bad.length;
-    out.push(!settled ? p(c.bad.length ? `${ok} of ${c.n} checks passed so far.`
-      : `${c.n} check${c.n === 1 ? "" : "s"} passed so far.`)
-      : !c.bad.length ? p(c.n === 1 ? "The check passed." : `All ${c.n} checks passed.`)
-        : one ? p("The check did not pass:", " rr-sub") : p(`${ok} of ${c.n} checks passed.`));
+    // THE CHECKS ARE VALIDITY CHECKS (the deck parses, no degenerate element, the CAD followed, ...): said so, never
+    // a bare "All 6 checks passed" under a mesh not delivered for its shape limit (live on dev, 18 Dec)
+    const ok = c.n - c.bad.length, s = c.n === 1 ? "" : "s";
+    out.push(!settled ? p(c.bad.length ? `${ok} of ${c.n} validity checks passed so far.`
+      : `${c.n} validity check${s} passed so far.`)
+      : !c.bad.length ? p(`Valid mesh: ${c.n} of ${c.n} check${s} passed.`)
+        : one ? p("The check did not pass:", " rr-sub") : p(`Validity checks: ${ok} of ${c.n} passed.`));
   }
   // a check that did not pass, and - once the run ended - a measured figure past its limit, are told apart: "All 7
   // checks passed" above "Past a limit: smallest corner angle 41.28" is true; under "Fell short" it read as a clash

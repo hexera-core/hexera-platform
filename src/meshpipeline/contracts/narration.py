@@ -583,6 +583,15 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
         if worst is not None:
             row("Worst element", f"Worst element {three_figures(worst)}"
                 + (f" (limit {three_figures(worst_limit)}; 1 is perfect)" if worst_limit else " (1 is perfect)"))
+        if worst is not None and worst_limit and worst < worst_limit:
+            # THE REASON, IN PLAIN WORDS (live on dev, 18 Dec: "Not delivered" said no why): how many elements are
+            # under the shape limit - the run box says it with "Not delivered" (ui/js/render/review_row.js)
+            panel = (q.get("engineer") or {}).get("panel") or {}
+            under = _num(panel.get("under_floor"))
+            under = int(under if under is not None else (_num(q.get("elements_under_floor")) or 0))
+            lead = (f"{under:,} element{'s are' if under != 1 else ' is'} under" if under
+                    else "Elements are under")
+            row("Why", f"{lead} the {three_figures(worst_limit)} shape limit (worst {three_figures(worst)})")
         tw = _num(fea.get("through_wall_min"))
         if tw is not None:
             row("Thinnest wall", f"Thinnest wall {wall_across(tw)}")

@@ -59,9 +59,9 @@ MAX_CHARS = MR.MAX_CHARS
 SAVE_WAIT_S = 60.0
 
 #: what is said when the standard could not be read for a run
-UNREAD_WORDS = ("Your team's meshing settings were not applied this run: the AI step that reads them gave no "
+UNREAD_WORDS = ("Your team's meshing settings were not applied this run: Opus, which reads them, gave no "
                 "answer.")
-OFF_WORDS = ("Your team's meshing settings were not applied this run: the AI step that reads them is switched "
+OFF_WORDS = ("Your team's meshing settings were not applied this run: reading them with Opus is switched "
              "off.")
 #: a standard's words for one part, or shell or solid: the run's notes are where those are read (an element or cell
 #: count is the standard's own default for every run, STD-1)

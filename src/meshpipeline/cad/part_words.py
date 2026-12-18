@@ -825,8 +825,8 @@ def per_part(entries: list[dict], faces_of: Mapping[str, list[str]] | None = Non
 # asking
 # #
 
-UNREAD_WORDS = ("If your notes asked for something on particular parts, it was not applied this run: the AI step "
-                "that ties your words to the parts did not answer, so those parts are meshed by the rules.")
+UNREAD_WORDS = ("If your notes asked for something on particular parts, it was not applied this run: Opus, "
+                "which ties your words to the parts, did not answer, so those parts are meshed by the rules.")
 
 
 def section(status: str, *, entries=None, dropped=None, words=None, table=None, pictures=None, note: str = "",

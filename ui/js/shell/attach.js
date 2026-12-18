@@ -33,7 +33,7 @@ const FILE_SUFFIXES = new Set([".pdf", ".txt", ".md", ".csv", ".docx", ".eml"]);
 const ACCEPT = `image/png,image/jpeg,image/webp,application/pdf,text/plain,text/markdown,text/csv,${DOCX},message/rfc822,`
   + ".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.csv,.docx,.eml";
 
-export const TIP = "Attach a picture or a file. It is sent to the AI with your words.";
+export const TIP = "Attach a picture or a file. It is sent to Opus with your words.";
 export const TOO_MANY = `Only ${MAX_FILES} files per message.`;
 export const NOT_THIS_KIND = "That kind of file cannot be attached. Pictures, PDF, Word, email and text files can.";
 export const TOO_LARGE_FILE = "That file is too large: 20 MB is the most.";
