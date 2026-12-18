@@ -1,7 +1,10 @@
 // Responsibility: The viewer card (spec F2, the reference chat's "… in the Viewer" card): what Opus just showed in a
 // window - which builds, coloured by what, over which range, which parts - and one button that shows it again. A plot
 // says what is plotted ("Worst shape against base size · in the Plot") and, once the part's own series is read, its
-// limit and its best point.
+// limit and its best point. The best point never differs from the study's or Opus's: a plot of a study's aim names
+// the study's best build; with no study, the order is the study's own (application/study_pick.tie_order: the
+// better value, then fewer cells, then the newer build); a plot of another number on a part with a study says
+// "Lowest" / "Highest", never "Best".
 // Boundaries: markup from the "show it" command as the server sent it (contract 8.7 ViewShow) or as the history kept
 // it (8.8 `views`), plus, for a plot, the facts the Plot window draws from (fields, series, histogram) through the
 // injected workspace api. Numbers are written by the Plot's own formatter (workspace/plot/format.js), so the card and
@@ -93,19 +96,55 @@ function betterOf(plot, facts) {
   return f && (f.better === "high" || f.better === "low") ? f.better : null;
 }
 
-/* the best point among the builds that pass their checks (all of them when none pass): "#14 · 0.23 at 3 mm" */
+/* the part's studies, and the one whose aim is the plotted number (the latest started when several are) */
+const studyList = (facts) => (facts && Array.isArray(facts.studies) ? facts.studies.filter((x) => x && typeof x === "object") : []);
+function studyOn(field, facts) {
+  const on = studyList(facts).filter((st) => st.aim && st.aim.field === field && st.best && Number.isInteger(st.best.build));
+  on.sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
+  return on[0] || null;
+}
+
+/* a build's cell count: the plotted value when cells is an axis, else the builds list's own fact */
+function cellsOf(p, plot, facts) {
+  if (plot.y === "cells" && isNum(p.y)) return p.y;
+  if (plot.x === "cells" && isNum(p.x)) return p.x;
+  const b = (facts && Array.isArray(facts.builds) ? facts.builds : []).find((x) => x && x.number === p.build);
+  const c = b && b.facts ? b.facts.cells : null;
+  return isNum(c) ? c : null;
+}
+
+/* THE ONE ORDER (application/study_pick.tie_order): the better value first; on an equal value, fewer cells first (no
+   cell count measured after those with one); then the newer build (the higher number) first */
+function tieOrder(better, plot, facts) {
+  const cells = (p) => { const c = cellsOf(p, plot, facts); return c === null ? Infinity : c; };
+  return (a, b) => (better === "high" ? b.y - a.y : a.y - b.y) || (cells(a) - cells(b) || 0) || b.build - a.build;
+}
+
+/* the best point: [row label, "#14 · 0.23 at 3 mm"], or null.
+   - the plotted number is a study's aim: the study's best build (when it is on the plot);
+   - else the first of the builds that pass their checks (all of them when none pass) in the study's own order
+     (tieOrder), so Opus, the study and the card name the same build;
+   - a part with a study, plotted by another number: "Lowest" / "Highest", so it is never read as a second "best". */
 function bestOf(plot, facts) {
   if (!plot || plot.kind === "histogram" || !plot.y || !facts || !facts.series) return null;
-  const better = betterOf(plot, facts);
-  if (!better) return null;
-  const pts = (Array.isArray(facts.series.points) ? facts.series.points : []).filter((p) => p && isNum(p.y) && Number.isInteger(p.build));
+  const pts = (Array.isArray(facts.series.points) ? facts.series.points : [])
+    .filter((p) => p && isNum(p.y) && Number.isInteger(p.build));
   if (!pts.length) return null;
+  const say = (p) => {
+    const y = withUnit(p.y, fieldFor(facts, plot.y));
+    const x = plot.x && isNum(p.x) ? withUnit(p.x, fieldFor(facts, plot.x)) : "";
+    return y ? `#${p.build} · ${y}${x ? ` at ${x}` : ""}` : null;
+  };
+  const study = studyOn(plot.y, facts);
+  const theirs = study && pts.find((p) => p.build === study.best.build);
+  if (theirs) return ["Best", say(theirs)];
+  const better = (study && study.aim.better) || betterOf(plot, facts);
+  if (better !== "high" && better !== "low") return null;
   const passing = pts.filter((p) => !(Array.isArray(p.fails) && p.fails.length));
-  const pool = passing.length ? passing : pts;
-  const best = pool.reduce((a, p) => ((better === "high" ? p.y > a.y : p.y < a.y) ? p : a));
-  const y = withUnit(best.y, fieldFor(facts, plot.y));
-  const x = plot.x && isNum(best.x) ? withUnit(best.x, fieldFor(facts, plot.x)) : "";
-  return y ? `#${best.build} · ${y}${x ? ` at ${x}` : ""}` : null;
+  const pool = (passing.length ? passing : pts).slice().sort(tieOrder(better, plot, facts));
+  const label = study || !studyList(facts).length ? "Best" : (better === "high" ? "Highest" : "Lowest");
+  const text = say(pool[0]);
+  return text ? [label, text] : null;
 }
 
 /* ------------------------------------------------------------------ the title and the rows */
@@ -135,7 +174,7 @@ export function viewRows(show, facts = null) {
     const limit = limitOf(plot, facts);
     if (limit) rows.push(["Limit", limit]);
     const best = bestOf(plot, facts);
-    if (best) rows.push(["Best", best]);
+    if (best && best[1]) rows.push(best);
     return rows;
   }
   const b = builds(show.builds);
@@ -168,6 +207,12 @@ export async function plotFacts(show, { sid, api } = {}) {
     return facts;
   }
   if (!plot.x || !plot.y || !api.series) return facts;
+  // the part's studies: a plot of a study's aim names the study's best build
+  // and its builds' cell counts: on an equal value the build with fewer cells is the better one
+  const [st, bl] = await Promise.all([settle(api.listStudies ? api.listStudies(sid) : null),
+                                      settle(api.listBuilds ? api.listBuilds(sid) : null)]);
+  if (st && Array.isArray(st.studies)) facts.studies = st.studies;
+  if (bl && Array.isArray(bl.builds)) facts.builds = bl.builds;
   const spec = { kind: plot.kind, x: plot.x, y: plot.y, colour_by: plot.colour_by || null,
                  lines_by: plot.lines_by || null, builds: b, checks: plot.checks !== false };
   const series = await settle(api.series(sid, spec));

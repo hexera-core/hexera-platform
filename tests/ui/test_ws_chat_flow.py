@@ -259,7 +259,7 @@ def _plot_cards(page):
       const reg = await import('/static/js/workspace/registry.js');
       for (const show of {json.dumps(shows)}) reg.emitPush({{status: 'view', show}});
       const cards = () => [...document.querySelectorAll('#cc .wsx-view-card')].slice(-3);
-      const done = () => cards().length === 3 && cards().slice(0, 2).every((c) => /Best/.test(c.textContent))
+      const done = () => cards().length === 3 && cards().slice(0, 2).every((c) => /Best|Lowest/.test(c.textContent))
         && /Limit/.test(cards()[2].textContent);
       for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 50));
       return cards().map((c) => [c.querySelector('.wsx-head').textContent,
@@ -270,8 +270,11 @@ def _plot_cards(page):
     import re
     sc, ln, hi = (dict(g[1]) for g in got)
     assert sc["Builds"] == "All builds" and sc["Colour by"] == "Growth"
-    assert sc["Limit"].startswith("≥ ") and re.fullmatch(r"#\d+ · \S+ at \S+ mm", sc["Best"]), sc
-    assert ln["Builds"] == "All builds" and ln["Limit"].startswith("≤ ") and ln["Best"].startswith("#"), ln
+    # the demo part's study aims at worst shape and names #14 its best: the card says the same (#7 ties it)
+    assert sc["Limit"].startswith("≥ ") and re.fullmatch(r"#14 · \S+ at \S+ mm", sc["Best"]), sc
+    # cells is not the study's aim: the lowest, not a second "best"
+    assert ln["Builds"] == "All builds" and ln["Limit"].startswith("≤ ") and ln["Lowest"].startswith("#"), ln
+    assert "Best" not in ln, ln
     assert hi["Builds"] == "#14 and #18" and hi.get("Limit"), hi
     assert_clean(page, "plot cards on the demo part")
     if FEATURE_SHOTS:
