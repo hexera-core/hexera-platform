@@ -7,7 +7,7 @@ import math
 
 import pytest
 from conftest import assert_clean
-from test_heatmap import _open, _payload
+from test_heatmap import _open, _payload, ws_rows
 
 pytestmark = pytest.mark.ui
 
@@ -21,7 +21,9 @@ def _angle(a, b) -> float:
 
 
 def test_right_drag_pans_left_drag_turns_and_the_up_axis_is_the_users(live, tmp_path):
-    _open(live, _payload(tmp_path), JOB)
+    payload = _payload(tmp_path)
+    _open(live, payload, JOB)
+    ext = ws_rows(live, payload)
 
     # the hint says the mapping in plain words
     hint = live.evaluate(f"document.getElementById('v-hint-{JOB}').textContent")
@@ -95,7 +97,7 @@ def test_right_drag_pans_left_drag_turns_and_the_up_axis_is_the_users(live, tmp_
     # one word per measure, each its own button on the strip (14 Dec: no dots, no link underlines)
     assert chip["text"].startswith("Colour by"), chip
     assert live.evaluate(f"[...document.querySelectorAll('#v-heatctl-{JOB} a')].map(a => a.textContent)") == \
-        ["non-orthogonality", "skewness", "aspect ratio", "size"], chip
+        ["non-orthogonality", "skewness", "aspect ratio", "size", *ext.values()], chip
     assert chip["role"] == "button" and chip["off"] == [False, "false", False], chip
     assert chip["on"] == [True, "true", True] and chip["closed"] == [False, "false", False], chip
     assert chip["again"] == [True, "true", True] and chip["offAgain"] == [False, "false", False], chip

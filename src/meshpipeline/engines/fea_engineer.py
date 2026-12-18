@@ -700,7 +700,9 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
 
     session = EngineerSession(here, purpose=kind.purpose, routes={kind.route_name: route},
                               engineer=router_engineer(job_id, user), checker=router_checker(job_id, user),
-                              final_check=kind.final_check)
+                              final_check=kind.final_check, session_id=sid)
+    # (the job this run's builds belong to: the workspace's after_build hook reads it)
+    session.job_id = str(job_id or "")
     if read_again:
         session.s["scene_from"] = read_again
     words, picks = turn_input(state, list(session.s.get("said") or []))
@@ -767,6 +769,7 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         logger.warning("%s engineer: the turn failed", kind.purpose, exc_info=True)
         return await _stop("Something went wrong on our side while meshing, and nothing was delivered. Please send "
                            "it again.", f"the engineer stopped: {type(exc).__name__}")
+    keep_for_ledger(workspace, session, out, flow=kind.purpose == "cfd")
     if out.handoff and kind.hands_off:
         # the shell route (out of the engineer's scope) takes the job, with the user's words unchanged
         logger.info("fea engineer: the user's words ask for a shell - the shell route meshes it - job_id=%s",
@@ -804,6 +807,44 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
     await run.fence("deliver builder outcome")
     outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
     return outcome.produced_deliverable, (outcome.terminal_value or kind.failure_marker), outcome
+
+
+def keep_for_ledger(workspace, session: Any, out: Any, *, flow: bool = False) -> None:
+    """WHAT THE BUILD LEDGER READS AT THE JOB'S END (workspace A1, contracts/workspace.ENGINEER_FILE): the
+    delivered build's settings, its measured numbers and its mesh's summary, and every try of this turn - which one was
+    kept, and why one was not when the record says. Best effort: a file not written is a ledger row with the run's own
+    record only."""
+    from meshpipeline.contracts.workspace import ENGINEER_FILE
+    try:
+        builds = session.s.get("builds") or {}
+        delivered = str(getattr(out, "delivered", "") or "")
+        b = builds.get(delivered) or {}
+        summary: dict = {}
+        if delivered:
+            try:
+                _bid, mesh = session._mesh(delivered)
+                summary = dict(mesh.summary()) if mesh is not None else {}
+            except Exception:  # noqa: BLE001 - the numbers kept in the record still stand
+                summary = {}
+        tries = []
+        for tid in session.t.get("builds") or []:
+            t = builds.get(tid) or {}
+            why = ""
+            if t.get("not_kept"):
+                why = ("worse than " + str(t["not_kept"].get("kept") or "") + " on "
+                       + "; ".join(str(x) for x in t["not_kept"].get("worse_on") or []))
+            elif not t.get("ok"):
+                why = str(t.get("error") or "did not build")[:200]
+            tries.append({"id": str(tid), "ok": bool(t.get("ok")), "elements": t.get("elements"), "why": why})
+        rec = {"engine": str(b.get("engine") or session.s.get("engine") or ""), "flow": bool(flow),
+               "delivered": delivered, "controls": list(b.get("controls") or []),
+               "numbers": {k: v for k, v in (b.get("numbers") or {}).items() if k != "worst_elements"},
+               "summary": {k: summary[k] for k in ("elements", "nodes", "quality", "size_everywhere_mm", "layers",
+                                                   "cfd", "through_wall") if k in summary},
+               "seconds": b.get("seconds"), "tries": tries}
+        (Path(workspace) / ENGINEER_FILE).write_text(json.dumps(rec, default=str), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - the ledger never costs a run its mesh
+        logger.info("engineer: the build's ledger file was not written", exc_info=True)
 
 
 #: the unit each measure's number is in, for the change's rows (engineer/acceptance.MEASURES)

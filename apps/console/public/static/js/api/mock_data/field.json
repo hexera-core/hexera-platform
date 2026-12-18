@@ -1,0 +1,2 @@
+[{"key": "base_size_mm", "label": "Base size", "unit": "mm", "kind": "setting"},
+ {"key": "worst_shape", "label": "Worst shape", "unit": "", "kind": "measure", "better": "high"}]

@@ -13,6 +13,7 @@
  */
 import { esc, fmtBytes } from "../core/format.js";
 import { getSurface } from "../api/endpoints.js";
+import { attachWorkspace } from "./ws_viewer.js";
 import { headers } from "../api/client.js";
 import { acceptMesh } from "./dispute.js";
 import { bindMeshPick } from "./mesh_pick.js";
@@ -40,7 +41,7 @@ import { makeOverlay } from "./scene/overlay.js";
 import { bindFreshDownloads } from "../render/download.js";
 import { MOUSE_HINT, UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, shield, upScope, upVector } from "./view_controls.js";
 // the floating toolbar (View, Section, Parts, Measure, Snapshot) and the part's theme colours
-import { ICONS, axesHtml, bindSeg, bindToolbar, cssRgb, drawAxes, onTheme, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
+import { ICONS, axesHtml, bindSeg, bindToolbar, cssRgb, drawAxes, onTheme, optRow, savePng, segHtml, setSeg, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
 // a delivered thermal model (an ECXML upload) is read part by part, with slices and its own files
 import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml } from "./thermal_results.js";
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
@@ -126,7 +127,7 @@ const upStore = (job) => upScope(job, getState.runOrigin(job));
 
 /* A REVISED MESH TAKES THE OLD ONE'S PLACE: each open view lends its camera, and the run that
    revised it opens on that camera, the old view going as it opens (openViewer opts.replaces). */
-const _views={},_carried={},_openOpts={};
+const _views={},_carried={},_openOpts={},_wsOpts={};
 // RESULT-7: the solver each open result is checked against ("": the run's own limits)
 const _checks={};
 /** The camera of the open view of `job`, or null. */
@@ -311,6 +312,10 @@ export async function openViewer(job,anchorEl,opts){
   // lazy: fetch + init only once the panel is actually on screen - until
   // then (and while fetching) the viewport shows the loading screen
   const start=async()=>{
+    // A BUILD WITH NO MESH TO SHOW (still building, or not delivered: its mesh was not kept): the canvas says so in
+    // words, and nothing is fetched
+    if(opts.noMesh){const l=document.getElementById('v-load-'+job);if(l)l.innerHTML=`<div>${esc(opts.noMesh)}</div>`;
+      const st=document.getElementById('v-status-'+job);if(st)st.textContent='';return;}
     try{
       await loadVtk();
       // policy values come from the backend (single source of truth in settings, served by
@@ -318,7 +323,12 @@ export async function openViewer(job,anchorEl,opts){
       const uiCfg={...VIEWER_FALLBACK};
       const cr=await fetch('/api/v1/client-config',{headers:headers()}).catch(()=>null);
       if(cr&&cr.ok)Object.assign(uiCfg,(await cr.json()).viewer||{});
-      const surf=await getSurface(job);
+      // a build of the workspace reads its own surface through api/workspace.js (opts.loadSurface: buildSurface)
+      const surf=opts.loadSurface?await opts.loadSurface():await getSurface(job);
+      if(!surf)throw new Error('surface 404');
+      // another result took this one's place while it loaded (a build picked from the list): nothing left to draw into
+      if(!box.isConnected)return;
+      _wsOpts[job]={sid:opts.sid||null,build:opts.build==null?null:opts.build};
       initViewer(job,surf,uiCfg);
       fillResult(surf);
       document.getElementById('v-load-'+job)?.remove();
@@ -329,10 +339,12 @@ export async function openViewer(job,anchorEl,opts){
       // and the owner-scoped 404 hint below had never once reached a user. The figures belong
       // to the SUCCESS path and are rendered by initViewer, which is where the copy that works
       // has always been.
+      if(!box.isConnected)return;
       const l=document.getElementById('v-load-'+job);
       if(l)l.innerHTML='<div>The 3D view could not load</div>';
       // PLAIN WORDS, never a status code; and with no view there is nothing to mark or pick on
-      document.getElementById('v-status-'+job).textContent=String(e.message).includes('404')
+      const vst=document.getElementById('v-status-'+job);
+      if(vst)vst.textContent=String(e.message).includes('404')
         ? 'The 3D view could not load. This run may belong to another account.'
         : 'The 3D view could not load. The downloads have the full mesh.';}};
   const io=new IntersectionObserver(es=>{
@@ -420,7 +432,7 @@ function initViewer(job,surf,uiCfg){
   let partsApi=null,sliceOn=null;
   // the parts panel's own repaint: the heatmap hands edges back through the panel, so a selected
   // part keeps its selection edge - and a listener on it, so the problem areas follow what is shown
-  let repaintParts=null,onPartsPainted=null;
+  let repaintParts=null,onPartsPainted=null,partsShowOnly=null;
   // SECTION THROUGH A SOLID (section_volume.js): while it draws whole elements the surface actors step aside (volCut);
   // the parts panel says which parts are shown (patchShown), the heatmap how an element is coloured (heatTet), and
   // either repaints the cut when it changes (sectionRepaint)
@@ -731,6 +743,10 @@ function initViewer(job,surf,uiCfg){
       if(onPartsPainted)onPartsPainted();
     }
     repaintParts=paint;
+    // a package's region (viewerApi.showPatches): the eyes of every other part go off, as if pressed; null: all on
+    partsShowOnly=names=>{let any=false;
+      parts.forEach(p=>{const s=p.renderable?st[p.id]:null;if(!s)return;any=true;s.hidden=!!(names&&!names.has(p.entity));});
+      if(any)paint();return any;};
     // a part hidden (or left out of an isolated view) keeps its faces out of the section too
     patchShown=name=>{const p=parts.find(x=>x.renderable&&x.entity===name),s=p?st[p.id]:null;if(!s)return true;
       const selPart=sel?parts.find(x=>x.id===sel):null;
@@ -2130,6 +2146,34 @@ function initViewer(job,surf,uiCfg){
         else if(v!==activeMetric)heatApi.set(v);});
       onMetric=m=>{colourBox.querySelectorAll('[data-colour]').forEach(b=>{
         b.setAttribute('aria-pressed',String(b.dataset.colour===(m||'part')));});};}
+
+    /* THE WORKSPACE'S VIEW OF THIS VIEWER (workspace/registry: onViewer, registerColourBy, viewer/ws_viewer.js): the
+       Colour by rows packages registered join both lists, and every onViewer listener gets this viewer's viewerApi.
+       The built-in measures above are untouched; with no package nothing is added. */
+    attachWorkspace({job,surf,host,entries,rw,cam,colourBox,opts:_wsOpts[job]||{},
+      metrics:()=>heatApi?heatApi.metrics.map(x=>x[0]):[],activeMetric:()=>activeMetric,
+      setMetric:m=>{if(heatApi)heatApi.set(m);},sceneBg:()=>sceneBg,
+      setCamera:c=>{_clamping=true;
+        try{cam.setParallelProjection(!!c.parallel);cam.setFocalPoint(...c.focal);cam.setPosition(...c.position);
+          cam.setViewUp(...c.up);if(c.angle)cam.setViewAngle(c.angle);if(c.scale)cam.setParallelScale(c.scale);}
+        finally{_clamping=false;}
+        clampCam();canvas.touched=true;ren.resetCameraClippingRange();rw.render();},
+      chainMetric:fn=>{const prev=onMetric;onMetric=m=>{try{fn(m);}catch(e){console.warn('colour by',e);}if(prev)prev(m);};},
+      // a package's region (viewerApi.showPatches): only the patches named are drawn and picked; the Parts panel's own
+      // hide/isolate still applies on top
+      showPatches:names=>{const next=names?new Set(names):null;
+        // through the Parts panel's own eyes; a patch with no row there is hidden directly. Hidden ones are not picked.
+        const viaParts=partsShowOnly?partsShowOnly(next):false;
+        entries.forEach(en=>{const on=!next||next.has(en.patch);en.actor.setPickable(on);
+          if(viaParts)return;
+          if(!on){en.actor.setVisibility(false);en._wsHid=true;}else if(en._wsHid){en.actor.setVisibility(true);en._wsHid=false;}});
+        rw.render();},
+      // Parts > Show > Surface, and the Section switch, as if pressed
+      surface:()=>surfaceMode,
+      setSurface:m=>{if(!['solid','edges','wire'].includes(m)||m===surfaceMode)return;surfaceMode=m;
+        setSeg(ov('parts'),'surface',m);if(repaintParts)repaintParts();else rw.render();},
+      section:()=>cut.on,
+      setSection:on=>{if(!!on===cut.on)return;cut.on=!!on;applyCut();}});
 
     /* MEASURE: two clicks on the part draw a thin line between the points, a dot at each end and
        the distance beside it, in the mesh's own unit. A third click starts again. It changes

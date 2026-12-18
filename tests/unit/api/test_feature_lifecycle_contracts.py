@@ -129,6 +129,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/chat/history/{session_id}"),
         ("POST", "/api/v1/chat/message"),
         ("GET", "/api/v1/chat/engineer/{session_id}/{key}"),  # the console polls the AI mesh engineer's reply
+        ("POST", "/api/v1/chat/engineer/{session_id}/stop"),  # the workspace chat's Stop
         ("POST", "/api/v1/chat/notes"),          # the console's notes box, kept word for word
         ("DELETE", "/api/v1/chat/notes/{session_id}/{note_id}"),  # PLAN-fea-46: Undo of an offer pressed
         ("POST", "/api/v1/chat/attachments"),    # a picture or text file attached in either box (NOTE-16)
@@ -235,6 +236,18 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("POST", "/api/v1/ws/ticket"),
         ("POST", "/api/v1/ws/chat-ticket"),
         ("GET", "/api/v1/simulation/{job_id}/section.bin"),   # an FEA solid's inside, for the viewer's Section   # the chat push: the engineer's status lines and reply ready
+        # THE WORKSPACE BUILD LEDGER (workspace A1, api/v1/workspace/builds.py): the workspace's builds list, one
+        # build, its outputs, the plot's fields and series, and one measure's spread - read by the workspace UI
+        ("GET", "/api/v1/parts/{sid}/builds"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/outputs"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/histogram"),
+        ("GET", "/api/v1/parts/{sid}/fields"),
+        ("POST", "/api/v1/parts/{sid}/series"),
+        # workspace measures (package 03): a build's surface and grid surface for the viewer, and one compare picture
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/surface"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/grid-surface"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/compare/{name}.png"),
         # THE DATA-SUBJECT ROUTES (docs/compliance/dsar-runbook.md). Console session only - an API
         # key is refused both - because a leaked key must not export a tenant wholesale or erase it.
         ("GET", "/api/v1/account/export"),       # everything held about the caller, one JSON file
