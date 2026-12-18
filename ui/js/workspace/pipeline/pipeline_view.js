@@ -6,6 +6,7 @@
 // Boundaries: read-only - it shows facts and has no inputs; a change is typed in the chat. Data only through the
 //             injected api; the chip only through the injected setContext.
 import { BOXES, BOX_WORKER_STEP, placeBuild, studyCounts } from "./boxes.js";
+import { fmtCount, fmtValue } from "../measures/ramp.js";
 
 export const KEY_SETTINGS = 3;
 
@@ -27,17 +28,11 @@ async function call(fn, ...a) {
   try { return (await fn(...a)) ?? null; } catch { return null; }
 }
 
-const strip = (s) => (s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s);
-/** "3.4 M", "870 k", "4", "1.2", "0.012" */
+/** "3.4 M", "870 k", "4", "1.2", "0.10", "0.012": 07's shared number form (measures/ramp.js), so the pipeline writes a
+ *  limit the way the viewer, Checks, the chat and the plots do. */
 export function num(v) {
-  const x = Number(v);
-  if (typeof v !== "number" || !isFinite(x)) return v === null || v === undefined ? "" : String(v);
-  const a = Math.abs(x);
-  if (a >= 1e6) return `${strip((x / 1e6).toFixed(a >= 1e7 ? 0 : 1))} M`;
-  if (a >= 1e4) return `${strip((x / 1e3).toFixed(a >= 1e5 ? 0 : 1))} k`;
-  if (a >= 100) return Math.round(x).toLocaleString("en-US");
-  if (a >= 1 || a === 0) return strip(x.toPrecision(3));
-  return strip(x.toPrecision(2));
+  if (typeof v !== "number" || !isFinite(v)) return v === null || v === undefined ? "" : String(v);
+  return Math.abs(v) >= 1e4 ? fmtCount(v) : fmtValue(v);
 }
 /** "48 s", "2 min 10 s", "6 min 02 s", "1 h 4 min" */
 export function stepTime(seconds) {
@@ -326,9 +321,12 @@ export function createPipelineView(deps) {
     const foot = h("div", { class: "wpl-foot", hidden: true },
       h("p", { class: "wpl-count", hidden: true, "data-box": box.id }),
       h("div", { class: "wpl-meter", "aria-hidden": "true" }, h("i", {})));
+    // a house box this build has no step for says so, rather than standing empty
+    const none = !lines.length && !box.steps.length && !box.waiting
+      ? h("p", { class: "wpl-none" }, "No step of its own in this build.") : null;
     const card = h("section", { class: `wpl-box${failed ? " has-failed" : ""}${lines.length ? "" : " is-bare"}`,
                                 role: "listitem", "data-box": box.id, "aria-label": box.name, style: `--i:${i}` },
-      head, secs, more, foot);
+      head, none, secs, more, foot);
     card.addEventListener("pointerenter", () => { S.hot = i; lightWires(); });
     card.addEventListener("pointerleave", () => { if (S.hot === i) S.hot = null; lightWires(); });
     return card;
@@ -460,8 +458,8 @@ export function createPipelineView(deps) {
     let boxes = S.build ? placeBuild(S.build, { fields: S.fields || [], outputs: S.outputs }) : [];
     if (!boxes.length && S.study) {
       // a study with no build shown yet: the steps every build goes through, with their counts only
-      boxes = BOXES.filter((b) => b.id in BOX_WORKER_STEP || b.id === "export")
-        .map((b) => ({ ...b, steps: [], settings: [], checks: [], outputs: [], seconds: 0, reused: false }));
+      boxes = BOXES.map((b) => ({ ...b, steps: [], settings: [], checks: [], outputs: [], seconds: 0, reused: false,
+                                  waiting: true }));
     }
     if (!boxes.length) {
       empty.replaceChildren(h("p", {}, `Build #${S.n} has no steps recorded yet.`));

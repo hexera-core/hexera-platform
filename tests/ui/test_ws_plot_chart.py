@@ -178,7 +178,7 @@ def test_the_histogram_overlays_builds_in_the_viewers_bands(live):
     x = fr["px0"] + (0.1 - fr["x0"]) / (fr["x1"] - fr["x0"]) * (fr["px1"] - fr["px0"])
     lim = out["limits"][0]
     assert lim["x1"] == lim["x2"] == pytest.approx(x, abs=0.06), (lim, fr)
-    assert "Shape" in out["titles"], out["titles"]
+    assert "Element shape" in out["titles"], out["titles"]
     assert_clean(live, "the histogram")
 
 

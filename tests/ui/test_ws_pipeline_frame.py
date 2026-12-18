@@ -19,7 +19,7 @@ def test_pipeline_in_the_frame_sets_the_chip_and_follows_the_study(live, base_ur
     live.wait_for(f"{PANE} && !{PANE}.hidden && {PANE}.querySelectorAll('.wpl-box:not(.wpl-ghost)').length >= 4", timeout=20,
                   what="the boxes of build #14")
     names = live.evaluate(f"[...{PANE}.querySelectorAll('.wpl-name')].map(b => b.textContent)")
-    assert names[:3] == ["Machine", "Surface mesh", "Volume & layers"] and "Quality" in names, names
+    assert names == ["CAD in", "Check & clean", "Surface mesh", "Volume & layers", "Quality", "Export"], names
     assert live.evaluate(f"{PANE}.querySelectorAll('input, select, textarea').length") == 0
 
     live.evaluate(f"""[...{PANE}.querySelectorAll('.wpl-set')].find(b => b.textContent === 'base size 4 mm').click()""")

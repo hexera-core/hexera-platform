@@ -2,9 +2,11 @@
 //                 part's fields, kept per part across reloads; Add plot, expand, duplicate and close; hover says a build's
 //                 numbers and a click shows that build (Viewer + "About #N"). Every state is drawn: empty, loading, error.
 // Boundaries: data only through the injected api (the workspace api module: fields, series, histogram, listBuilds);
-//             the frame only through the injected openWindow / setContext / currentPart. It decides nothing about what
-//             to plot: Opus does, through a `view` push; a person may change a plot's picks here.
+//             the frame only through the injected openWindow / setContext / currentPart. Opus decides what to plot,
+//             through a `view` push, and a person may change a plot's picks here; a part nobody has plotted yet
+//             starts, once, with the plots of what changed between its builds (starters.js).
 import { drawChart } from "./chart.js";
+import { finishedCount, starterSpecs } from "./starters.js";
 import { buildList, fieldOf, keyWords, measureWords, nounOf } from "./format.js";
 
 export const KINDS = [["scatter", "Scatter"], ["line", "Line"], ["histogram", "Histogram"], ["bar", "Bar"]];
@@ -76,20 +78,21 @@ export function createPlotWindow(deps) {
     builds: api.listBuilds,
   };
   const S = { el: null, sid: null, builds: [], plots: [], fields: null, recs: null, seq: 0, list: null, head: null,
-              sub: null, add: null, empty: null, tip: null, ro: null, refreshTimer: 0 };
+              sub: null, add: null, empty: null, tip: null, ro: null, refreshTimer: 0, seeded: false };
 
   /* ------------------------------------------------------------------ persistence ------------------------------ */
   function save() {
     if (!S.sid || !storage) return;
     try {
       storage.setItem(storeKey(S.sid), JSON.stringify({
-        plots: S.plots.map((p) => ({ spec: p.spec, wide: !!p.wide })), builds: S.builds }));
+        plots: S.plots.map((p) => ({ spec: p.spec, wide: !!p.wide })), builds: S.builds, seeded: S.seeded }));
     } catch { /* a full or blocked store keeps the plots for this visit only */ }
   }
   function restore(sid) {
     let d = null;
     try { d = JSON.parse((storage && storage.getItem(storeKey(sid))) || "null"); } catch { d = null; }
     S.builds = ints(d && d.builds);
+    S.seeded = !!(d && d.seeded);
     S.plots = (d && Array.isArray(d.plots) ? d.plots : []).filter((p) => p && p.spec)
       .map((p) => newPlot(p.spec, !!p.wide));
   }
@@ -112,8 +115,22 @@ export function createPlotWindow(deps) {
     S.recs = arr(bd, "builds");
     renderHead();
     S.plots.forEach((p) => { renderBar(p); load(p); });
+    seed();
     renderEmpty();
     return true;
+  }
+
+  /* A part nobody has plotted yet starts with the plots of what changed between its builds - once: a plot Opus or the
+     person made counts as the choice, and starters that were closed stay closed. */
+  function seed() {
+    if (S.seeded || !S.sid || !S.fields || !S.recs) return;
+    if (S.plots.length) { S.seeded = true; save(); return; }
+    const specs = starterSpecs(S.fields, S.recs);
+    if (!specs.length) return;
+    S.plots = specs.map((s) => Object.assign(newPlot(s), { fresh: true }));
+    S.seeded = true;
+    save();
+    renderList();
   }
 
   /* ------------------------------------------------------------------ the window ------------------------------- */
@@ -121,7 +138,7 @@ export function createPlotWindow(deps) {
     S.el = el;
     el.classList.add("wsp");
     S.sub = h("span", { class: "wsp-sub" });
-    S.add = h("button", { type: "button", class: "wsp-add", hidden: true, onclick: addPlot }, "+ Add plot");
+    S.add = h("button", { type: "button", class: "wsp-add", hidden: true, onclick: addPlot }, "Add plot");
     S.head = h("div", { class: "wsp-head" }, h("h2", { class: "wsp-title" }, "Plot", S.sub), S.add);
     S.list = h("div", { class: "wsp-list" });
     S.empty = h("p", { class: "wsp-empty", hidden: true });
@@ -192,8 +209,9 @@ export function createPlotWindow(deps) {
       S.plots.forEach(renderBar);
     }
     renderHead();
-    renderEmpty();
     S.plots.forEach((p) => load(p));
+    seed();
+    renderEmpty();
   }
   function refreshSoon(ms = 800) {
     clearTimeout(S.refreshTimer);
@@ -215,6 +233,8 @@ export function createPlotWindow(deps) {
     if (!S.plots.length) {
       words = S.recs && S.recs.length === 0
         ? "No builds yet. Plots fill in as builds finish."
+        : S.recs && !S.seeded && finishedCount(S.recs) < 2
+          ? "Plots start on their own once two builds have finished."
         : "No plots yet. Ask Opus in the chat, for example \u201cplot worst shape against base size\u201d"
           + (S.fields && S.fields.length ? ", or add one." : ".");
     }

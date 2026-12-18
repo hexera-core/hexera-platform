@@ -88,20 +88,24 @@ def boxes(live):
       lines: [...b.querySelectorAll('.wpl-lines li')].map(li => li.textContent),
       more: (b.querySelector('.wpl-more') || {}).textContent || null,
       count: b.querySelector('.wpl-count').hidden ? null : b.querySelector('.wpl-count').textContent,
+      none: (b.querySelector('.wpl-none') || {}).textContent || '',
       time: b.querySelector('.wpl-time').textContent}))""")
 
 
 def test_every_fact_lands_in_one_box_in_order(live):
     setup(live)
     got = boxes(live)
-    assert [b["name"] for b in got] == ["Machine", "Surface mesh", "Volume & layers", "Quality", "Export"], got
+    assert [b["name"] for b in got] == ["CAD in", "Check & clean", "Surface mesh", "Volume & layers", "Quality",
+                                        "Export"], got
     by = {b["id"]: b for b in got}
-    assert by["ready"]["time"] == "48 s"
+    # getting the machine ready is bringing the CAD in; a house box with no step of its own says so
+    assert by["cad"]["time"] == "48 s" and by["cad"]["none"] == "", by["cad"]
+    assert by["clean"]["time"] == "" and by["clean"]["none"] == "No step of its own in this build.", by["clean"]
     # the surface was reused from the earlier build: said as "Reused", not as a time
     assert by["surface"]["time"] == "Reused" and by["surface"]["lines"] == ["base size 4 mm"], by["surface"]
     assert by["volume"]["engine"] == "hex core" and by["volume"]["time"] == "9 min 33 s", by["volume"]
     assert by["volume"]["lines"] == ["growth 1.2", "layers 8", "first layer 0.012 mm"], by["volume"]
-    assert by["quality"]["lines"] == ["Cells \u2264 20 M", "Worst shape \u2265 0.1", "Layer cover \u2265 98failed"], by
+    assert by["quality"]["lines"] == ["Cells \u2264 20 M", "Worst shape \u2265 0.10", "Layer cover \u2265 98failed"], by
     assert by["export"]["lines"] == ["Fluent .msh", "Mesh report"] and by["export"]["time"] == "", by["export"]
     head = live.evaluate("document.querySelector('#t-host .wpl-head').textContent")
     assert head == "Pipeline \u00b7 Build #14Passed", head
@@ -187,7 +191,7 @@ def test_three_of_six_done_follows_the_study_pushes(live):
     assert counts[-1] == "Study \u00b7 Best shape under 20 M \u00b7 3 of 6 done \u00b7 1 failed", counts
     by = {b["id"]: b for b in boxes(live)}
     # 15, 16, 17 done; 19 is at step 3 (past the surface); 20 at step 1; 18 failed at step 2
-    assert by["ready"]["count"] == "4 of 6 done", by["ready"]
+    assert by["cad"]["count"] == "4 of 6 done", by["cad"]
     assert by["surface"]["count"] == "4 of 6 done", by["surface"]
     assert by["volume"]["count"] == "3 of 6 done", by["volume"]
     # of the three done, 15 and 17 meet both limits; 16's worst shape 0.08 is under 0.1
@@ -252,20 +256,20 @@ FLOW = """(async () => {
 def test_the_flow_takes_the_shape_the_window_has_room_for_and_its_wires_join_the_cards(live):
     setup(live)
     _pipeline_css(live)
-    for width, shape in ((1400, "row"), (800, "zig"), (460, "col")):
+    for width, shape in ((1500, "row"), (800, "zig"), (460, "col")):
         live.evaluate(f"document.getElementById('t-host').style.width = '{width}px'")
         live.wait_for(f"document.querySelector('#t-host .wpl-flow').dataset.shape === '{shape}'",
                       what=f"the {shape} shape at {width} px")
         got = live.evaluate(FLOW)
-        assert got["cards"] == 5 and got["overlaps"] == 0 and got["outside"] == 0 and got["sideways"] <= 1, (width, got)
-        assert [(w["from"], w["to"]) for w in got["wires"]] == [(0, 1), (1, 2), (2, 3), (3, 4)], (width, got)
+        assert got["cards"] == 6 and got["overlaps"] == 0 and got["outside"] == 0 and got["sideways"] <= 1, (width, got)
+        assert [(w["from"], w["to"]) for w in got["wires"]] == [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)], (width, got)
         assert all(w["outOff"] <= 2.5 and w["inOff"] <= 2.5 for w in got["wires"]), (width, got["wires"])
-        assert got["pulses"] == 4, (width, got)
+        assert got["pulses"] == 5, (width, got)
         # the failing step (Quality: Layer cover failed) has a red out port; no other port is red
-        assert [w["failed"] for w in got["wires"]] == [False, False, False, True], (width, got["wires"])
+        assert [w["failed"] for w in got["wires"]] == [False, False, False, False, True], (width, got["wires"])
 
     # the pointer on a card lights the wires into and out of it
-    live.evaluate("document.getElementById('t-host').style.width = '1400px'")
+    live.evaluate("document.getElementById('t-host').style.width = '1500px'")
     live.wait_for("document.querySelector('#t-host .wpl-flow').dataset.shape === 'row'", what="the row again")
     live.evaluate(FLOW)
     x, y = live.evaluate("""(() => { const r = document.querySelectorAll('#t-host .wpl-box')[2].getBoundingClientRect();
