@@ -13,6 +13,7 @@ import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
+from meshpipeline.api.security import owner_dep
 from meshpipeline.api.v1.workspace.deps import Part, part_session
 from meshpipeline.persistence.session import get_db
 
@@ -90,8 +91,10 @@ async def part_fields(part: Part = Depends(part_session)):
 
 
 @router.post("/parts/{sid}/series")
-async def part_series(spec: dict = Body(...), part: Part = Depends(part_session)):
-    """One plot's points (body: PlotSpec), from the builds' facts and checks."""
+async def part_series(spec: dict = Body(...), part: Part = Depends(part_session),
+                      _owner: str = Depends(owner_dep)):
+    """One plot's points (body: PlotSpec), from the builds' facts and checks. `_owner`: part_session checks the
+    owner already (FastAPI runs owner_dep once per request); named here so every POST route states its auth."""
     from pydantic import ValidationError
 
     from meshpipeline.application import build_ledger_data as WD
