@@ -8,9 +8,9 @@
 :root{--chat-col:clamp(460px,26vw,640px)}
 
 /* ---------------------------------------------------------------- the column */
-/* the chat's pane is wider on a wide window (a third of it), the column in it centred with room either side */
+/* the chat's pane is wider on a wide window (about two fifths, as in the reference), the column centred in it */
 @media(min-width:901px){
-  #app.wb:not(.intake){--drawer-w:clamp(440px,34vw,880px)}
+  #app.wb:not(.intake){--drawer-w:clamp(440px,calc(40vw - 60px),900px)}
 }
 #stage .chat-col:not(:has(> #empty)),
 #app.wb #stage .chat-col:not(:has(> #empty)){max-width:calc(var(--chat-col) + 40px);margin-left:auto;margin-right:auto;
