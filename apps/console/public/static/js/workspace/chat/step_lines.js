@@ -1,22 +1,24 @@
 // Responsibility: The step lines an Opus reply keeps (spec F2, contract 8.8): short, past tense, above the reply's words.
-// Three or fewer show as they are; more fold into one line ("Looked at the part · 4 more") that opens on a click.
-// The "You answered" line under a question, and the "About #14" line on the message a context went with.
+// Three or fewer show as they are; more fold into one bar ("Looked at the part  4 more") that opens on a click.
+// The question card (the question, and "You answered: …" under it), and the "About #14" line on the message a context
+// went with.
 // Boundaries: markup only, from the stored message; the words are the server's.
 
 import { esc } from "../../core/format.js";
 
 export const SHOWN = 3;
 
-const MARK = '<svg class="wsx-mark" viewBox="0 0 12 12" aria-hidden="true" focusable="false">'
-  + '<polyline points="2.5,6.5 5,9 9.5,3.5"/></svg>';
+/* an activity line's mark: an eye (Opus read or looked at something) */
+const MARK = '<svg class="wsx-mark" viewBox="0 0 14 14" aria-hidden="true" focusable="false">'
+  + '<path d="M1.5 7S3.7 3 7 3s5.5 4 5.5 4-2.2 4-5.5 4S1.5 7 1.5 7z"/><circle cx="7" cy="7" r="1.6"/></svg>';
 const line = (s) => `<div class="wsx-step">${MARK}<span>${esc(s)}</span></div>`;
 
 export function stepsHtml(steps) {
   const list = (Array.isArray(steps) ? steps : []).map((s) => String(s || "").trim()).filter(Boolean);
   if (!list.length) return "";
   if (list.length <= SHOWN) return `<div class="wsx-steps">${list.map(line).join("")}</div>`;
-  return `<details class="wsx-steps wsx-fold"><summary><span class="wsx-first">${esc(list[0])}</span>`
-    + `<span class="wsx-count"> · ${list.length - 1} more</span></summary>`
+  return `<details class="wsx-steps wsx-fold"><summary>${MARK}<span class="wsx-first">${esc(list[0])}</span>`
+    + `<span class="wsx-count">${list.length - 1} more</span></summary>`
     + `<div class="wsx-lines">${list.map(line).join("")}</div></details>`;
 }
 
@@ -31,9 +33,13 @@ export function drawSteps(el, steps) {
   return el.querySelector(":scope > .wsx-steps");
 }
 
-export function answeredHtml(answer) {
+/* the question card: the question in bold, the user's answer under it ("You answered: Best shape") */
+export function answeredHtml(answer, question = "") {
   const a = String(answer ?? "").trim();
-  return a ? `<div class="wsx-answered"><span class="wsx-label">You answered</span> <span class="wsx-answer">${esc(a)}</span></div>` : "";
+  if (!a) return "";
+  const q = String(question ?? "").trim();
+  return `<div class="wsx-asked">${q ? `<div class="wsx-q">${esc(q)}</div>` : ""}`
+    + `<div class="wsx-answered">You answered: <span class="wsx-answer">${esc(a)}</span></div></div>`;
 }
 
 /* "About #14 · Volume & layers · growth": what a message was about, in words (no ids: a version or a study is named

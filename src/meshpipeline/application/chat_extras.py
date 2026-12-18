@@ -170,11 +170,13 @@ class Turn:
     context: dict[str, Any] | None = None
     steps: list[str] = field(default_factory=list)
     cards: list[dict[str, Any]] = field(default_factory=list)
+    views: list[dict[str, Any]] = field(default_factory=list)
     asked: dict[str, Any] | None = None
     stopped: bool = False
 
     def record(self) -> dict[str, Any]:
         return {"key": self.key, "steps": self.steps, "cards": self.cards,
+                **({"views": self.views} if self.views else {}),
                 **({"asked": self.asked} if self.asked else {}),
                 **({"context": self.context} if self.context else {}),
                 **({"stopped": True} if self.stopped else {})}
@@ -259,6 +261,34 @@ def keep_card(session_id: str, card: Any) -> None:
             logger.warning("chat extras: a loose card was not kept - session=%s", session_id, exc_info=True)
 
 
+# ------------------------------------------------------------------------------------------------------- views
+def clean_view(view: Any) -> dict[str, Any] | None:
+    """A "show it" command as the history keeps it: the contract's ViewShow (8.7), only the fields it sets. None when it
+    is not one."""
+    if not isinstance(view, dict):
+        return None
+    from meshpipeline.contracts.workspace import ViewShow
+    try:
+        shaped = ViewShow.model_validate({k: v for k, v in view.items() if k in ViewShow.model_fields})
+    except Exception:  # noqa: BLE001 - not the contract's view: not kept
+        logger.warning("chat history: a view that is not the contract's shape was not kept")
+        return None
+    return shaped.model_dump(mode="json", exclude_none=True)
+
+
+def keep_view(session_id: str, view: Any) -> None:
+    """THE VIEW STORE (the view_emitted hook): what Opus showed during this process's turn joins that turn, so the page
+    draws its viewer card in the same place after a reload. One shown outside a turn is not kept."""
+    got = clean_view(view)
+    t = current(session_id)
+    if got is None or t is None:
+        logger.info("chat extras: a view not kept (%s) - session=%s", "no turn" if got else "not a view", session_id)
+        return
+    if len(t.views) < MAX_CARDS:
+        t.views.append(got)
+        save_turn(t)
+
+
 # ----------------------------------------------------------------------------------------- contexts and answers
 def keep_context(session_id: str, user_ordinal: int, context: Any) -> None:
     """The context the session's `user_ordinal`-th user message (from 1, counted over the stored messages) was sent
@@ -311,9 +341,12 @@ def for_reply(session_id: str, key: str) -> dict[str, Any]:
     turn kept nothing."""
     rec = turn_record(session_id, key)
     about = clean_context(rec.get("context"))
+    views = [v for v in (clean_view(v) for v in rec.get("views") or []) if v]
     return {"steps": [str(s) for s in rec.get("steps") or []],
             "cards": [c for c in (clean_card(c) for c in rec.get("cards") or []) if c],
             "answered": answered(session_id, key, rec),
+            # (what Opus showed in a window during the turn: its viewer card, only when there is one)
+            **({"views": views} if views else {}),
             # (what the message it answers was about: the page marks that message with it)
             **({"about": about} if about else {})}
 
@@ -461,6 +494,7 @@ def decorate(session_id: str, messages: list[Any]) -> list[Any]:
 
 
 __all__ = ["PAST", "Turn", "add_step", "answered", "begin_turn", "clean_card", "clean_context", "context_text",
-           "current", "decorate", "end_turn", "for_reply", "keep_answer", "keep_card", "keep_context", "mark_unasked",
+           "clean_view", "current", "decorate", "end_turn", "for_reply", "keep_answer", "keep_card", "keep_context",
+           "keep_view", "mark_unasked",
            "request_stop", "save_turn", "set_asked", "step_words", "stop_asked", "turn_record", "unasked", "unasked_done",
            "unasked_said"]

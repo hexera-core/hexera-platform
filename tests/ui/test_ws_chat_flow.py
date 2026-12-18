@@ -1,7 +1,9 @@
 # Responsibility: Verify package 02's chat in the shipped page on ?mock=1 (spec F2): Opus's message from the history
 #   draws its steps above its words, its build card under it and the answer under its question, and the same again
 #   after a reload; a message typed during a turn waits greyed and goes when the turn ends; Send now stops the turn and
-#   sends first; Stop asks the server to stop. Screenshots at 1280/1440/1920/2560 when FEATURE_SHOTS names a folder.
+#   sends first; Stop asks the server to stop. A live turn reads in the reference chat's order: the user's words, the
+#   step lines, the build card and the viewer card pushed during the turn (each once), then Opus's words. Screenshots
+#   at 1280/1440/1920/2560 when FEATURE_SHOTS names a folder.
 # Boundaries: the page is the shipped one; only ?mock=1 (the shipped mock layer) stands in for the server. The turn's
 #   state is set the way composer.js sets it (registry.setTurnState), since the demo part answers at once.
 from __future__ import annotations
@@ -27,9 +29,12 @@ def _open(page, base_url):
                          "return !!m.installed(); })()"), "the mock layer did not install"
     page.wait_for("globalThis.__hexeraWorkspacePackages", timeout=30, what="the workspace packages to start loading")
     assert "chat" in page.evaluate("globalThis.__hexeraWorkspacePackages"), "the chat package did not load"
-    # drawn as main.js openSession draws a reopened conversation: each stored message in order, an Opus message
-    # with its turn's additions (msg), then the composer resumed
+    # the demo part draws its conversation by itself once it has loaded; that drawing is cleared, and the conversation
+    # drawn as main.js openSession draws a reopened one once the packages are in: each stored message in order, an
+    # Opus message with its turn's additions (msg), then the composer resumed
+    page.wait_for("document.documentElement.dataset.wsDemo === 'ready'", timeout=30, what="the demo part")
     page.evaluate("""(async () => {
+      document.getElementById('cc').replaceChildren();
       const { resumeSession } = await import('/static/js/shell/composer.js');
       const { history } = await import('/static/js/api/workspace.js');
       const { Stage } = await import('/static/js/render/stage.js');
@@ -49,13 +54,17 @@ READ = """(() => {
   return {
     order: col.slice(-3).map((e) => e.classList.contains('im-card') ? 'card' : (e.classList.contains('user') ? 'user' : 'opus')),
     steps: opus ? [...opus.querySelectorAll('.wsx-step')].map((s) => s.textContent.trim()) : null,
-    stepsAboveWords: opus ? opus.querySelector(':scope > .wsx-steps').nextElementSibling.classList.contains('txt') : null,
+    // the reference chat's order: the step lines, then the card, then Opus's words
+    stepsAboveWords: (() => { const st = opus && opus.querySelector(':scope > .wsx-steps'), cd = document.querySelector('#cc .wsx-card');
+      const tx = [...document.querySelectorAll('#cc .im.assistant > .txt')].at(-1);
+      return Boolean(st && cd && tx && (st.compareDocumentPosition(cd) & 4) && (cd.compareDocumentPosition(tx) & 4)); })(),
     title: card && card.querySelector('.wsx-title').textContent.replace(/\\s+/g, ' ').trim(),
     rows: card && [...card.querySelectorAll('.wsx-row')].map((r) => [r.querySelector('dt').textContent,
                                                                      r.querySelector('dd').textContent]),
     more: card && card.querySelector('.wsx-more') && card.querySelector('.wsx-more').textContent,
     buttons: card && [...card.querySelectorAll('.wsx-btn')].map((b) => b.textContent),
     answered: [...document.querySelectorAll('#cc .wsx-answered')].map((a) => a.textContent.replace(/\\s+/g, ' ').trim()),
+    asked: [...document.querySelectorAll('#cc .wsx-q')].map((q) => q.textContent),
   };
 })()"""
 
@@ -67,9 +76,10 @@ def test_the_history_draws_steps_card_and_answer_in_place_and_again_after_a_relo
     card = HISTORY["cards"][0]
     assert first["title"].startswith("Build #14") and "Passed" in first["title"]
     assert first["rows"] == [r[:2] for r in card["rows"]]
-    assert first["more"] == f"{card['more']} more"
+    assert first["more"] == f"{card['more']} more in Outputs"
     assert first["buttons"] == ["Open outputs", "Show in Viewer"]
-    assert first["answered"] == [f"You answered {HISTORY['answered']['answer']}"]
+    assert first["answered"] == [f"You answered: {HISTORY['answered']['answer']}"]
+    assert first["asked"] == [HISTORY["answered"]["question"]]
     assert "card" in first["order"]
     assert_clean(page, "the chat history")
     _open(page, base_url)                                   # a reload: everything keeps its place
@@ -137,3 +147,31 @@ def test_screenshots_of_the_history_at_four_widths(page, base_url):
         pytest.skip("FEATURE_SHOTS names no folder")
     _open(page, base_url)
     _shots(page, "flow_history")
+
+
+FIX = REPO / "tests" / "fixtures" / "workspace"
+REPLY = "Build #14 has the best worst shape so far: 0.23 against the 0.10 limit, at 3.4 M cells. It is in the Viewer, " \
+        "coloured by y+ estimate on the wing."
+
+
+def test_a_live_turn_reads_steps_then_cards_then_words_and_each_card_once(page, base_url):
+    _open(page, base_url)
+    events = [json.loads((FIX / f).read_text()) for f in ("push_card.json", "push_view.json")]
+    msg = {"role": "assistant", "content": REPLY, "steps": ["Read the builds", "Checked #14", "Opened the Viewer"],
+           "cards": [events[0]["card"]], "views": [events[1]["show"]], "answered": None}
+    got = page.evaluate(f"""(async () => {{
+      const {{ Stage }} = await import('/static/js/render/stage.js');
+      const {{ play }} = await import('/static/js/api/mock_push.js');
+      const cc = document.getElementById('cc'); const from = cc.children.length;
+      Stage.chat('user', 'Show me the best build so far');
+      await play({json.dumps(events)}, {{gapMs: 20}});
+      Stage.chat('assistant', {json.dumps(REPLY)}, undefined, {{msg: {json.dumps(msg)}}});
+      await new Promise((r) => setTimeout(r, 50));
+      const kind = (e) => e.classList.contains('user') ? 'user' : e.classList.contains('wsx-view-card') ? 'view'
+        : e.classList.contains('im-card') ? 'card' : e.querySelector(':scope > .wsx-steps') ? 'steps'
+        : e.querySelector(':scope > .txt') ? 'words' : 'other';
+      return [...cc.children].slice(from).filter((e) => e.checkVisibility()).map(kind); }})()""")
+    assert got == ["user", "steps", "card", "view", "words"]
+    assert_clean(page, "a live turn with a card and a view")
+    if FEATURE_SHOTS:
+        _shots(page, "flow_turn")
