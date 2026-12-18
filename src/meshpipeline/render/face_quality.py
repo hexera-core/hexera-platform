@@ -462,15 +462,21 @@ def attach_quality_fields(resp: dict, polymesh_dir, *, non_ortho_limit: float,
     The colouring is an addition to a mesh the user already has. Nothing that goes wrong while
     measuring it may cost them the mesh, so every failure is logged and swallowed here, and the
     viewer simply has no heatmap for that job."""
+    extras: dict = {}
     try:
         names = [p.get("name") for p in (resp.get("patches") or []) if isinstance(p, dict)]
         fields = quality_fields(polymesh_dir, non_ortho_limit=non_ortho_limit,
                                 skew_limit=skew_limit, aspect_limit=aspect_limit, patch_names=names,
-                                asks=_typed_asks_of(polymesh_dir))
+                                asks=_typed_asks_of(polymesh_dir), extras=extras)
         if fields:
             resp["quality_fields"] = fields
     except Exception:  # noqa: BLE001 - a heatmap is never worth a delivery
         logger.exception("viewer quality fields unavailable - the mesh ships without a heatmap")
+    if resp.get("quality_fields") and extras:
+        # the workspace's size-type measures (render/surface_extras): new keys only, never a reason to lose the heatmap
+        from meshpipeline.render import surface_extras
+        surface_extras.cfd(resp, polymesh_dir, extras)
+    extras.clear()
 
 
 def _typed_asks_of(polymesh_dir) -> list:
@@ -496,7 +502,8 @@ _ASK_CELL = {"non_orthogonality": "non_ortho", "skewness": "skewness", "aspect_r
 
 def quality_fields(polymesh_dir, *, non_ortho_limit: float,
                    skew_limit: float = INTERNAL_SKEW_LIMIT,
-                   aspect_limit: float = ASPECT_RATIO_LIMIT, patch_names=None, asks=None) -> dict | None:
+                   aspect_limit: float = ASPECT_RATIO_LIMIT, patch_names=None, asks=None,
+                   extras: dict | None = None) -> dict | None:
     """Per-face quality fields for the viewer, or None when the mesh cannot or should not be measured.
 
     A boundary face carries the WORST value of the cell behind it, over that cell's internal
@@ -508,6 +515,9 @@ def quality_fields(polymesh_dir, *, non_ortho_limit: float,
     `non_ortho_limit` and `skew_limit` are the engine's bars; they are reported back verbatim so
     the viewer's red line is the same line the quality gate drew. Aspect ratio is the third field:
     checkMesh's own number per cell, against checkMesh's bar (`aspect_limit`).
+
+    `extras`, a dict, gets what this pass read and worked out (the mesh, its face centres and cell volumes) for the
+    workspace's measures (render/surface_extras) - so they never read the mesh again. The fields are the same either way.
     """
     declared = declared_count(Path(polymesh_dir) / "faces")
     if declared is not None and declared > MAX_FACES_FOR_FIELDS:
@@ -520,12 +530,13 @@ def quality_fields(polymesh_dir, *, non_ortho_limit: float,
         logger.info("viewer quality fields skipped: %s", exc)
         return None
     return quality_fields_of(mesh, non_ortho_limit=non_ortho_limit, skew_limit=skew_limit,
-                             aspect_limit=aspect_limit, patch_names=patch_names, asks=asks)
+                             aspect_limit=aspect_limit, patch_names=patch_names, asks=asks, extras=extras)
 
 
 def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
                       skew_limit: float = INTERNAL_SKEW_LIMIT,
-                      aspect_limit: float = ASPECT_RATIO_LIMIT, patch_names=None, asks=None) -> dict | None:
+                      aspect_limit: float = ASPECT_RATIO_LIMIT, patch_names=None, asks=None,
+                      extras: dict | None = None) -> dict | None:
     """The per-face quality fields of a mesh already in memory - read from a polyMesh above, or
     built from a volume mesh's cells by render/volume_quality. One measurement for every engine,
     so a gmsh or VMTK delivery is coloured by exactly the numbers an OpenFOAM one is."""
@@ -657,4 +668,6 @@ def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
             out["solver_checks"] = got
     except Exception:  # noqa: BLE001 - the choice is a convenience; the heatmap stands without it
         logger.exception("solver checks unavailable - the result offers only its own limits")
+    if extras is not None:
+        extras.update(mesh=mesh, face_centres=fCtrs, cell_volumes=cVols)
     return out

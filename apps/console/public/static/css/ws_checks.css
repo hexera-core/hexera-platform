@@ -1,0 +1,40 @@
+/* Responsibility: The look of the Checks window: one row per check; failed rows red, passed rows grey. */
+/* Boundaries: only ws-chk-* classes. Tokens from tokens.css; red only on a failed row (tokens.css: "only a failure
+   wears a red wash"). */
+
+.ws-chk{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;color:var(--text);font:var(--fs-md)/1.4 var(--sans)}
+.ws-chk-h{flex:none;display:flex;align-items:baseline;gap:12px;min-height:44px;padding:14px 16px 8px}
+.ws-chk-t{color:var(--text-muted);font:500 10.5px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;white-space:nowrap}
+.ws-chk-s{color:var(--text-muted);font-size:var(--fs-md)}
+.ws-chk-s.fail{color:var(--danger)}
+.ws-chk-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 8px 12px}
+.ws-chk-tbl{display:flex;flex-direction:column;min-width:520px;animation:ws-k-in .16s ease-out}
+.ws-chk-r{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(84px,.8fr) minmax(84px,.8fr) 104px 36px;
+  align-items:center;gap:0 12px;min-height:36px;padding:0 8px;border-top:1px solid var(--divider);border-radius:0}
+.ws-chk-hd{min-height:30px;border-top:0;color:var(--text-faint);font:500 10.5px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase}
+.ws-chk-r>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-chk-l,.ws-chk-v{font-variant-numeric:tabular-nums}
+/* passed: grey; not measured: fainter grey; failed: the one red row */
+.ws-chk-r.is-passed{color:var(--text-muted)}
+.ws-chk-r.is-not_measured{color:var(--text-faint)}
+.ws-chk-r.is-failed{background:var(--danger-soft);color:var(--danger);border-top-color:transparent;border-radius:var(--r-md)}
+.ws-chk-r.is-failed+.ws-chk-r{border-top-color:transparent}
+.ws-chk-r.is-failed .ws-chk-n{color:var(--danger)}
+.ws-chk-eye{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r-md);background:transparent;
+  color:var(--text-faint);cursor:pointer}
+.ws-chk-eye svg{width:15px;height:15px}
+.ws-chk-eye:hover{background:var(--hover);color:var(--text)}
+.ws-chk-r.is-failed .ws-chk-eye{color:var(--danger)}
+.ws-chk-eye:focus-visible{outline:1px solid var(--focus);outline-offset:-1px}
+.ws-chk .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.ws-chk-empty{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:24px 8px;color:var(--text-faint);font:var(--fs-md)/1.5 var(--sans)}
+.ws-chk-again{height:28px;padding:0 12px;border:0;border-radius:var(--r-md);background:var(--rf-fill,rgba(255,255,255,.06));
+  color:var(--text);font:var(--fs-sm)/1 var(--sans);cursor:pointer}
+.ws-chk-again:hover{background:var(--rf-fill-hover,rgba(255,255,255,.1))}
+.ws-chk-tbl.is-loading{gap:0}
+.ws-chk-ph{height:36px;border-top:1px solid var(--divider)}
+.ws-chk-ph:first-child{border-top:0}
+.ws-chk-ph::after{content:"";display:block;width:40%;height:8px;margin:14px 8px;border-radius:4px;background:var(--stone-soft)}
+
+@keyframes ws-k-in{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.ws-chk-tbl{animation:none}}

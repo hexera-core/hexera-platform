@@ -19,7 +19,7 @@ const DIM = 0.45;
 export function attachWorkspace(o) {
   const { job, surf, host, entries, rw, cam } = o;
   const faceCount = entries.reduce((s, en) => s + en.nCells, 0);
-  let extRgb = null, selMask = null, active = null;
+  let extRgb = null, selMask = null, active = null, shownSig = null;
 
   /* ---------------------------------------------------------------- the face colours */
   function setScalars(en, rgb) {
@@ -51,9 +51,16 @@ export function attachWorkspace(o) {
 
   /* ---------------------------------------------------------------- the api */
   const keyHost = document.createElement("div");
-  // (the built-in key's own classes: a key drawn as .scale > .ticks + .bar looks exactly like the shape key)
-  keyHost.className = "v-legend v-key ws-key";
+  // While a package's key is in it, it wears the built-in key's own classes: a key drawn as .scale > .ticks + .bar looks
+  // exactly like the shape key. Empty, it is only .ws-key, so the viewer has no second legend (the shape key and a
+  // package's key never show together: picking either clears the other).
+  keyHost.className = "ws-key";
   keyHost.dataset.ws = "key";
+  const wearKey = () => {
+    const on = keyHost.childNodes.length > 0;
+    if (keyHost.classList.contains("v-legend") !== on) { keyHost.classList.toggle("v-legend", on); keyHost.classList.toggle("v-key", on); }
+  };
+  new MutationObserver(wearKey).observe(keyHost, { childList: true });
   shield(keyHost);
   host.appendChild(keyHost);
   const menuHost = document.createElement("div");
@@ -105,6 +112,24 @@ export function attachWorkspace(o) {
     setCamera(c) { if (c && c.position && c.focal && c.up) o.setCamera(c); },
     onCamera(fn) { camFns.add(fn); return () => camFns.delete(fn); },
     render() { rw.render(); },
+    /** The patch names, in draw order. */
+    patches: entries.map((en) => en.patch),
+    /** names: draw (and pick) only these patches (surf.patches[].name); null: all of them again. One render. */
+    showPatches(names) {
+      const next = Array.isArray(names) ? names.map(String) : null;
+      const sig = next ? next.slice().sort().join("\n") : null;
+      if (sig === shownSig) return;
+      shownSig = sig;
+      if (o.showPatches) o.showPatches(next);
+    },
+    /** Parts > Show > Surface: "solid" | "edges" | "wire". */
+    surface() { return o.surface ? o.surface() : null; },
+    setSurface(mode) { if (o.setSurface) o.setSurface(mode); },
+    /** The Section switch (the cut's axis, place and flip stay the user's). */
+    section() { return o.section ? !!o.section() : false; },
+    setSection(on) { if (o.setSection) o.setSection(!!on); },
+    /** The patches drawn now (after showPatches and the Parts panel's own hide/isolate). */
+    visiblePatches() { return entries.filter((en) => en.actor.getVisibility()).map((en) => en.patch); },
     /** (the frame's `view` push) colour by a built-in measure or a registered row's key; null: the parts' colours. */
     colourBy(key, { range = null } = {}) {
       api.range = range;

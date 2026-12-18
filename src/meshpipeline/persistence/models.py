@@ -271,6 +271,9 @@ class SimulationJob(Base):
         # a second child impossible even if that lock was never taken.
         Index("uq_simulation_jobs_dispute_operation", "dispute_operation_key",
               unique=True, postgresql_where=text("dispute_operation_key is not null")),
+        # A PART'S JOBS (0028, the build ledger): jobs carry their chat session only in the dispatch payload, so the
+        # ledger finds them by that expression. Declared here as well as in the migration so the two compare equal.
+        Index("ix_simulation_jobs_payload_session", text("(dispatch_payload->>'session_id')")),
         {},
     )
 
@@ -1200,4 +1203,86 @@ class NativeSubmissionClaim(Base):
         Index("ix_native_submission_claims_job", "job_id", "execution_generation"),
         Index("uq_native_submission_claims_provider_reference", "provider_reference",
               unique=True, postgresql_where=text("provider_reference is not null")),
+    )
+
+
+#: Must equal alembic 0028_part_builds.STATUSES and contracts/workspace.BuildStatus.
+PART_BUILD_STATUSES = ("building", "passed", "notes", "not_delivered", "stopped")
+
+
+class PartBuild(Base):
+    """THE BUILD LEDGER (workspace A1, spec F3): one row per build the user sees, numbered per part (chat session) and
+    never reused. A build is one mesh the user sees - a first mesh, a rebuild after a send-back or a chat change, a study
+    point; Opus's own tries inside it stay inside it (`tries`). `final` once its job ended and its record was written; a
+    fact that was not measured is absent, never null or 0."""
+
+    __tablename__ = "part_builds"
+
+    id:              Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id:      Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False)
+    owner_id:        Mapped[str]       = mapped_column(String(256), nullable=False)
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=True)
+    number:          Mapped[int]       = mapped_column(Integer, nullable=False)
+    job_id:          Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("simulation_jobs.id", ondelete="SET NULL"), nullable=True)
+    parent_build_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("part_builds.id", ondelete="SET NULL"), nullable=True)
+    study_id:        Mapped[str | None] = mapped_column(String(64), nullable=True)
+    round:           Mapped[int | None] = mapped_column(Integer, nullable=True)
+    version:         Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status:          Mapped[str]       = mapped_column(String(24), nullable=False, server_default="building")
+    engine:          Mapped[str]       = mapped_column(String(32), nullable=False, server_default="")
+    started_by:      Mapped[str]       = mapped_column(String(8), nullable=False, server_default="user")
+    worker_mode:     Mapped[str | None] = mapped_column(String(8), nullable=True)
+    started_at:      Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at:        Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    facts:           Mapped[dict]      = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"),
+                                                       default=dict)
+    checks:          Mapped[list]      = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"),
+                                                       default=list)
+    steps:           Mapped[list]      = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"),
+                                                       default=list)
+    tries:           Mapped[list]      = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"),
+                                                       default=list)
+    pictures:        Mapped[list]      = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"),
+                                                       default=list)
+    summary:         Mapped[str]       = mapped_column(Text, nullable=False, server_default="", default="")
+    final:           Mapped[bool]      = mapped_column(Boolean, nullable=False, server_default=text("false"),
+                                                       default=False)
+    created_at:      Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at:      Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                       onupdate=func.now())
+
+    __table_args__: tuple = (
+        UniqueConstraint("session_id", "number", name="uq_part_builds_session_number"),
+        UniqueConstraint("job_id", name="uq_part_builds_job"),
+        CheckConstraint("status IN ('building', 'passed', 'notes', 'not_delivered', 'stopped')",
+                        name="ck_part_builds_status"),
+        CheckConstraint("number >= 1", name="ck_part_builds_number"),
+        Index("ix_part_builds_owner", "owner_id"),
+        Index("ix_part_builds_organization", "organization_id"),
+        Index("ix_part_builds_study", "study_id"),
+    )
+
+
+class PartCheckList(Base):
+    """A part's check list (workspace A1): the limits every build of it is checked against, set by Opus or the user."""
+
+    __tablename__ = "part_check_lists"
+
+    session_id:      Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("chat_sessions.id", ondelete="CASCADE"), primary_key=True)
+    owner_id:        Mapped[str]       = mapped_column(String(256), nullable=False)
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=True)
+    checks:          Mapped[list]      = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"),
+                                                       default=list)
+    updated_at:      Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                       onupdate=func.now())
+
+    __table_args__: tuple = (
+        Index("ix_part_check_lists_owner", "owner_id"),
+        Index("ix_part_check_lists_organization", "organization_id"),
     )
