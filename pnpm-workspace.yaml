@@ -3,6 +3,9 @@ packages:
   - "packages/*"
 allowBuilds:
   '@firebase/util': false
+  electron: true
+  # We package Windows with NSIS, not Squirrel/electron-winstaller.
+  electron-winstaller: false
   esbuild: true
   # protobufjs's postinstall only prints a warning when a dependent pins it with the wrong
   # version-scheme prefix. It writes nothing and produces no build output, so declining it
@@ -11,3 +14,4 @@ allowBuilds:
   unrs-resolver: true
 minimumReleaseAgeExclude:
   - '@types/node@26.5.0'
+  - electron@45.8.2

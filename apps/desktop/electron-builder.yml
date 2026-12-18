@@ -1,0 +1,48 @@
+appId: ai.hexera.desktop
+productName: Hexera
+copyright: Copyright © Hexera
+asar: true
+directories:
+  buildResources: build
+  output: release
+files:
+  - dist/**/*
+  - package.json
+protocols:
+  - name: Hexera
+    schemes:
+      - hexera
+artifactName: Hexera-${version}-${os}-${arch}.${ext}
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icon.png
+  # Unsigned for now (not notarized or listed on the Mac App Store yet).
+  identity: null
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+dmg:
+  title: Hexera ${version}
+win:
+  icon: build/icon.ico
+  # Unsigned for now (no Windows Authenticode certificate configured yet).
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+linux:
+  icon: build/icon.png
+  category: Development
+  target:
+    - target: dir
+      arch:
+        - x64
