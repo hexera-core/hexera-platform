@@ -219,6 +219,24 @@ def study_worker_turn(**kwargs) -> dict:
     return run_worker(str(kwargs.get("study_id") or ""), int(kwargs.get("build") or 0))
 
 
+def start_study_worker(*, study_id: str, build: int) -> None:
+    """The study engine's starter (application/study_service): one worker on the study queue, its task id fixed by
+    the study and build so a second start of the same worker is the same task."""
+    from meshpipeline.settings.study import STUDY_QUEUE
+    study_worker_turn.apply_async(kwargs={"study_id": str(study_id), "build": int(build)},
+                                  task_id=f"study-{study_id}-b{int(build)}", queue=STUDY_QUEUE)
+
+
+def _install_study_starter() -> None:
+    # (the queue's own adapter fills the study engine's port, as the composition root does for the launcher: the
+    # application never imports this module)
+    from meshpipeline.application import study_service
+    study_service.configure(starter=start_study_worker)
+
+
+_install_study_starter()
+
+
 @celery_app.task(
     name="worker.tasks.engineer_preread",
     bind=False,

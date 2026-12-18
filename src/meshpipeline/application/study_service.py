@@ -11,7 +11,8 @@
 #   never ends a round. No word is read for meaning. A number not in the record is never written.
 # Collaborates with: application/study_store.py (rows), application/study_workers.py (one worker's turn),
 #   application/build_ledger.py (build numbers and records), engineer/ws_registry.py (hooks), contracts/chat_push.py
-#   (pushes), adapters/pipeline_execution/celery.py (the study_worker_turn task), settings/study.py.
+#   (pushes), adapters/pipeline_execution/celery.py (installs the starter: the study_worker_turn task),
+#   settings/study.py.
 from __future__ import annotations
 
 import logging
@@ -94,12 +95,12 @@ def _now() -> str:
 
 
 def _start_worker(study_id: str, build: int) -> None:
-    if _ports.starter is not None:
-        _ports.starter(study_id=study_id, build=build)
-        return
-    from meshpipeline.adapters.pipeline_execution.celery import study_worker_turn
-    study_worker_turn.apply_async(kwargs={"study_id": study_id, "build": int(build)},
-                                  task_id=f"study-{study_id}-b{int(build)}", queue=cfg.STUDY_QUEUE)
+    """Put one worker on the study queue through the starter the queue's adapter installed (adapters/pipeline_execution/
+    celery.py installs it when it loads; tests install their own). With none, the worker is not started and pump
+    records why."""
+    if _ports.starter is None:
+        raise StudyError("No study queue is connected in this process, so the worker could not start.")
+    _ports.starter(study_id=study_id, build=build)
 
 
 def _push(session_id: str, status: str, body: dict[str, Any]) -> None:

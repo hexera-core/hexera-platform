@@ -177,3 +177,16 @@ def test_a_part_with_no_record_yet_gives_its_worker_a_fresh_one_on_its_purpose_s
     s = json.loads((tmp_path / "session.json").read_text())
     assert s["engine"] == CAT.default_engine("fea") and s["purpose"] == "fea"
     assert s["controls"] == [{"op": "size", "where": ["all"], "size_mm": 4, "id": "C1"}]
+
+
+def test_the_queue_s_adapter_installs_the_study_engine_s_starter_and_the_engine_imports_no_adapter():
+    from meshpipeline.adapters.pipeline_execution import celery as C
+    from meshpipeline.application import study_service as SS
+    held = SS._ports.starter
+    try:
+        C._install_study_starter()
+        assert SS._ports.starter is C.start_study_worker
+    finally:
+        SS.configure(starter=held)
+    src = (REPO / "src" / "meshpipeline" / "application" / "study_service.py").read_text()
+    assert "meshpipeline.adapters" not in src
