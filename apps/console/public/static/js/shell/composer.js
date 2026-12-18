@@ -64,7 +64,7 @@ if (typeof window !== "undefined") {
 export function enableInput() {
   const i = $("chat-input");
   i.disabled = false;
-  i.placeholder = "Type your reply…";
+  i.placeholder = "Message Opus";
   $("send-btn").disabled = false;
   i.focus();
   syncSend();
@@ -80,7 +80,7 @@ export function setPlaceholder(text) { $("chat-input").placeholder = text; }
 /** A RUN IS GOING: the box says so, and STAYS OPEN (live run 1, 15 Dec: a box closed for the whole run made every
  *  message sent during a run impossible). What is typed now goes to the run as it stands - the mesh engineer takes it
  *  into the mesh it is building, any other route answers it - and the run's own Stop stays on its box. It used to keep
- *  "Type your reply…" beside a run, or - after a reload - "Upload a geometry file to begin…" beside a run that
+ *  "Message Opus" beside a run, or - after a reload - "Upload a geometry file to begin…" beside a run that
  *  plainly had one. */
 export const RUN_GOING = "Generating the mesh…";
 /** ...and for a "Repair CAD only" run, which makes no mesh. */
@@ -474,7 +474,7 @@ export function holdForDrawing() {
 export function releaseHold() {
   if (!_held) return;
   _held = false; clearTimeout(_holdTimer); _holdTimer = null;
-  setPlaceholder("Type your reply…"); enableInput();
+  setPlaceholder("Message Opus"); enableInput();
 }
 export function isHeld() { return _held; }
 /* support hook for the ui tier: what the poll has seen and whether the box is held */

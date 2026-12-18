@@ -116,7 +116,7 @@ def test_k13_the_primary_workflow_survives_a_narrow_viewport(live):
             if (!el) { out[id] = null; continue; }
             const r = el.getBoundingClientRect();
             const cs = getComputedStyle(el);
-            out[id] = {x: r.x, right: r.right, w: r.width, h: r.height,
+            out[id] = {x: r.x, right: r.right, y: r.y, bottom: r.bottom, w: r.width, h: r.height,
                        display: cs.display, visibility: cs.visibility,
                        fontSize: parseFloat(cs.fontSize) || 0};
           }
@@ -133,9 +133,11 @@ def test_k13_the_primary_workflow_survives_a_narrow_viewport(live):
             assert b["fontSize"] > 0, f"{cid} renders zero-sized text"
             assert b["x"] >= -1, f"{cid} is clipped off the left edge: {b}"
             assert b["right"] <= NARROW_W + 1, f"{cid} is clipped past the right edge: {b}"
-        # the composer and the send button must not sit on top of one another
+        # the composer and the send button must not sit on top of one another (side by side, or Send in the row
+        # under the words, as the chat box has it since 18 Dec)
         ci, sb = boxes["chat-input"], boxes["send-btn"]
-        assert ci["right"] <= sb["x"] + 1 or sb["right"] <= ci["x"] + 1, \
+        assert (ci["right"] <= sb["x"] + 1 or sb["right"] <= ci["x"] + 1
+                or ci["bottom"] <= sb["y"] + 1 or sb["bottom"] <= ci["y"] + 1), \
             f"composer and send button overlap at {NARROW_W}px: {ci} vs {sb}"
         assert doc["scrollW"] <= doc["clientW"] + 1, \
             f"the page scrolls horizontally at {NARROW_W}px: {doc}"

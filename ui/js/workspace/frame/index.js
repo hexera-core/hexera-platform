@@ -8,6 +8,7 @@ import "./workspace.js";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 reg.css("workspace.css");
+reg.css("chat_look.css");   // the chat column, box and About chip (Vertical look, 18 Dec): after every other sheet
 
 /* a `view` push: show.window goes to openWindow, the rest of show to that window's show(args) */
 reg.onPush("view", (msg) => {
