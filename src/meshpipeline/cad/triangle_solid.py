@@ -14,9 +14,11 @@ Before this a structural run refused every triangle file ("export a STEP or IGES
 CAD solid only. A clean triangle file encloses a solid as surely as a STEP does; it only has no exact faces. So:
 
 * CLOSED: every edge, its corners welded, is shared by exactly two triangles.
-* NOT CLOSED: holes whose rim spans at most MEND_SHARE of the part are filled (a fan from the rim's centre); a surface
-  with bigger holes, or edges shared by more than two triangles, is wrapped (cad/surface_wrap, the CFD wrap's own
-  distance) - said in plain words with how far the wrap lies off the upload. Never a refusal.
+* NOT CLOSED: a hole whose rim lies flat is filled in its plane, whatever its size; a small rim that is not flat
+  (at most MEND_SHARE of the part across) gets a fan from its centre. A surface with bigger holes, or edges shared
+  by more than two triangles, is wrapped (cad/surface_wrap) at a distance that reaches across its widest rim - said
+  in plain words with how far the wrap lies off the upload. Never a refusal: only a wrap that holds less than the
+  triangles show stops the run, with that reason.
 * THE SOLID: each closed piece's triangles become one OpenCASCADE shell, built straight from the mesh; a piece inside another is a sealed
   cavity of it (an island in that cavity a body again); coplanar triangles are merged into the faces they lie on.
   Its volume must equal the triangles' own within VOLUME_AGREE, or no solid is written (the engineer still reads the
