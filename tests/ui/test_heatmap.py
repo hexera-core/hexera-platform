@@ -42,6 +42,20 @@ def _payload(tmp_path, shear: float = ROW_SHEAR) -> dict:
     return surf
 
 
+#: the workspace's size-type measures (package 07) the viewer's "Colour by" line adds after its own, as a[data-ext],
+#: when the payload carries their values (the flow mesh's own builder measures them: render/surface_extras)
+WS_ROWS = {"first_layer_mm": "First layer", "y_plus_est": "y+ estimate", "layers": "Layers", "cad_gap_mm": "Distance to CAD"}
+
+
+def ws_rows(live, payload: dict) -> dict:
+    """{key: label} of the workspace rows this payload has data for, in order - after the packages have loaded."""
+    live.evaluate("(globalThis.__hexeraWorkspacePackages || Promise.resolve()).then(() => true)", timeout=60)
+    live.settle(0.3)
+    pats = (payload.get("quality_fields") or {}).get("patches") or {}
+    return {k: v for k, v in WS_ROWS.items()
+            if any(isinstance(p, dict) and p.get(k + "_b64") for p in pats.values())}
+
+
 def _open(live, payload: dict, job: str) -> None:
     # Only the network is stood in for: the surface and the client config come from here, every
     # other request still leaves the browser. The viewer module itself is the shipped one.
@@ -92,14 +106,16 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
                   what="the viewer to initialise with quality fields")
 
     # one plain "Colour by" line on the canvas is the control, one word per metric the payload carries
+    ext = ws_rows(live, payload)
     state = live.evaluate(f"""(() => {{
       const h = window._vdbg['{JOB}:heat'];
-      const live = [...document.querySelectorAll('#v-heatctl-{JOB} a')].map(c => c.dataset.metric);
+      const live = [...document.querySelectorAll('#v-heatctl-{JOB} a')].map(c => c.dataset.metric || c.dataset.ext);
       return {{metrics: h.metrics, live, active: h.active(), legend: h.legend()}};
     }})()""")
     assert state["metrics"] == ["non_ortho", "skewness", "aspect_ratio", "size"]
     # ...plus "size", the size of each drawn face, measured in the page (S03-11)
-    assert state["live"] == ["non_ortho", "skewness", "aspect_ratio", "size"], state
+    # (then the workspace's size-type measures the payload has values for, package 07's rows)
+    assert state["live"] == ["non_ortho", "skewness", "aspect_ratio", "size", *ext], state
     assert state["active"] is None and state["legend"] is False
 
     # the viewer opens z-up, as CAD is drawn, and Fit keeps it that way

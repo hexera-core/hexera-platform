@@ -143,7 +143,7 @@ configureStream({
 
 /* A FINISHED RUN'S CONVERSATION TAKES THE NEXT WORD: a question about the mesh, a change, or the same run again. One
    wording, live and reopened alike (R-01: a finished run opened by link read "Upload a geometry file to begin…"). */
-const NEXT_PROMPT = "Ask for a change, or upload a new part";
+const NEXT_PROMPT = "Message Opus";
 const NEW_SESSION_PROMPT = "Upload a new part to start again";
 function openForNext() {
   enableInput();
@@ -381,6 +381,11 @@ window.addEventListener("online", () => { Notice.release("net"); refreshHealth()
 
 /* boot */
 
+/* THE WORKSPACE PACKAGES, LOADED: a stored conversation is drawn only once they are, so each message's cards, step
+   lines and answers come out as their package draws them (a reload drew them before, as the frame's stand-in card) */
+let _packages = Promise.resolve([]);
+const packagesReady = () => _packages;
+
 function bootLive() {
   Stage.mount();
   mountComposer();
@@ -389,7 +394,8 @@ function bootLive() {
   // THE WORKSPACE (spec Part 5.2): a pushed card goes into the chat where the conversation is now, drawn by the package
   // that registered its kind; then every package that has landed plugs in (workspace/plugins.js)
   onPush("card", (msg) => { if (msg && msg.card) Stage.card(msg.card); });
-  import("./workspace/plugins.js").catch((e) => console.warn("workspace", e));
+  _packages = import("./workspace/plugins.js").then((m) => m.loaded)
+    .catch((e) => { console.warn("workspace", e); return []; });
 
   /* Deep link: /ui?job=<id>[&user=<owner>]
    *
@@ -416,7 +422,7 @@ function bootLive() {
    the plan card) and the check to watch again. A conversation that already started a run opens as that run. */
 async function openSession(sessionId) {
   Stage.clearEmpty();
-  const history = await getChatHistory(sessionId);
+  const [history] = await Promise.all([getChatHistory(sessionId), packagesReady()]);
   if (!history) {
     Stage.chat("assistant", "I could not open that conversation. The link may be wrong, or it may belong to another "
       + "account.");
@@ -459,7 +465,7 @@ async function openRun(runId) {
   // THE QUESTIONS THE RUN ANSWERED. Intake ran against the session BEFORE the job existed, so the job's own event
   // log cannot replay it - it is served beside the job and read back here. A run that began without intake (or
   // whose session cannot be read) draws its box alone.
-  const history = job.session_id ? await getChatHistory(job.session_id) : null;
+  const [history] = await Promise.all([job.session_id ? getChatHistory(job.session_id) : null, packagesReady()]);
   // THE CONVERSATION IS THIS PAGE'S AGAIN when the run is its latest: a finished run takes the next word as it did
   // live (R-01); an earlier run of it, or a run with no conversation, says a new upload is the way on
   const latest = !!(job.session_id && history && String(history.job_id || "") === String(runId));

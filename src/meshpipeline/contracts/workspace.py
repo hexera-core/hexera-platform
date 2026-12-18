@@ -402,9 +402,13 @@ class ViewerAdditions(BaseModel):
 #: the new per-face metrics a viewer payload may carry (8.6), each packed as "<metric>_b64" per patch
 NEW_FACE_METRICS = ("first_layer_mm", "y_plus_est", "layers", "cad_gap_mm", "size")
 
+#: the file the AI mesh engineer leaves in its attempt workspace for the build ledger to read at the job's end
+#: (written by engines/fea_engineer.keep_for_ledger, read by application/build_ledger_db)
+ENGINEER_FILE = "engineer_build.json"
+
 
 __all__ = ["VERSION", "Aim", "Answered", "Best", "Budget", "Build", "BuildList", "BuildStatus", "BuildSummary",
-           "Bundle", "Card", "Change", "Check", "Context", "Estimate", "FamilyRole", "Field", "Histogram",
+           "Bundle", "Card", "Change", "Check", "Context", "ENGINEER_FILE", "Estimate", "FamilyRole", "Field", "Histogram",
            "HistogramBin", "HistoryAdditions", "Limit", "NEW_FACE_METRICS", "Output", "Picture", "PlotSpec",
            "PushCard", "PushStudy", "PushView", "PushWorker", "Region", "Round", "Series", "SeriesLimit",
            "SeriesPoint", "SeriesSpread", "Step", "Study", "Try", "Vary", "Version", "VersionDiff",

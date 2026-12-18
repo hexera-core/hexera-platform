@@ -1,0 +1,5 @@
+{"status": "card",   "card": {"kind": "compare", "ref": [12, 14], "title": "Build #12 vs #14",
+                              "rows": [["Cells", "2.9 M", "3.4 M"], ["Worst shape", "0.18", "0.23"]],
+                              "more": 0, "buttons": ["show_in_viewer"],
+                              "pictures": [{"url": "/api/v1/parts/s_test/builds/12/pictures/front.png", "caption": "Build #12"},
+                                           {"url": "/api/v1/parts/s_test/builds/14/pictures/front.png", "caption": "Build #14"}]}}

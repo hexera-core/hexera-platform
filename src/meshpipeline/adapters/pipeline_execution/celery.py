@@ -14,6 +14,7 @@ from meshpipeline.application.geometry_check import (
 )
 from meshpipeline.application.pipeline_run import run_pipeline
 from meshpipeline.application.shell_check import SHELL_CHECK_LIMIT_S
+from meshpipeline.settings import study as study_cfg
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +202,39 @@ def engineer_talk(**kwargs) -> dict:
     from meshpipeline.application.engineer_chat import run_talk
     with running(_task_id(engineer_talk, f"engineer-talk-{kwargs.get('session_id', '')}")):
         return run_talk(**kwargs)
+
+
+@celery_app.task(
+    name=study_cfg.STUDY_TASK,
+    bind=False,
+    max_retries=0,
+    # acknowledged on receipt (celery_app.task_acks_late=False): a lost worker is never re-run by the broker; the study
+    # records it as stalled (application/study_service.reap). NO TIME LIMIT (Areen, 16 Dec): a build stops only on the
+    # engineer's own stall rule (engineer/routes/base.STALL_S).
+)
+def study_worker_turn(**kwargs) -> dict:
+    # A STUDY WORKER OPUS BUILDS ONE POINT (workspace package 04, spec 6.2): the lead's brief, built by a full engineer
+    # with its own record, on the study queue so studies never slow another user's chat (application/study_workers).
+    # (not marked as a running geometry check: the study queue's fleet is sized apart, deploy/gcp/worker/study_workers)
+    from meshpipeline.application.study_workers import run_worker
+    return run_worker(str(kwargs.get("study_id") or ""), int(kwargs.get("build") or 0))
+
+
+def start_study_worker(*, study_id: str, build: int) -> None:
+    """The study engine's starter (application/study_service): one worker on the study queue, its task id fixed by
+    the study and build so a second start of the same worker is the same task."""
+    study_worker_turn.apply_async(kwargs={"study_id": str(study_id), "build": int(build)},
+                                  task_id=f"study-{study_id}-b{int(build)}", queue=study_cfg.STUDY_QUEUE)
+
+
+def _install_study_starter() -> None:
+    # (the queue's own adapter fills the study engine's port, as the composition root does for the launcher: the
+    # application never imports this module)
+    from meshpipeline.application import study_service
+    study_service.configure(starter=start_study_worker)
+
+
+_install_study_starter()
 
 
 @celery_app.task(
