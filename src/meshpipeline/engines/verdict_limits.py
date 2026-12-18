@@ -18,6 +18,7 @@ file, a part or a model: limits are general, or they are not limits.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -629,6 +630,25 @@ def through_wall_built(fea: Mapping | None) -> dict:
     return out
 
 
+def limit_num(v: Any) -> str:
+    """A limit as every screen writes it (ui/js/workspace/plot/format.num): under 1 at least two decimals ("0.10",
+    "0.05"), never rounded ("0.707" stays); "20 M" and "30 k" for big ones, never "20000000"."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
+        return str(v)
+    a = abs(float(v))
+    if a >= 1e4:
+        unit, div = ("M", 1e6) if a >= 1e6 else ("k", 1e3)
+        text = f"{float(v) / div:.{0 if a >= (1e7 if unit == 'M' else 1e5) else 1}f}"
+        return (text.rstrip("0").rstrip(".") if "." in text else text) + f" {unit}"
+    if a >= 100 and float(v).is_integer():
+        return f"{int(v):,}"
+    text = f"{float(v):g}"
+    if a and a < 1 and "e" not in text:
+        decimals = len(text.split(".")[1]) if "." in text else 0
+        text = f"{float(v):.{max(2, decimals)}f}"
+    return text
+
+
 def fea_limits(quality: Mapping) -> list[dict]:
     """THE FEA ROWS (VER-2), for a mesh built from an FEA plan only (quality.fea.plan): the element
     quality limits - the strictest of the version-1 solvers (engines/fea_quality.LIMITS) - and the
@@ -654,7 +674,7 @@ def fea_limits(quality: Mapping) -> list[dict]:
     # an older quality.json says it as `sicn_floor`)
     shape_limit = quality.get("shape_limit") if quality.get("shape_limit") is not None else quality.get("sicn_floor")
     rows = [{"key": "elements_under_floor", "op": "==", "limit": 0,
-             "label": f"Elements past the shape limit (scaled Jacobian {float(shape_limit or 0.1):g})",
+             "label": f"Elements past the shape limit (scaled Jacobian {limit_num(float(shape_limit or 0.1))})",
              "measured": _plain(quality.get("elements_under_floor")),
              "source": "contracts/quality_limits.FEA_SCALED_JACOBIAN_LIMIT (the corner scaled Jacobian, #1130)"},
             {"key": "through_wall_min", "op": ">=", "limit": wall_floor if wall_why else FEA_WALL_FLOOR,
@@ -814,12 +834,11 @@ def words(row: Mapping) -> str:
     elif isinstance(measured, list):
         measured = ", ".join(measured[:6]) or "none"
     limit = row.get("limit")
-    limit_text = "" if row.get("op") == "empty" else f" {limit:g}" if isinstance(
-        limit, (int, float)) and not isinstance(limit, bool) else f" {limit}"
+    limit_text = "" if row.get("op") == "empty" else f" {limit_num(limit)}"
     return f"{row.get('label')}: measured {measured}, limit {op}{limit_text}"
 
 
 __all__ = ["CAD_FLUID_ENGINES", "FEA_RULES_ROW", "OPENINGS_MESHED_RULE", "PRODUCTION_LIMITS", "REGION_INSIDE_RULE",
            "STAGED_FLUID_BAND", "WALL_MATCHES_PART_RULE", "Limit", "coverage_words", "fea_limits", "gating_rows",
-           "inputs_for", "limits_for", "miss_name", "missed_headline", "openings_not_reached", "production_limit",
+           "inputs_for", "limit_num", "limits_for", "miss_name", "missed_headline", "openings_not_reached", "production_limit",
            "region_inside_row", "staged_fluid_off", "wall_matches_row", "wall_treatment", "words"]
