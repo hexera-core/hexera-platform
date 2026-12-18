@@ -1085,3 +1085,150 @@ def test_a_replaced_card_is_redrawn_in_place_grey_with_nothing_to_press(page, ba
                  && x.getBoundingClientRect().width > 0).length };
     })()""")
     assert plan["same"] and plan["state"] == "replaced" and plan["proceed"] == 0, plan
+
+
+# ---------------------------------------------------------------- the see-through chat (Areen, 18 Dec, 28.webp)
+
+_SEE = """(() => { const st = document.getElementById('stage'), cs = getComputedStyle(st), s = st.getBoundingClientRect();
+  const v = [...document.querySelectorAll('#workbench > .viewer')].find((x) => !x.hidden && getComputedStyle(x).display !== 'none');
+  const host = v && v.querySelector(':scope > .v-canvas'), h = host && host.getBoundingClientRect();
+  const vt = v && v.querySelector('.vt'), t = vt && vt.getBoundingClientRect();
+  const pane = [...document.querySelectorAll('#workbench > .ws-pane')].find((p) => getComputedStyle(p).display !== 'none');
+  const p = pane && pane.getBoundingClientRect();
+  return { veil: cs.backgroundImage.includes('linear-gradient'), solid: cs.backgroundImage === 'none',
+           chatRight: Math.round(s.right), chatW: Math.round(s.width),
+           canvasLeft: h ? Math.round(h.left) : null, canvasW: h ? Math.round(h.width) : null,
+           toolbarMid: t && t.width ? Math.round(t.left + t.width / 2) : null, canvasRight: h ? Math.round(h.right) : null,
+           paneLeft: p ? Math.round(p.left) : null, panePad: pane ? getComputedStyle(pane).paddingLeft : null }; })()"""
+
+# the points a contrast is read at: the veil between turns (dense part of the column), and each text colour with the
+# point its own background is read at (a card's own fill, else the veil)
+_TEXTS = """(() => { const cc = document.getElementById('cc'), col = cc.closest('.chat-col') || cc;
+  const cr = col.getBoundingClientRect(), pad = parseFloat(getComputedStyle(col).paddingLeft) || 16;
+  const fade = parseFloat(getComputedStyle(col).paddingRight) || 20, H = innerHeight;
+  const ims = [...cc.children].filter((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= 50 && r.bottom <= H - 4; });
+  const veil = [];
+  for (let i = 1; i < ims.length; i++) {
+    const a = ims[i - 1].getBoundingClientRect(), b = ims[i].getBoundingClientRect();
+    if (b.top - a.bottom < 6) continue;
+    const y = Math.round((a.bottom + b.top) / 2);
+    for (let k = 0; k < 5; k++) veil.push([Math.round(cr.left + pad + 4 + (cr.width - pad - fade - 8) * k / 4), y]);
+  }
+  const fill = (el) => { for (let e = el; e && e !== cc; e = e.parentElement) {
+      const bg = getComputedStyle(e).backgroundColor, m = bg.match(/[\\d.]+/g);
+      if (m && (m.length < 4 || +m[3] > 0.02)) { const r = e.getBoundingClientRect(); return [Math.round(r.left + 4), Math.round(r.top + 4)]; } }
+    return null; };
+  const seen = new Map();
+  const walk = document.createTreeWalker(cc, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (!n.textContent.trim()) continue;
+    const el = n.parentElement, r = el.getBoundingClientRect(), c = getComputedStyle(el);
+    if (!(r.width > 0 && r.height > 0) || r.top < 50 || r.bottom > H - 4 || c.visibility === 'hidden') continue;
+    const at = fill(el), key = c.color + '|' + (at ? at.join(',') : 'veil');
+    if (!seen.has(key)) seen.set(key, { color: c.color, at, text: n.textContent.trim().slice(0, 30) });
+  }
+  return { veil, texts: [...seen.values()] }; })()"""
+
+_WHITE = """(() => { const w = document.createElement('div'); w.id = 't-white';
+  w.style.cssText = 'position:fixed;inset:0;background:#fff;z-index:1;pointer-events:none'; document.body.appendChild(w); return true; })()"""
+
+
+def _lum(rgb):
+    def ch(v):
+        v = v / 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2])
+
+
+def _worst_contrast(page):
+    """The lowest contrast of any text in the conversation over what is behind it, with the brightest possible part (a
+    white plate) under the chat: the veil read from the screen between the turns, a card's text over its own fill."""
+    import base64
+    import io
+    import re
+    from PIL import Image
+    page.evaluate(_WHITE)
+    page.settle(0.4)
+    try:
+        got = page.evaluate(_TEXTS)
+        shot = page._send("Page.captureScreenshot", {"format": "png"})
+        img = Image.open(io.BytesIO(base64.b64decode(shot["data"]))).convert("RGB")
+    finally:
+        page.evaluate("document.getElementById('t-white').remove(); true")
+    px = lambda p: img.getpixel((min(max(p[0], 0), img.width - 1), min(max(p[1], 0), img.height - 1)))
+    assert got["veil"], "no gap between turns to read the veil at"
+    veil = max((px(p) for p in got["veil"]), key=_lum)
+    worst = (99.0, None)
+    for t in got["texts"]:
+        bg = px(t["at"]) if t["at"] else veil
+        nums = [float(x) for x in re.findall(r"[\d.]+", t["color"])]
+        a = nums[3] if len(nums) > 3 else 1.0
+        fg = [nums[i] * a + bg[i] * (1 - a) for i in range(3)]
+        l1, l2 = sorted((_lum(fg), _lum(bg)), reverse=True)
+        c = (l1 + 0.05) / (l2 + 0.05)
+        if c < worst[0]:
+            worst = (c, {**t, "bg": bg})
+    return worst, veil
+
+
+@pytest.mark.parametrize("w,h", WIDTHS)
+def test_the_chat_is_see_through_once_a_part_is_shown(page, base_url, w, h):
+    """Areen, 18 Dec (28.webp): before a part is shown the chat is solid; from the moment one is drawn - the result, the
+    CAD stage - the 3D canvas runs under the chat behind a dark veil, the part framed in the room beside it; the words
+    keep 4.5:1 over a white part; a window runs its background under the same veil; the width and the fold follow."""
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        page.settle(0.5)
+        # before a part: solid (the viewer taken out of the work area for a moment)
+        solid = page.evaluate("""(() => { const wb = document.getElementById('workbench');
+          window.__tv = [...wb.querySelectorAll(':scope > .viewer')]; window.__tv.forEach((v) => v.remove());
+          const cs = getComputedStyle(document.getElementById('stage'));
+          const out = { image: cs.backgroundImage, color: cs.backgroundColor, page: getComputedStyle(document.getElementById('app')).backgroundColor };
+          window.__tv.forEach((v) => wb.appendChild(v)); return out; })()""")
+        assert solid["image"] == "none" and solid["color"] == solid["page"], solid
+        page.settle(0.3)
+        mesh = page.evaluate(_SEE)
+        assert mesh["veil"] and mesh["canvasLeft"] == 0 and mesh["chatRight"] > 300, mesh
+        worst, veil = _worst_contrast(page)
+        assert worst[0] >= 4.5, (worst, veil)
+        # a window: its own background under the veil, its contents from the chat's edge
+        _show(page, "plot")
+        page.settle(0.3)
+        plot = page.evaluate(_SEE)
+        assert plot["veil"] and plot["paneLeft"] == 0 and plot["panePad"] == f"{plot['chatW']}px", plot
+        _show(page, "viewer")
+        # the CAD stage: the canvas under the chat too, its tool bar and the part in the open gap
+        _cad(page)
+        page.settle(0.8)
+        cad = page.evaluate(_SEE)
+        assert cad["veil"] and cad["canvasLeft"] == 0, cad
+        gap_mid = (cad["chatRight"] + cad["canvasRight"]) / 2
+        assert abs(cad["toolbarMid"] - gap_mid) <= 3, (cad, gap_mid)
+        centre = "window._vdbg['gstage:ws-cad'].cam().getWindowCenter()[0]"
+        assert abs(page.evaluate(centre) + cad["chatRight"] / cad["canvasW"]) < 0.01, (page.evaluate(centre), cad)
+        worst, veil = _worst_contrast(page)
+        assert worst[0] >= 4.5, (worst, veil)
+        # the chat wide and narrow: the veil and the gap follow
+        for want in (320, round(w * 0.55)):
+            # (through the chat's own edge, by its arrow keys: the frame keeps the width it was given)
+            key = "ArrowLeft" if want == 320 else "ArrowRight"
+            page.evaluate(f"(() => {{ const e = document.querySelector('.ws-chat-edge'); for (let i = 0; i < 120; i++)"
+                          f" e.dispatchEvent(new KeyboardEvent('keydown', {{ key: '{key}', bubbles: true }})); return true; }})()")
+            page.settle(0.5)
+            now = page.evaluate(_SEE)
+            assert now["veil"] and abs(now["chatW"] - want) <= 1, (want, now)
+            assert abs(page.evaluate(centre) + now["chatRight"] / now["canvasW"]) < 0.01, (want, now)
+            worst, veil = _worst_contrast(page)
+            assert worst[0] >= 4.5, (want, worst, veil)
+        # folded: no chat over the canvas, the part back in the middle
+        _fold_chat(page, True)
+        page.settle(0.5)
+        folded = page.evaluate("""(() => { const d = window._vdbg && window._vdbg['gstage:ws-cad'];
+          if (!d) return 'no stage'; try { return String(d.cam().getWindowCenter()); } catch (e) { return 'error ' + e; } })()""")
+        assert folded in ("0,0", "-0,0"), (folded, page.evaluate(_SEE))
+        _fold_chat(page, False)
+        assert_clean(page, "the see-through chat")
+    finally:
+        page.evaluate("localStorage.removeItem('hexera.chat.width'); true")
+        _unsized(page)
