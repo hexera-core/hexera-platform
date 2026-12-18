@@ -180,14 +180,14 @@ def test_set_checks_stores_the_list_and_rechecks_every_build(env):
     env.led.builds = {1: {"number": 1, "engine": "hexcore", "status": "passed", "facts": {"cells": 3_000_000}},
                       2: {"number": 2, "engine": "hexcore", "status": "building", "facts": {}}}
     fn = env.R.registered("set_checks").handler
-    got = fn(_session(), {"checks": [{"name": "Cells", "field": "cells", "op": "<=", "limit": 2_000_000},
-                                     {"field": "nonsense", "op": "<=", "limit": 1}]})
+    got = asyncio.run(fn(_session(), {"checks": [{"name": "Cells", "field": "cells", "op": "<=", "limit": 2_000_000},
+                                     {"field": "nonsense", "op": "<=", "limit": 1}]}))
     assert env.led.part == [{"name": "Cells", "field": "cells", "op": "<=", "limit": 2_000_000.0, "measure": None}]
     assert got["builds_rechecked"] == 1 and len(got["refused"]) == 1
     assert env.led.written[1][0]["result"] == "failed" and env.led.written[1][0]["value"] == 3_000_000
-    got = fn(_session(), {"checks": []})
+    got = asyncio.run(fn(_session(), {"checks": []}))
     assert env.led.part == [] and "Hexera's own limits" in got["note"]
-    got = fn(_session(), {"checks": [{"field": "nonsense", "op": "<=", "limit": 1}]})
+    got = asyncio.run(fn(_session(), {"checks": [{"field": "nonsense", "op": "<=", "limit": 1}]}))
     assert got["refused"] and env.led.part == []
 
 

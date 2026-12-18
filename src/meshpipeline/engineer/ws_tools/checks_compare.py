@@ -262,7 +262,12 @@ SET_CHECKS_SPEC = {"type": "function", "function": {
 
 
 @R.tool(SET_CHECKS_SPEC, lists=("talk", "running"), roles=("lead",))
-def set_checks(session, args: Mapping) -> dict:
+async def set_checks(session, args: Mapping) -> dict:
+    # the ledger's blocking calls and every build's re-check run off Opus's loop
+    return await asyncio.to_thread(_set_checks, session, args)
+
+
+def _set_checks(session, args: Mapping) -> dict:
     from meshpipeline.application import build_checks as BC
     sid = str(session.session_id)
     L = _ledger()
@@ -315,7 +320,7 @@ async def compare_builds(session, args: Mapping):
     L = _ledger()
     builds, missing = [], []
     for n in nums:
-        b = await asyncio.to_thread(L.get_build, sid, n)
+        b = await L.aget_build(sid, n)
         (builds.append(b) if b is not None else missing.append(n))
     if missing:
         return {"refused": "no build " + ", ".join(f"#{n}" for n in missing) + " on this part"}
@@ -381,7 +386,7 @@ async def measure_build(session_id: str, job_id: str) -> dict:
     from meshpipeline.render.grid_payload import stored_grid, viewer_payload
     from meshpipeline.render.surface_extras import summary_facts
     number = None
-    for b in await asyncio.to_thread(L.list_builds, session_id) or []:
+    for b in await L.alist_builds(session_id) or []:
         if str(_get(b, "job_id") or "") == str(job_id):
             number = int(_get(b, "number"))
     if number is None:
@@ -393,7 +398,7 @@ async def measure_build(session_id: str, job_id: str) -> dict:
         if surface:
             facts = summary_facts(surface)
             if facts:
-                await asyncio.to_thread(L.add_facts, session_id, number, facts)
+                await L.aadd_facts(session_id, number, facts)
             await stored_grid(str(job_id), surface=surface)
     except Exception:  # noqa: BLE001 - the build keeps the facts it has; its checks are still written
         logger.warning("build measures not read - session=%s job=%s", session_id, job_id, exc_info=True)

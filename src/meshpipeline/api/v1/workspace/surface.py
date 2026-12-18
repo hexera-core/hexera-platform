@@ -42,7 +42,7 @@ def _sid_of(part) -> str:
 
 async def _job_of(sid: str, n: int) -> str:
     from meshpipeline.application import build_ledger as L
-    b = await asyncio.to_thread(L.get_build, sid, int(n))
+    b = await L.aget_build(sid, int(n))
     if b is None:
         raise HTTPException(404, NO_BUILD.format(n=n))
     job = _get(b, "job_id")
