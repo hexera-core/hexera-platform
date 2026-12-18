@@ -61,7 +61,13 @@ HARNESS = r"""
     },
     setContext(c) { T.ctx = c || {}; }, getContext() { return T.ctx; }, onContext() {},
     currentPart() { return { sid: 's1', build: null }; },
-    chatHost() { return cc; },
+    /* registry.emitPush: a card push goes to the frame's Stage.card (main.js), the rest to the listeners */
+    emitPush(m) {
+      if (m.status === 'card') { T.drawCard(m.card); return true; }
+      for (const f of T.pushes[m.status] || []) f(m);
+      return true;
+    },
+    drawCard(el, card) { return T.frameDraw(el, card); },
     css(href) { if (document.querySelector(`link[href="${href}"]`)) return;
       const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; document.head.appendChild(l); },
     chat: {
@@ -79,11 +85,10 @@ HARNESS = r"""
      the three buttons B1 answers itself, Proceed sending "Proceed" with the card's ref as context */
   const proceedContext = (c) => c.kind === 'version' ? { version: c.ref }
     : (c.kind === 'study' || c.kind === 'family') ? { study: c.ref } : { build: c.ref };
-  T.drawCard = (card, at) => {
-    const el = document.createElement('div');
-    el.className = 'im assistant im-card ws-card';
+  /* registry.drawCard as B1 wrote it: the box class, the kind, the render, data-button presses */
+  T.frameDraw = (el, card) => {
+    el.classList.add('ws-card');
     el.dataset.kind = card.kind;
-    if (at) at.after(el); else cc.appendChild(el);
     T.cards[card.kind].render(el, card, {});
     el.addEventListener('click', (ev) => {
       const b = ev.target.closest('[data-button]');
@@ -91,10 +96,14 @@ HARNESS = r"""
     });
     return el;
   };
-  T.push = (m) => {
-    if (m.status === 'card') { T.drawCard(m.card); return; }
-    for (const f of T.pushes[m.status] || []) f(m);
+  /* Stage.card / stage._cardEl: a new box at the chat's end (or after `at`, as history cards are) */
+  T.drawCard = (card, at) => {
+    const el = document.createElement('div');
+    el.className = 'im assistant im-card';
+    if (at) at.after(el); else cc.appendChild(el);
+    return T.frameDraw(el, card);
   };
+  T.push = (m) => reg.emitPush(m);
   T.play = async (events, each) => { for (const e of events) { T.push(e); if (each) await each(e); } };
   T.message = (text, who = 'assistant') => { const el = document.createElement('div'); el.className = 'im ' + who;
     el.innerHTML = '<div class="txt"></div>'; el.firstChild.textContent = text; cc.appendChild(el); return el; };
@@ -128,11 +137,14 @@ HARNESS = r"""
     versionBundle: rec('versionBundle', async (id) => T.bundle === undefined ? { url: '/b/' + id, bytes: 212000000 } : T.bundle),
     deleteVersion: rec('deleteVersion', async (id) => T.deleteResult === undefined ? { ok: true } : T.deleteResult),
   };
+  // the page loads the real packages too (B1's plugins.js, on the real registry); they share the one waiting
+  // module, so it is wired to this stand-in only after they have loaded
+  if (globalThis.__hexeraWorkspacePackages) { try { await globalThis.__hexeraWorkspacePackages; } catch {} }
   const waiting = await import('/static/js/workspace/studies/waiting.js');
-  waiting._reset();
   const { installStudies } = await import('/static/js/workspace/studies/install.js');
   const { installVersions } = await import('/static/js/workspace/versions/install.js');
   const { twoRoundStudy } = await import('/static/js/workspace/studies/mock_events.js');
+  waiting._reset();
   T.twoRoundStudy = twoRoundStudy;
   T.studiesApi = installStudies(reg, T.api);
   T.versionsApi = installVersions(reg, T.api, { download: (u) => T.downloads.push(u) });
@@ -168,7 +180,7 @@ def shot(live, name: str, width: int, height: int = 900) -> None:
     live._send("Emulation.clearDeviceMetricsOverride", {})
 
 
-CHAT_ORDER = """[...document.querySelectorAll('#t-cc > .im')].map(el => {
+CHAT_ORDER = """[...document.querySelectorAll('#t-cc > .im:not([data-twin])')].map(el => {
   const c = el.querySelector('.sv-card');
   if (!c) return 'msg:' + el.textContent.trim().slice(0, 30);
   if (c.classList.contains('ws-study-card')) return 'start';
@@ -356,6 +368,49 @@ def test_a_study_from_the_history_puts_its_rounds_and_end_under_its_card(live):
                             "msg:Here is the plan."], got
     # an old card never shows a stale Proceed
     assert got["proceed"] is False and got["hint"] is False, got
+
+
+def test_the_leads_round_cards_and_ours_show_each_round_once(live):
+    # 05 sends {kind: "study", ref, round: n} as each round starts; it may come before or after the study push
+    setup(live)
+    got = live.evaluate("""(async () => {
+      const T = window.__T, ev = T.twoRoundStudy();
+      const lead = (n) => ({ status: 'card', card: { kind: 'study', ref: 'st_41a', round: n, title: 'Round ' + n } });
+      T.message('Find the best shape under 20 M cells.', 'user');
+      const seq = [...ev.slice(0, 2), lead(1), ...ev.slice(2, 12), ev[12], lead(2), ...ev.slice(13)];
+      await T.play(seq, () => T.settle());
+      for (let i = 0; i < 3; i++) await T.settle();
+      return { order: """ + CHAT_ORDER + """,
+               twins: document.querySelectorAll('#t-cc > [data-twin]').length,
+               rounds: document.querySelectorAll('#t-cc > .im:not([data-twin]) .ws-swarm-card').length };
+    })()""")
+    # round 1: the lead's card came first, ours never drawn; round 2: ours came first, the lead's is the hidden twin
+    assert got["order"] == ["msg:Find the best shape under 20 M", "start", "round 1", "round 2", "end"], got
+    assert got["rounds"] == 2 and got["twins"] == 1, got
+
+
+def test_a_reload_puts_the_leads_round_cards_where_the_history_has_them(live):
+    setup(live)
+    got = live.evaluate("""(async () => {
+      const T = window.__T, ev = T.twoRoundStudy();
+      const last = ev[ev.length - 1].study;
+      const rounds = [{ n: 1, why: 'map', workers: ev.slice(7, 11).map(e => e.worker) },
+                      { n: 2, why: 'search', workers: ev.slice(16, 19).map(e => e.worker) }];
+      T.studies = { st_41a: { ...last, rounds } };
+      T.message('Find the best shape under 20 M cells.', 'user');
+      T.drawCard(ev[0].card);
+      T.drawCard({ kind: 'study', ref: 'st_41a', round: 1, title: 'Round 1' });
+      T.message('#9 and #11 are best; searching near them.');
+      T.drawCard({ kind: 'study', ref: 'st_41a', round: 2, title: 'Round 2' });
+      T.message('Done: #14 is the best.');
+      for (let i = 0; i < 5; i++) await T.settle();
+      return { order: """ + CHAT_ORDER + """,
+               twins: document.querySelectorAll('#t-cc > [data-twin]').length,
+               row: document.querySelector('.ws-swarm-card[data-round="2"] .ws-sw-row[data-build="14"] .ws-sw-main').innerText.replace(/\\s+/g, ' ').trim() };
+    })()""")
+    assert got["order"] == ["msg:Find the best shape under 20 M", "start", "round 1",
+                            "msg:#9 and #11 are best; searching", "round 2", "end", "msg:Done: #14 is the best."], got
+    assert got["twins"] == 0 and got["row"] == "#14 Passed 3.4 M · worst shape 0.23 · y+ estimate 0.9", got
 
 
 def test_the_panel_has_a_loading_and_an_error_state(live):

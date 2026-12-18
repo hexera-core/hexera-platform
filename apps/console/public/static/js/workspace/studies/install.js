@@ -2,9 +2,10 @@
 //                 card, the study panel in the facts column and the Study window, all kept in step with `study` and
 //                 `worker` pushes.
 // Boundaries: everything it needs comes in `reg` (the registry, ui/js/workspace/registry.js) and `api`
-//             (ui/js/api/workspace.js), so a test can hand it fakes. It places a swarm or end card at the end of the
-//             chat when its event begins and never moves it; a card the history serves for a round (kind "study" with
-//             a `round`) is drawn where the history puts it.
+//             (ui/js/api/workspace.js), so a test can hand it fakes. A round or end that begins now is pushed as a
+//             card (registry.emitPush), so the frame puts it in time order; it never appends to the chat itself and
+//             never moves a card. A card the history serves for a round (kind "study" with a `round`) is drawn where
+//             the history puts it.
 import { createStudyStore } from "./store.js";
 import { renderStartCard, renderEndCard } from "./cards.js";
 import { renderSwarmCard } from "./swarm.js";
@@ -18,7 +19,7 @@ export function installStudies(reg, api, opts = {}) {
   const store = opts.store || createStudyStore();
   const startCards = new Map();     // study id -> [{update}]
   const swarmCards = new Map();     // `${id}:${n}` -> {update, el}
-  const endCards = new Set();       // study id
+  const endCards = new Map();       // study id -> its end card element
   const anchors = new Map();        // study id -> the last element of that study in the chat (reload order)
   let fields = new Map();
   let fieldsSid = null;
@@ -51,24 +52,26 @@ export function installStudies(reg, api, opts = {}) {
   const getStudy = async (id) => { const s = await call("getStudy", sid(), id); return s && s.id === id ? s : null; };
   const getBuild = (n) => call("getBuild", sid(), n);
 
-  function chatHost() {
-    if (typeof reg.chatHost === "function") { const h = reg.chatHost(); if (h) return h; }
-    return document.getElementById("cc");
+  /* a card of ours placed after another one of ours (history catch-up), boxed as the frame boxes a card
+     (stage.js _cardEl), drawn through registry.drawCard so its buttons go where a pushed card's go */
+  function placeAfter(at, card) {
+    const el = document.createElement("div");
+    el.className = "im assistant im-card";
+    el.dataset.cardKind = "study";
+    el.dataset.cardRef = String(card.ref);
+    at.after(el);
+    if (typeof reg.drawCard === "function") reg.drawCard(el, card); else render(el, card);
+    return el;
   }
-  function appendToChat(cls) {
-    const host = chatHost();
-    if (!host) return null;
-    const wrap = chatCardEl(cls);
-    host.appendChild(wrap);
-    return wrap;
+  /* a card that begins now goes through the frame's own door for card pushes: the frame puts it at the chat's end,
+     in time order, and hands the element back to render() */
+  function placeLive(card) {
+    if (typeof reg.emitPush === "function") reg.emitPush({ status: "card", card });
   }
-  /* a card of ours in the chat wears the frame's card box, as a pushed card does (stage.js _cardEl) */
-  function chatCardEl(cls) {
-    const wrap = document.createElement("div");
-    wrap.className = `im assistant im-card ws-card ws-chatcard ${cls}`;
-    wrap.dataset.kind = "study";
-    return wrap;
-  }
+  const roundCard = (id, n) => ({ kind: "study", ref: id, round: n, title: `Study round ${n}`, local: true });
+  const endCard = (id) => ({ kind: "study", ref: id, end: true, title: "Study ended", local: true });
+  /* the same round or end drawn twice (the lead's card and ours, whichever came second) shows once */
+  function hideTwin(el) { el.style.display = "none"; el.dataset.twin = "1"; }
 
   function showBuild(n) {
     if (!Number.isFinite(n)) return;
@@ -80,31 +83,29 @@ export function installStudies(reg, api, opts = {}) {
     try { reg.openWindow && reg.openWindow("study", { study: id }); } catch {}
   }
   const deps = () => ({ fields, showStudy, showBuild, getBuild });
+  const ended = (s) => s && (s.status === "ended" || s.status === "stopped");
 
   /* ------------------------------------------------------------ the cards in the chat */
-  function drawSwarm(study, n, where) {
-    const key = `${study.id}:${n}`;
-    if (swarmCards.has(key)) return swarmCards.get(key);
-    const wrap = where || appendToChat("ws-swarm");
-    if (!wrap) return null;
-    const c = renderSwarmCard(wrap, study, n, deps());
+  function drawSwarm(el, id, n) {
+    const key = `${id}:${n}`;
+    const had = swarmCards.get(key);
+    if (had && had.wrap !== el && had.wrap.isConnected) { hideTwin(el); return null; }
+    if (!store.get(id)) quietly(id, { id, name: "", rounds: [{ n, workers: [] }] });
+    const c = renderSwarmCard(el, store.get(id), n, deps());
+    c.wrap = el;
     swarmCards.set(key, c);
-    anchors.set(study.id, wrap);
+    anchors.set(id, el);
     tick();
     return c;
   }
 
-  function drawEnd(study, after) {
-    if (endCards.has(study.id)) return;
-    let wrap;
-    if (after && after.isConnected) {
-      wrap = chatCardEl("ws-end");
-      after.after(wrap);
-    } else wrap = appendToChat("ws-end");
-    if (!wrap) return;
-    endCards.add(study.id);
-    renderEndCard(wrap, study, deps());
-    anchors.set(study.id, wrap);
+  function drawEnd(el, id) {
+    const had = endCards.get(id);
+    const st = store.get(id);
+    if ((had && had !== el && had.isConnected) || !st) { hideTwin(el); return; }
+    endCards.set(id, el);
+    renderEndCard(el, st, deps());
+    anchors.set(id, el);
   }
 
   /** A study the page met first in the history: its rounds and end, not drawn yet, go after its last card. */
@@ -112,62 +113,51 @@ export function installStudies(reg, api, opts = {}) {
     let at = anchors.get(study.id);
     if (!at || !at.isConnected) return;
     for (const r of (study.rounds || []).slice().sort((a, b) => a.n - b.n)) {
-      if (swarmCards.has(`${study.id}:${r.n}`)) { at = swarmCards.get(`${study.id}:${r.n}`).el.parentElement; continue; }
-      const wrap = chatCardEl("ws-swarm");
-      at.after(wrap);
-      drawSwarm(study, r.n, wrap);
-      at = wrap;
+      const had = swarmCards.get(`${study.id}:${r.n}`);
+      at = had && had.wrap.isConnected ? had.wrap : placeAfter(at, roundCard(study.id, r.n));
     }
-    if (study.status === "ended" || study.status === "stopped") drawEnd(study, at);
+    if (ended(study) && !endCards.has(study.id)) placeAfter(at, endCard(study.id));
   }
 
-  reg.registerCard("study", {
-    render(el, card) {
-      loadFields();
-      if (card && Number.isInteger(card.round)) {
-        // a round's card served by the history: the swarm card goes exactly here
-        const id = card.ref;
-        if (!store.get(id)) quietly(id, { id, name: "", rounds: [{ n: card.round, workers: [] }] });
-        drawSwarm(store.get(id), card.round, el);
-        getStudy(id).then((st) => {
-          if (!st) return;
-          quietly(id, st);
-          const s = store.get(id), last = Math.max(...(s.rounds || []).map((r) => r.n));
-          if (last === card.round && (s.status === "ended" || s.status === "stopped")) drawEnd(s, el);
-        });
-        return;
-      }
-      const id = card && card.ref;
-      const c = renderStartCard(el, card, { ...deps(), study: store.get(id), defer: !!id });
-      if (!startCards.has(id)) startCards.set(id, []);
-      startCards.get(id).push(c);
-      if (!anchors.has(id)) anchors.set(id, el);
-      if (id) getStudy(id).then((st) => {
-        if (!st) { c.update(store.get(id)); return; }
+  function render(el, card) {
+    loadFields();
+    const id = card && card.ref;
+    if (card && card.end) { drawEnd(el, id); return; }
+    if (card && Number.isInteger(card.round)) {
+      // a round's card: one we pushed as the round began, or the lead's, live or from the history
+      if (!drawSwarm(el, id, card.round) || card.local) return;
+      getStudy(id).then((st) => {
+        if (!st) return;
         quietly(id, st);
-        c.update(store.get(id));
-        catchUp(store.get(id));
+        const s = store.get(id), last = Math.max(...(s.rounds || []).map((r) => r.n));
+        if (last === card.round && ended(s) && !endCards.has(id) && el.isConnected) placeAfter(el, endCard(id));
       });
-    },
-  });
-
-  store.onChange((c) => {
-    if (c.kind === "study" && catching.has(c.id)) {
-      for (const sc of startCards.get(c.id) || []) sc.update(c.study);
-      for (const r of c.study.rounds || []) {
-        const sw = swarmCards.get(`${c.id}:${r.n}`);
-        if (sw) sw.update(c.study);
-      }
       return;
     }
+    const c = renderStartCard(el, card, { ...deps(), study: store.get(id), defer: !!id });
+    if (!startCards.has(id)) startCards.set(id, []);
+    startCards.get(id).push(c);
+    if (!anchors.has(id)) anchors.set(id, el);
+    if (id) getStudy(id).then((st) => {
+      if (!st) { c.update(store.get(id)); return; }
+      quietly(id, st);
+      c.update(store.get(id));
+      catchUp(store.get(id));
+    });
+  }
+  reg.registerCard("study", { render });
+
+  store.onChange((c) => {
     if (c.kind === "study") {
       for (const sc of startCards.get(c.id) || []) sc.update(c.study);
-      for (const n of c.newRounds) drawSwarm(c.study, n);
+      if (!catching.has(c.id)) {
+        for (const n of c.newRounds) if (!swarmCards.has(`${c.id}:${n}`)) placeLive(roundCard(c.id, n));
+      }
       for (const r of c.study.rounds || []) {
         const sw = swarmCards.get(`${c.id}:${r.n}`);
         if (sw) sw.update(c.study);
       }
-      if (c.ended && !c.first) drawEnd(c.study);
+      if (!catching.has(c.id) && c.ended && !c.first && !endCards.has(c.id)) placeLive(endCard(c.id));
     } else if (c.kind === "worker") {
       const sw = swarmCards.get(`${c.id}:${c.round}`);
       if (sw) sw.update(c.study);
@@ -210,11 +200,18 @@ export function installStudies(reg, api, opts = {}) {
   }
 
   let win = null;
+  let shown = false;
   if (reg.registerWindow) {
     reg.registerWindow({
       id: "study", label: "Study", icon: STUDY_ICON, order: 70,
-      mount(el) { win = mountStudyWindow(el, { store, fields: () => fields, getStudy, getBuild, showBuild }); },
+      mount(el) {
+        shown = false;
+        win = mountStudyWindow(el, { store, fields: () => fields, getStudy, getBuild, showBuild });
+        // a mount with no show() in the same task (the frame's own window state) shows the study in view
+        queueMicrotask(() => { if (win && !shown) { loadFields(); win.show(studyId()); } });
+      },
       show(args) {
+        shown = true;
         const id = (args && args.study) || studyId();
         shownStudy = id || shownStudy;
         loadFields();

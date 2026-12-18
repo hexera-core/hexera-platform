@@ -143,6 +143,26 @@ def test_delete_asks_first_and_the_version_leaves_the_list(live):
     assert got["wing"] == ["v1.2", "LATEST", "1 h", "v1.0", "5 d"], got
 
 
+def test_the_window_buttons_mount_alone_still_fills_both_windows(live):
+    # B1's window bar mounts a window without calling show(); only openWindow and tick changes call show
+    _load(live)
+    got = live.evaluate("""(async () => {
+      const T = window.__T, out = {};
+      for (const id of ['versions', 'study']) {
+        const el = document.createElement('div');
+        document.querySelector('.t-work').appendChild(el);
+        T.windows[id].mount(el, {});
+        for (let i = 0; i < 4; i++) await T.settle();
+        out[id] = el.innerText.replace(/\\s+/g, ' ').trim();
+        el.remove();
+      }
+      return out;
+    })()""")
+    assert got["versions"].startswith("Wing family v1 3"), got
+    assert "Download bundle" in got["versions"], got
+    assert got["study"].startswith("No study yet."), got
+
+
 def test_empty_and_error_states(live):
     _load(live, versions=[])
     _open(live)

@@ -9,7 +9,6 @@
    stay, its padding goes to our rows. On its own (a test page) .sv-card draws the same box itself. */
 .im-card.ws-card:has(>.sv-card){padding:0;overflow:hidden}
 .im-card.ws-card>.sv-card{max-width:none;margin:0;border:0;border-radius:0;background:none;animation:none}
-.ws-chatcard{display:block;animation:ws-in .18s ease-out both}
 .sv-card{width:100%;max-width:680px;align-self:stretch;margin-top:4px;border:1px solid var(--border);border-radius:10px;background:var(--surface-1);
   color:var(--text);font-size:var(--fs-md);line-height:1.5;overflow:hidden;
   animation:ws-in .18s ease-out both}
@@ -156,7 +155,7 @@
 @keyframes ws-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
 
 @media (prefers-reduced-motion:reduce){
-  .sv-card,.ws-chatcard,.ws-wait-hint,.ws-sw-steps{animation:none}
+  .sv-card,.ws-wait-hint,.ws-sw-steps{animation:none}
   .ws-fold,.ws-proceed{transition:none}
   .ws-sw-bar i.now{animation:none;opacity:.85}
   .ws-skel{animation:none}

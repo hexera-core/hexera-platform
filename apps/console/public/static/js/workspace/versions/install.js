@@ -70,9 +70,11 @@ export function installVersions(reg, api, opts = {}) {
     if (c) c.update(s);
   });
 
+  let shown = false;
   reg.registerWindow({
     id: "versions", label: "Versions", icon: VERSIONS_ICON, order: 60,
     mount(el) {
+      shown = false;
       win = mountVersionsWindow(el, {
         api: { listVersions: (s) => call("listVersions", s), getVersion,
           versionDiff: (id, from) => call("versionDiff", id, from),
@@ -80,8 +82,10 @@ export function installVersions(reg, api, opts = {}) {
           deleteVersion: (id) => call("deleteVersion", id) },
         sid, fields: () => fields, download: opts.download || download,
       });
+      // the frame's window button mounts without a show(); openWindow mounts and shows in the same task
+      queueMicrotask(() => { if (win && !shown) { loadFields(); win.show({}); } });
     },
-    show(args) { loadFields(); if (win) win.show(args || {}); },
+    show(args) { shown = true; loadFields(); if (win) win.show(args || {}); },
     unmount() { win = null; },
   });
 
