@@ -544,6 +544,11 @@ class EngineSpec:
     #: on this flow - home_turf.first_pick_either_way): plain words that claim nothing that was not measured. Empty =
     #: a plain sentence built from the fact's own words.
     first_pick_unmeasured_words: str = ""
+    #: THE PURPOSES WHOSE REWORK NEEDS ITS BASE KEPT: on these the engine reworks an area inside the mesh it already
+    #: built, so that mesh must be there and every other command must be the one it was built with. The engineer session
+    #: refuses a rework that breaks this before a rebuild is spent (registry.engines_reworking_a_kept_base). Empty =
+    #: the session checks nothing first; the route itself says why a rework cannot run.
+    reworks_kept_base_for: tuple[str, ...] = ()
 
     def forms_for(self, flow: str) -> tuple[str, ...] | None:
         """The geometry forms this bundle consumes for `flow`, or None when it is not designed

@@ -152,6 +152,8 @@ def _scene(job: dict[str, Any]) -> None:
 
 #: C (16 Dec): an FEA mesh is quadratic unless the engineer asks for linear (the product's own default)
 DEFAULT_ORDER = 2
+#: MESH-9's own limit in words (engines/gmsh/fea_tiny.TINY_SHARE of the element size)
+TINY_SHARE_WORDS = "0.5% of the element size"
 #: the volume meshers by the engineer's name -> gmsh's Mesh.Algorithm3D
 VOLUME_MESHERS = {"delaunay": 1, "frontal": 4, "hxt": 10}
 
@@ -273,15 +275,19 @@ def _small_features(gmsh, controls: list[dict[str, Any]], sizer: Any, field: int
     h = min((float(b) for b, _ in sizer.base.values()), default=sizer._owner_base())
     merges: dict[str, Any] = {}
     said = []
+    changed = 0
     try:
         if c.get("merge", True):
             asked = float(c["width_mm"]) if c.get("width_mm") else None
-            merges = TINY.plan_merges(gmsh, TINY.cfd_plan(h), width=asked)
+            merges = TINY.plan_merges(gmsh, TINY.cfd_plan(h), width=asked, explain=True)
             TINY.apply(gmsh, merges)
+            changed += len(merges.get("faces") or {}) + len(merges.get("chains") or [])
             said.append(f"{len(merges.get('faces') or {})} tiny face(s) meshed with a neighbour, "
                         f"{len(merges.get('chains') or [])} chain(s) of tiny edges meshed through")
             if asked is not None:
                 said.append(_merge_words(asked, merges))
+            elif not merges.get("faces"):
+                said.append(_none_merged(merges))
         if c.get("size", True):
             skip = {int(x) for ch in merges.get("chains") or [] for x in ch}
             short = SHORT.plan_short(gmsh, {"base_size_m": h, "zones": [], "growth": SMALL_GROWTH}, skip=skip,
@@ -295,6 +301,7 @@ def _small_features(gmsh, controls: list[dict[str, Any]], sizer: Any, field: int
                 gmsh.model.mesh.field.setNumbers(both, "FieldsList", ([field] if field is not None else []) + ids)
                 gmsh.model.mesh.field.setAsBackgroundMesh(both)
             rows = short.get("edges") or []
+            changed += len(rows)
             said.append(f"{sum(1 for r in rows if int(r['dim']) == 1)} short edge(s) and "
                         f"{sum(1 for r in rows if int(r['dim']) == 2)} narrow face(s) given elements of their own "
                         "size" + (f" ({short['left']} left as drawn by the element budget)" if short.get("left")
@@ -303,8 +310,12 @@ def _small_features(gmsh, controls: list[dict[str, Any]], sizer: Any, field: int
         applied.append({"id": c.get("id"), "op": "small_features", "done": False,
                         "note": f"the small-feature clean-up did not run ({str(exc)[:200]}); every face as drawn"})
         return {}
-    applied.append({"id": c.get("id"), "op": "small_features", "done": True,
-                    "note": f"small features read against {h:.3g} mm elements: " + "; ".join(said)})
+    # NOTHING CHANGED IS NOT "DONE" (clean-out E1, 18 Dec: "0 tiny face(s) meshed" was done: True on the live job)
+    applied.append({"id": c.get("id"), "op": "small_features", "done": changed > 0,
+                    "note": ("" if changed else "not applied: nothing on this part was small enough to change; ")
+                            + f"small features read against {h:.3g} mm elements: " + "; ".join(said)
+                            + ("" if changed else "; set_small_features width_mm merges faces under a width you "
+                               "choose, and set_mesh_faces_as_one meshes chosen touching faces as one")})
     return merges
 
 
@@ -564,6 +575,18 @@ def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]]
     result.update(ok=True, mesh_path=str(out / "mesh.msh"), facts_path=str(out / "mesh_facts.json"),
                   arrays_path=str(out / "mesh_facts.npz"), reworked=base)
     return True
+
+
+def _none_merged(merges: dict[str, Any]) -> str:
+    """Why MESH-9 merged no face at its own limit: the narrowest face against that limit, or the faces kept and why."""
+    kept, nar = merges.get("kept") or [], merges.get("narrowest")
+    if kept:
+        return "no face merged: " + ", ".join(f"F{r['face']} ({r['width_m']:.3g} mm, {r['why']})" for r in kept[:12])
+    if nar:
+        return (f"no face merged: the narrowest face, F{nar['face']}, is {nar['width_m']:.3g} mm wide, and a face merges "
+                f"only under {TINY_SHARE_WORDS} ({float(merges.get('limit_m') or 0.0):.3g} mm here, less where the "
+                "elements are finer)")
+    return "no face merged: the part has no face to measure"
 
 
 def _merge_words(asked: float, merges: dict[str, Any]) -> str:

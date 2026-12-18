@@ -134,6 +134,12 @@ def engines_producing_topology(topo: str) -> list[str]:
     return _impl(ENGINE_CATALOG, topo)
 
 
+def engines_reworking_a_kept_base(purpose: str) -> list[str]:
+    """The engines that rework an area inside the mesh they already built for this purpose
+    (EngineSpec.reworks_kept_base_for)."""
+    return [n for n in engine_names() if purpose in ENGINE_CATALOG[n].reworks_kept_base_for]
+
+
 def engines_allowing(param_key: str, value: str) -> list[str]:
     return [n for n, sp in ENGINE_CATALOG.items() if sp.implemented
             and any(p.key == param_key and value in p.values

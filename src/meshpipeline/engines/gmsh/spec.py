@@ -251,6 +251,8 @@ HOME_TURF = (
 SPEC = EngineSpec(
 
         name="gmsh",
+        # an FEA rework remeshes an area of the solid mesh already built (engineer/routes/gmsh_fea)
+        reworks_kept_base_for=("fea",),
         validation_notes=(
             "solid-body→solid-volume (structural): full-pipeline e2e on the real elbow90 STEP "
             "(13,985 order-2 tets delivered, 2026-07-10). Fluid domain→fluid-volume (CFD on a "
