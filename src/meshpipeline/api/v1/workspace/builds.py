@@ -58,13 +58,17 @@ async def get_build(n: int, part: Part = Depends(part_session)):
 async def build_outputs(n: int, part: Part = Depends(part_session)):
     """This build's downloads: the mesh files, the bundle, the reports, each with a fresh signed link."""
     from meshpipeline.api.v1 import simulation as SIM
-    from meshpipeline.application import build_ledger_data as WD
     from meshpipeline.application.job_service import JobService
 
     build = await _build(part, n)
-    if not build.get("job_id"):
-        return {"outputs": []}
     svc = JobService()
+    if not build.get("job_id"):
+        if not build.get("study_id"):
+            return {"outputs": []}
+        # a study build's downloads, kept by its worker as a job's (application/study_workers.keep_outputs)
+        from meshpipeline.application.study_workers import study_outputs
+        engine, rows = await asyncio.to_thread(study_outputs, str(build["study_id"]), int(n))
+        return {"outputs": await _outputs(svc, engine, rows)}
     async with get_db() as db:
         job = await svc.get_job(db, _job_id(build), part.owner_id, organization_id=part.organization_id)
         if job is None or SIM._is_cancelled(job):
@@ -72,6 +76,13 @@ async def build_outputs(n: int, part: Part = Depends(part_session)):
         engine = str(((job.final_result or {}) if isinstance(job.final_result, dict) else {}).get("engine") or "")
         rows = [(a.artifact_type, str(getattr(a, "logical_key", "") or ""), a.storage_key, a.size_bytes)
                 for a in sorted(job.artifacts or [], key=SIM._menu_rank)]
+    return {"outputs": await _outputs(svc, engine, rows)}
+
+
+async def _outputs(svc, engine: str, rows) -> list[dict]:
+    """The offered downloads among stored files, each with its label and a fresh signed link."""
+    from meshpipeline.api.v1 import simulation as SIM
+    from meshpipeline.application import build_ledger_data as WD
     outputs = []
     for t, key, storage_key, size in rows:
         kind = WD.output_kind(getattr(t, "value", str(t)), key)
@@ -80,7 +91,7 @@ async def build_outputs(n: int, part: Part = Depends(part_session)):
         outputs.append({"kind": kind, "label": SIM._artifact_label(t, engine, key),
                         "bytes": int(size) if size is not None else None,
                         "url": await svc.signed_url(storage_key, size)})
-    return {"outputs": outputs}
+    return outputs
 
 
 @router.get("/parts/{sid}/fields")

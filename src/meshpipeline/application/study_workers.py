@@ -21,6 +21,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +111,7 @@ def run_worker(study_id: str, build: int) -> dict:
         logger.warning("study worker: build #%s was not finished in the ledger", build, exc_info=True)
     # THE SAME CHECKS AS ANY BUILD (18 Dec): the part's check list marked on this build's facts, written into its row,
     # before its round settles - the lead's "best = passes every check" reads them
-    check_study_build(sid, int(build))
+    check_study_build(sid, int(build), st.get("limits") or [])
     SS.worker_finished(str(study_id), int(build), ok=status != "not_delivered", status=status,
                        numbers=fields["facts"], reason=reason if status == "not_delivered" else "")
     return {"status": status}
@@ -139,16 +140,46 @@ def summary_of(status: str, facts: Mapping[str, Any]) -> str:
     return head + (" at " + parts[0] if parts else "") + ("; " + "; ".join(parts[1:]) if len(parts) > 1 else "") + "."
 
 
-def check_study_build(session_id: str, build: int) -> list[dict] | None:
+def check_study_build(session_id: str, build: int, limits: list[Mapping[str, Any]] | None = None) -> list[dict] | None:
     """A study build checked as every build is (application/build_checks.check_build, the job-end path of a chat build):
     the part's check list - Opus's set_checks, else Hexera's defaults for the route - marked passed, failed or not
-    measured on the build's facts and written into its ledger row. None when not written (never raises). Only on the
-    ledger itself: a test's own ledger port carries no check list."""
+    measured on the build's facts and written into its ledger row; then THE STUDY'S OWN LIMITS (18 Dec) added as checks
+    of the same shape ({name, field, op, limit, value, result}; not_measured where the build carries no number), so
+    the Plot series, the study card and study_pick read one list. A limit the part's list already checks the same way
+    is not repeated. None when not written (never raises). Only on the ledger itself: a test's own ledger port carries
+    no check list."""
     from meshpipeline.application import build_ledger
     if SS._ledger() is not build_ledger:
         return None
     from meshpipeline.application import build_checks as BC
-    return BC.check_build(str(session_id), int(build))
+    rows = BC.check_build(str(session_id), int(build))
+    if rows is None or not limits:
+        return rows
+    try:
+        b = build_ledger.get_build(str(session_id), int(build))
+        facts = dict(getattr(b, "facts", None) or {}) if b is not None else {}
+        have = {(r["field"], r["op"], float(r["limit"])) for r in rows}
+        specs = []
+        for lim in limits:
+            field, op, value = str(lim.get("field") or ""), str(lim.get("op") or ""), lim.get("value")
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or (field, op, float(value)) in have:
+                continue
+            label = BC.FIELDS.get(field, (field,))[0]
+            specs.append({"name": f"{label} (study limit)", "field": field, "op": op, "limit": value})
+        extra = BC.evaluate(specs, facts)
+        if not extra:
+            return rows
+        both = rows + extra
+        try:
+            from meshpipeline.contracts.workspace import Check
+            kept: list = [Check(**r) for r in both]
+        except Exception:  # noqa: BLE001 - the same fields as dicts
+            kept = both
+        build_ledger.set_checks(str(session_id), int(build), kept)
+        return both
+    except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the part's checks stand
+        logger.warning("study worker: the study's limits were not written as checks on #%s", build, exc_info=True)
+        return rows
 
 
 # ================================================================================================== surface measures
@@ -156,27 +187,64 @@ def check_study_build(session_id: str, build: int) -> list[dict] | None:
 FEA_VIEWER, CFD_VIEWER = "gmsh", "bodyfit"
 
 
-def measure_delivered(here: Path, mesh_path: Path, rec: Mapping[str, Any], bid: str, route: Any) -> dict[str, Any]:
+def measure_delivered(here: Path, mesh_path: Path, rec: Mapping[str, Any], bid: str, route: Any, *,
+                      keep: Callable[[Path, str], Any] | None = None) -> dict[str, Any]:
     """THE SURFACE FACTS A PIPELINE JOB'S BUILD GETS (cad_gap_max_mm, layer_cover_pct, y_plus_est_max,
     cells_across_min and the sizes), measured on this worker's delivered mesh the way a job's are: the mesh laid into a
-    job-shaped workspace by the engineer's own delivery (fea_engineer / cfd_engineer `deliver`), then the engine's own
-    viewer hook (package 03's measures run inside it) and render.surface_extras.summary_facts. Only what was measured:
-    {} when nothing could be (logged), so a check on it reads not measured, never passed."""
+    job-shaped workspace by the engineer's own delivery (fea_engineer / cfd_engineer `deliver`) and finalized by the
+    engine's own finalize, as pipeline/executor does; then the engine's own viewer hook (package 03's measures run
+    inside it) and render.surface_extras.summary_facts. Only what was measured: {} when nothing could be (logged), so
+    a check on it reads not measured, never passed. `keep(ws, engine)` then runs on the same workspace (the build's
+    downloads, keep_outputs); a keep that fails costs nothing measured."""
     from meshpipeline.render.surface_extras import summary_facts
     ws = here / "_measure"
     shutil.rmtree(ws, ignore_errors=True)
     ws.mkdir(parents=True)
     try:
-        if mesh_path.name == "polyMesh":
-            resp = _cfd_surface(ws, mesh_path, rec, bid, route)
-        else:
-            resp = _fea_surface(ws, mesh_path, rec, bid, route)
-        return summary_facts(resp) if resp else {}
-    except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the build stands; these facts read not measured
-        logger.warning("study worker: the surface measures were not made on %s", bid, exc_info=True)
-        return {}
+        facts: dict[str, Any] = {}
+        engine = CFD_VIEWER if mesh_path.name == "polyMesh" else FEA_VIEWER
+        try:
+            if engine == CFD_VIEWER:
+                resp = _cfd_surface(ws, mesh_path, rec, bid, route)
+            else:
+                resp = _fea_surface(ws, mesh_path, rec, bid, route)
+            facts = summary_facts(resp) if resp else {}
+        except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the build stands; these facts read not measured
+            logger.warning("study worker: the surface measures were not made on %s", bid, exc_info=True)
+        if keep is not None:
+            try:
+                keep(ws, engine)
+            except Exception:  # noqa: BLE001 - the build and its facts stand; its downloads are said as not kept
+                logger.warning("study worker: the downloads of %s were not kept", bid, exc_info=True)
+        return facts
     finally:
         shutil.rmtree(ws, ignore_errors=True)
+
+
+def finalize_like_a_job(ws: Path, engine: str, route: Any) -> bool:
+    """The engine's own finalize on the delivered workspace, called as pipeline/executor calls it (the manifest, the
+    quality report, the review surface: what the job's delivery and its viewer read). False when it did not pass
+    (logged); what it wrote stands."""
+    from meshpipeline.engines.runtime import get_engine
+    state = _route_state(route)
+    flow = str(state.get("flow_topology") or "")
+    try:
+        out = get_engine(engine).finalize(str(ws), list(state.get("intake_patches") or []), engine,
+                                          "internal flow" if flow == "internal" else "", flow == "internal",
+                                          dict(state.get("engine_params") or {}), flow)
+    except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL
+        logger.warning("study worker: the %s finalize failed", engine, exc_info=True)
+        return False
+    ok = bool((out or {}).get("success")) if isinstance(out, Mapping) else False
+    if not ok:
+        logger.warning("study worker: the %s finalize did not pass: %s", engine,
+                       str((out or {}).get("output") if isinstance(out, Mapping) else out)[:300])
+    return ok
+
+
+def _route_state(route: Any) -> Mapping[str, Any]:
+    state = getattr(route, "state", None)
+    return state if isinstance(state, Mapping) else {}
 
 
 def _fea_surface(ws: Path, mesh: Path, rec: Mapping[str, Any], bid: str, route: Any) -> dict | None:
@@ -187,6 +255,7 @@ def _fea_surface(ws: Path, mesh: Path, rec: Mapping[str, Any], bid: str, route: 
     from meshpipeline.engines.registry import get_spec
     EngineerJob().deliver(ws, mesh, build=rec, report="", floor={}, delivered=bid)
     _stage_brep(ws, route)
+    finalize_like_a_job(ws, FEA_VIEWER, route)
     hook = get_spec(FEA_VIEWER).viewer_surface
     return hook(ws, roles={}, units=COMPLETED_MESH_UNIT.value) if hook is not None else None
 
@@ -229,9 +298,14 @@ def _cfd_surface(ws: Path, polymesh: Path, rec: Mapping[str, Any], bid: str, rou
     from meshpipeline.engines.registry import get_spec
     from meshpipeline.engines.workspace_facts import read_flow_topology
     CfdJob().deliver(ws, polymesh, build=rec, report="", floor={}, delivered=bid)
+    state = _route_state(route)
+    if finalize_like_a_job(ws, CFD_VIEWER, route) and (ws / "mesh_manifest.json").exists():
+        manifest = json.loads((ws / "mesh_manifest.json").read_text(encoding="utf-8"))
+        roles = {str(k): str(v) for k, v in (manifest.get("patch_types") or {}).items()} or patch_roles(ws, state)
+        hook = get_spec(CFD_VIEWER).viewer_surface
+        return hook(ws, roles=roles, units="m") if hook is not None else None
     q = json.loads((ws / "mesh_quality.json").read_text(encoding="utf-8")) if (ws / "mesh_quality.json").exists() \
         else {}
-    state = getattr(route, "state", None) if isinstance(getattr(route, "state", None), Mapping) else {}
     flow = read_flow_topology(ws) or str(state.get("flow_topology") or "") or "external"
     roles = patch_roles(ws, state)
     (ws / "mesh_manifest.json").write_text(json.dumps({
@@ -582,12 +656,16 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
                            for b in session.t.get("builds") or []]
         result["pictures"] = keep_pictures(here, study, build)
         if out.mesh_path and Path(out.mesh_path).exists():
-            keep_mesh(Path(out.mesh_path), study, build)
+            if Path(out.mesh_path).is_file():
+                keep_mesh(Path(out.mesh_path), study, build)
             keep_base(here, str(out.delivered or ""), study, build)
-            # THE SAME SURFACE FACTS AS A JOB'S (18 Dec): distance to the CAD, layer cover, y+ estimate, cells across
+            # THE SAME SURFACE FACTS AND THE SAME DOWNLOADS AS A JOB'S BUILD (18 Dec): the mesh delivered and finalized
+            # as a job's, measured (distance to the CAD, layer cover, y+ estimate, cells across), then its downloads
+            # planned by the job's own planner and kept under the study build (Fluent, OpenFOAM case, decks, bundle)
             doing("Measuring the mesh", step=STEPS, of=STEPS)
-            result["facts"].update(measure_delivered(here, Path(out.mesh_path), rec, str(out.delivered or ""),
-                                                     part.route))
+            result["facts"].update(measure_delivered(
+                here, Path(out.mesh_path), rec, str(out.delivered or ""), part.route,
+                keep=lambda ws, engine: keep_outputs(ws, engine, study, build)))
             misses = list(rec.get("final_check") or [])
             result["status"] = "notes" if misses else "passed"
         else:
@@ -686,6 +764,74 @@ def keep_mesh(mesh: Path, study: Mapping[str, Any], build: int) -> str:
     except Exception:  # noqa: BLE001 - the build's facts stand; its mesh is said as not kept
         logger.warning("study worker: the mesh of build #%s was not kept", build, exc_info=True)
         return ""
+
+
+#: the record of a study build's downloads, kept beside them: {engine, outputs: [{artifact_type, logical_key,
+#: storage_key, size_bytes}]} - the rows a job's artifacts give the build's outputs route
+OUTPUTS_FILE = "outputs.json"
+
+
+def build_uuid(study_id: str, build: int) -> uuid.UUID:
+    """The id the job's planner names a study build's files by (it is never a job's)."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"hexera:study:{study_id}:b{int(build)}")
+
+
+def keep_outputs(ws: Path, engine: str, study: Mapping[str, Any], build: int) -> list[dict[str, Any]]:
+    """A STUDY BUILD'S DOWNLOADS, AS A JOB'S (18 Dec): the job's own planner (application/artifact_uploader: the
+    solver files the mesher wrote - the Fluent mesh, the OpenFOAM case and EnSight zips, an FEA mesh's decks - and the
+    bundle, in the job's own archive) on the finalized workspace, each offered file uploaded and checked as the job
+    uploads it, under the study build (studies/{study}/b{n}/outputs/<the job's own file name>), and their record
+    (OUTPUTS_FILE) beside them. The viewer's own payloads are not offered and not kept. Returns the rows kept."""
+    from meshpipeline.application import artifact_uploader as AU
+    from meshpipeline.application.build_ledger_data import output_kind
+    store = _store()
+    scratch: list[Path] = []
+    rows: list[dict[str, Any]] = []
+    try:
+        plan = AU.plan_artifacts(build_uuid(study["id"], build), ws, scratch, engine)
+        names: set[str] = set()
+        for p in plan:
+            t = p.artifact_type.value
+            if output_kind(t, p.logical_key) is None:
+                continue
+            if p.chunks is None and not (p.local_path.is_file() and not p.local_path.is_symlink()):
+                continue
+            name = Path(p.object_key).name
+            if name in names:
+                name = f"{p.logical_key}_{name}"
+            names.add(name)
+            q = replace(p, object_key=study_key(study["id"], build, f"outputs/{name}"))
+            try:
+                stored = AU.upload_planned(store, q, scratch_dir=ws)
+            except Exception:  # noqa: BLE001 - one download not kept never costs the others
+                logger.warning("study worker: %s of build #%s was not kept", name, build, exc_info=True)
+                continue
+            rows.append({"artifact_type": t, "logical_key": p.logical_key, "storage_key": stored.object_key,
+                         "size_bytes": stored.size_bytes})
+    finally:
+        for f in scratch:
+            Path(f).unlink(missing_ok=True)
+    record = ws / OUTPUTS_FILE
+    record.write_text(json.dumps({"engine": engine, "outputs": rows}, default=str), encoding="utf-8")
+    store.upload_file(local_path=record, object_key=study_key(study["id"], build, OUTPUTS_FILE),
+                      content_type="application/json")
+    return rows
+
+
+def study_outputs(study_id: str, build: int) -> tuple[str, list[tuple[str, str, str, int | None]]]:
+    """A study build's downloads as the outputs route reads a job's artifacts: (engine, [(artifact_type, logical_key,
+    storage_key, size_bytes)]). ("", []) when none were kept."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="study_outputs_") as tmp:
+        dest = Path(tmp) / OUTPUTS_FILE
+        try:
+            _store().download_file(object_key=study_key(study_id, build, OUTPUTS_FILE), destination=dest)
+            rec = json.loads(dest.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - no record: nothing was kept
+            return "", []
+    rows = [(str(r.get("artifact_type") or ""), str(r.get("logical_key") or ""), str(r.get("storage_key") or ""),
+             r.get("size_bytes")) for r in rec.get("outputs") or [] if isinstance(r, Mapping) and r.get("storage_key")]
+    return str(rec.get("engine") or ""), rows
 
 
 def picture_url(study: Mapping[str, Any], build: int, name: str) -> str:

@@ -63,9 +63,11 @@ def test_a_build_inside_the_study_s_limits_that_fails_a_part_check_is_never_the_
     SW.run_worker(st.id, b2)
 
     row1, row2 = ledger.get_build(SID, b1), ledger.get_build(SID, b2)
-    assert [(c.field, c.result, c.value) for c in row1.checks] == [("cells", "failed", 300_000)]
+    # the part's check, then the study's own limit (20 M) in the same shape
+    assert [(c.field, c.result, c.value) for c in row1.checks] == [("cells", "failed", 300_000),
+                                                                   ("cells", "passed", 300_000)]
     assert row1.fails == 1
-    assert [(c.field, c.result) for c in row2.checks] == [("cells", "passed")]
+    assert [(c.field, c.result) for c in row2.checks] == [("cells", "passed"), ("cells", "passed")]
     # the round's hook fired after both builds were checked; the lead reads the round's builds from the ledger
     assert [h[0] for h in hooks].count("study_round_done") == 1
     builds = SS.round_results(st.id, 1)
@@ -94,4 +96,39 @@ def test_a_build_that_was_not_delivered_carries_its_checks_as_not_measured(eng):
     outcomes[b] = {"status": "not_delivered", "facts": {}, "reason": "The mesher stopped."}
     SW.run_worker(st.id, b)
     row = ledger.get_build(SID, b)
-    assert row.status == "not_delivered" and [c.result for c in row.checks] == ["not_measured"]
+    assert row.status == "not_delivered" and [c.result for c in row.checks] == ["not_measured", "not_measured"]
+
+
+def test_the_study_s_own_limits_are_the_build_s_checks_so_39k_against_30k_is_never_best(eng):
+    """05's case (18 Dec): #3 has the best worst shape at 39 k cells against the study's 30 k limit. The limit is a
+    check on every build in the part checks' shape, so the plot, the card and study_pick read the same miss."""
+    ledger, started, outcomes, _hooks = eng
+    ledger.set_part_checks(SID, [{"name": "Worst shape", "field": "worst_shape", "op": ">=", "limit": 0.1}])
+    limits = [{"field": "cells", "op": "<=", "value": 30_000}, {"field": "max_skew", "op": "<=", "value": 0.9}]
+    st = SS.create_study(SID, kind="study", name="Fewest cells", aim=AIM, limits=limits,
+                         vary=[{"field": "base_size_mm", "from": 2, "to": 4}], worker_mode="as_set", plan="Three.",
+                         budget_builds=3, card_numbers=["cells", "worst_shape"])
+    SS.start_round(st.id, why="Three.", briefs=[{"commands": [{"op": "size", "where": ["all"], "size_mm": 2 + i}],
+                                                 "mode": "as_set"} for i in range(3)])
+    (_, b1), (_, b2), (_, b3) = started
+    outcomes[b1] = {"status": "passed", "facts": {"cells": 21_000, "worst_shape": 0.30, "max_skew": 0.5},
+                    "engine": "gmsh"}
+    outcomes[b2] = {"status": "passed", "facts": {"cells": 28_000, "worst_shape": 0.33}, "engine": "gmsh"}
+    outcomes[b3] = {"status": "passed", "facts": {"cells": 39_000, "worst_shape": 0.41, "max_skew": 0.4},
+                    "engine": "gmsh"}
+    for b in (b1, b2, b3):
+        SW.run_worker(st.id, b)
+
+    rows = {b: [(c.name, c.field, c.op, c.limit, c.value, c.result) for c in ledger.get_build(SID, b).checks]
+            for b in (b1, b2, b3)}
+    assert rows[b3] == [("Worst shape", "worst_shape", ">=", 0.1, 0.41, "passed"),
+                        ("Cells (study limit)", "cells", "<=", 30_000, 39_000, "failed"),
+                        ("max_skew (study limit)", "max_skew", "<=", 0.9, 0.4, "passed")]
+    assert ledger.get_build(SID, b3).fails == 1
+    # a limit on a number the build does not carry reads not measured, never passed
+    assert rows[b2][2][4:] == (None, "not_measured")
+    builds = SS.round_results(st.id, 1)
+    for given in (limits, None):        # from the build's own checks alone, or with the limits handed in
+        best = PICK.best_by_aim(builds, AIM, given, ["cells", "worst_shape"])
+        assert [r["build"] for r in best["ranked"]] == [b1], given
+        assert PICK.judge(builds[2], given)["failed"] == ["Cells (study limit)"]
