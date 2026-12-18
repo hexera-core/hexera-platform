@@ -100,7 +100,7 @@ async function load() {
   frame();
   // a build asked for in the Viewer before the list was here is shown now
   const asked = ws.viewArgs; ws.viewArgs = null;
-  if (asked) await showInViewer(asked);
+  if (asked) { ws.viewAsked = true; await showInViewer(asked); }
 }
 
 /* building ones change: the list is read again now and then until each has ended (study pushes say it sooner) */
@@ -525,7 +525,7 @@ async function bootDemo() {
   await (ws.loading || load());
   await until(() => ws.builds);
   const best = (part.study && part.study.best && part.study.best.build) || 14;
-  if (!asked) await showBuild(best, { chip: false, bring: false });
+  if (!asked && !ws.viewAsked && !ws.viewArgs) await showBuild(best, { chip: false, bring: false });
   document.documentElement.dataset.wsDemo = "ready";
 }
 
