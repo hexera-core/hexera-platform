@@ -23,7 +23,8 @@ STEP = {"kind": "step", "ref": 14, "title": "Build #14 · Boundary layers",
         "rows": [["Time", "4 min"], ["Layers", "8"], ["First layer", "0.012 mm"]], "more": 0,
         "buttons": ["show_in_viewer"]}
 LONG = {"kind": "build", "ref": 9, "title": "Build #9 · Passed", "rows": [
-    ["Fewest cells across a wall in the thinnest rib of the left bracket arm", "3"], ["Cells", "123 M"]],
+    # (long enough to be cut in any font the machine has: a narrow fallback font fits 70 characters in the card)
+    ["Fewest cells across a wall in the thinnest rib of the left bracket arm, counted where the arm meets the mounting plate", "3"], ["Cells", "123 M"]],
     "more": 0, "buttons": []}
 
 LOAD = """(async () => {
@@ -106,7 +107,8 @@ def test_a_build_card_draws_its_rows_its_more_and_two_buttons(live):
 def test_a_long_label_is_cut_with_its_whole_text_in_the_tooltip(live):
     _load(live)
     _card(live, LONG)
-    got = live.evaluate("""(() => { const dt = document.querySelector('.wsx-row dt');
+    # the card just drawn (the page may hold earlier tests' cards)
+    got = live.evaluate("""(() => { const dt = [...document.querySelectorAll('.wsx-card')].at(-1).querySelector('.wsx-row dt');
       return {cut: dt.scrollWidth > dt.clientWidth, tip: dt.title,
               inside: dt.closest('.wsx-card').scrollWidth <= dt.closest('.wsx-card').clientWidth}; })()""")
     assert got["cut"] and got["tip"].startswith("Fewest cells across") and got["inside"]

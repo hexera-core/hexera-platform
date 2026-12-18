@@ -384,7 +384,8 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
     from meshpipeline.application import chat_attachments as ca
     images = [r for r in ca.resolve(session, attachments or ()) if r.get("kind") == "image"]
     key = await asyncio.to_thread(EC.ask, session, owner_id=owner_id, text=text, faces=list(faces or ()),
-                                  images=images, running=running, context=None if first else context,
+                                  images=images, running=running,
+                                  **({"context": context} if context and not first else {}),
                                   **({"job_id": str(job_id)} if running else {}))
     async with get_db() as db:
         if not key:

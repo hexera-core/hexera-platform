@@ -44,6 +44,7 @@ MAX_LOOSE = 400
 CONTEXT_FIELDS = ("build", "step", "input", "version", "study")
 CONTEXT_CHARS = 120
 #: the card fields kept (8.7); anything else a package sends is dropped
+#: a card's fields the history always carries; "pictures" (a compare card's) and "round" (a swarm card's) only when set
 CARD_FIELDS = ("kind", "ref", "title", "rows", "more", "buttons")
 CARD_KINDS = ("build", "step", "compare", "version", "study", "plot", "family")
 #: the status words of tools that ARE the answer (the reply, the question): not a step the user needs to read
@@ -122,13 +123,23 @@ def context_text(ctx: dict[str, Any] | None) -> str | None:
 
 
 def clean_card(card: Any) -> dict[str, Any] | None:
-    """A card as the history keeps it: the contract's fields only (8.7). None when it is not a card."""
+    """A card as the history keeps it: the contract's shape (contracts/workspace.Card, 8.7), every field it sets kept.
+    None when it is not a card."""
     if not isinstance(card, dict) or card.get("kind") not in CARD_KINDS or not str(card.get("title") or "").strip():
         return None
-    out = {k: card[k] for k in CARD_FIELDS if k in card}
-    out["rows"] = [[str(c) for c in r] for r in out.get("rows") or [] if isinstance(r, (list, tuple))]
-    out["buttons"] = [str(b) for b in out.get("buttons") or []]
-    out["more"] = int(out.get("more") or 0)
+    from meshpipeline.contracts.workspace import Card
+    try:
+        # a field the contract does not have is dropped, not a reason to lose the card
+        shaped = Card.model_validate({k: v for k, v in card.items() if k in Card.model_fields}).model_dump(mode="json")
+    except Exception:  # noqa: BLE001 - not the contract's card: not kept
+        logger.warning("chat history: a card that is not the contract's shape was not kept")
+        return None
+    out = {k: shaped[k] for k in CARD_FIELDS}
+    out["ref"] = shaped.get("ref")
+    if shaped.get("pictures"):
+        out["pictures"] = shaped["pictures"]
+    if shaped.get("round") is not None:
+        out["round"] = shaped["round"]
     return out
 
 

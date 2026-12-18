@@ -21,14 +21,22 @@ WIDTHS = (1280, 1440, 1920, 2560)
 
 def _open(page, base_url):
     page.open(f"{base_url}/ui?mock=1", ready="document.getElementById('stage').children.length > 0")
-    page.wait_for("(async () => { const m = await import('/static/js/api/mock_workspace.js'); await m.ready; "
-                  "return !!m.installed(); })()", timeout=30, what="the mock layer")
-    page.wait_for("(async () => (await globalThis.__hexeraWorkspacePackages).includes('chat'))()", timeout=30,
-                  what="the chat package to load")
+    # (wait_for reads its expression as true or false, and a promise is always true: what must be awaited is
+    #  awaited with evaluate)
+    assert page.evaluate("(async () => { const m = await import('/static/js/api/mock_workspace.js'); await m.ready; "
+                         "return !!m.installed(); })()"), "the mock layer did not install"
+    page.wait_for("globalThis.__hexeraWorkspacePackages", timeout=30, what="the workspace packages to start loading")
+    assert "chat" in page.evaluate("globalThis.__hexeraWorkspacePackages"), "the chat package did not load"
+    # drawn as main.js openSession draws a reopened conversation: each stored message in order, an Opus message
+    # with its turn's additions (msg), then the composer resumed
     page.evaluate("""(async () => {
       const { resumeSession } = await import('/static/js/shell/composer.js');
       const { history } = await import('/static/js/api/workspace.js');
-      resumeSession('mock-wing', await history('mock-wing'), {watch: false});
+      const { Stage } = await import('/static/js/render/stage.js');
+      const { intakeOrder } = await import('/static/js/core/conversation.js');
+      const h = await history('mock-wing');
+      for (const it of intakeOrder(h.messages)) Stage.chat(it.role, it.text, undefined, it.msg ? {msg: it.msg} : null);
+      resumeSession('mock-wing', h, {watch: false});
     })()""")
     page.wait_for("!document.getElementById('chat-input').disabled && document.querySelector('#cc .wsx-card')",
                   what="the history to draw")

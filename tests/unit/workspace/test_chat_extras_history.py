@@ -137,3 +137,18 @@ def test_any_packages_card_lands_in_the_history_through_the_hook(CX, monkeypatch
     reg.emit_card(SID, _card(4, "version"))                   # package 06's card, through the seam
     CX.end_turn(SID, "k1")
     assert CX.for_reply(SID, "k1")["cards"] == [_card(4, "version")]
+
+
+def test_a_swarm_cards_round_and_a_compare_cards_pictures_stay_in_the_history(CX, fixtures_dir):
+    import json
+    swarm = json.loads((fixtures_dir / "push_card_round.json").read_text())["card"]
+    compare = json.loads((fixtures_dir / "push_card_compare.json").read_text())["card"]
+    CX.begin_turn(SID, "k1")
+    CX.keep_card(SID, swarm)
+    CX.keep_card(SID, compare)
+    CX.keep_card(SID, {"kind": "build", "ref": 3, "title": "Build #3", "rows": [["Cells", 12]]})   # not the contract's
+    CX.end_turn(SID, "k1")
+    kept = CX.for_reply(SID, "k1")["cards"]
+    assert kept[0]["round"] == 2 and "pictures" not in kept[0]
+    assert kept[1]["pictures"] == compare["pictures"] and "round" not in kept[1]
+    assert len(kept) == 2
