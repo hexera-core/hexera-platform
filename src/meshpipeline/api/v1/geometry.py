@@ -707,7 +707,8 @@ async def retry_check(session_id: uuid.UUID, body: RetryIn | None = None,
             raise HTTPException(409, "The uploaded file could not be found for this session")
         # the words handed to an earlier naming go back with the new scout's facts
         gc.clear_naming_request(sid)
-        gc.start_scout(sid, owner_id, source=source, interpretation=interpretation, where="retry")
+        await asyncio.to_thread(gc.start_scout, sid, owner_id, source=source, interpretation=interpretation,
+                                where="retry")
     else:
         purpose = str((requested or {}).get("purpose_text") or gh.purpose_from(session.messages))
         if not gc.restart_naming(sid, owner_id, purpose_text=purpose, interpretation=interpretation):

@@ -123,10 +123,59 @@ def test_client_for_refuses_without_a_key(monkeypatch):
 def test_the_client_has_the_sdk_retry_loop_off(monkeypatch):
     from meshpipeline.adapters.model_inference import anthropic_api
     monkeypatch.setattr(provcfg, "ANTHROPIC_API_KEY", "sk-ant-test-not-a-key")
-    monkeypatch.setattr(anthropic_api, "_client", None)
     client = anthropic_api.get_anthropic_client()
     assert isinstance(client, anthropic.AsyncAnthropic)
     assert client.max_retries == 0
+
+
+def test_each_turns_first_call_goes_through_on_an_event_loop_of_its_own(monkeypatch, caplog):
+    """18 Dec, dev: a worker runs each chat turn in its own asyncio.run(). One client for the process handed the next
+    turn a connection of the closed loop: its first call failed ("Event loop is closed") and the route slept its
+    15 s back-off before asking again. Real client, real connections, a stand-in server on this machine."""
+    import asyncio
+    import gc
+    import http.server
+    import json
+    import threading
+
+    from meshpipeline.adapters.model_inference import anthropic_api
+
+    class _Server(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"               # keeps its connections open, as the real one does
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            body = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": "x",
+                               "content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn",
+                               "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(provcfg, "ANTHROPIC_API_KEY", "sk-ant-test-not-a-key")
+    monkeypatch.setattr(provcfg, "ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+
+    async def turn():
+        client = anthropic_api.get_anthropic_client()
+        assert anthropic_api.get_anthropic_client() is client       # one client through the turn's calls
+        for _ in range(2):
+            await client.messages.create(model="x", max_tokens=5, messages=[{"role": "user", "content": "a"}])
+        gc.collect()                                                 # the last loop's client goes quietly
+        await asyncio.sleep(0)
+    try:
+        for _ in range(4):
+            asyncio.run(turn())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not [r for r in caplog.records if r.levelname == "ERROR"], caplog.text
 
 
 # --------------------------------------------------------------------------- request shape -----

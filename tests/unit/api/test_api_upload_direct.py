@@ -346,6 +346,38 @@ async def test_a_declared_unit_is_recorded_with_the_source_as_the_multipart_uplo
     assert world.checks[0]["interpretation_payload"]["unit"] == LengthUnit.millimetre.value
 
 
+@pytest.mark.parametrize("route", ["multipart", "direct"])
+async def test_an_upload_does_its_slow_work_off_the_loop_that_serves_everybody(world, route):
+    """18 Dec: the file's digest, its copy to the store, its unit and the start of its check ran on the API's one event
+    loop (an upload took 9 to 44 s on dev), so every other request, a chat's quick answer too, stood still meanwhile."""
+    import threading
+
+    from meshpipeline.contracts import geometry_source
+
+    ran: dict[str, int] = {}
+
+    def noted(name, fn):
+        def run(*a, **k):
+            ran[name] = threading.get_ident()
+            return fn(*a, **k)
+        return run
+    with (patch.object(upload_mod, "_enqueue_geometry_check", noted("check", upload_mod._enqueue_geometry_check)),
+          patch.object(upload_mod, "_declared_unit_evidence", noted("unit", upload_mod._declared_unit_evidence)),
+          patch.object(type(_store()), "upload_file", noted("store", type(_store()).upload_file)),
+          patch.object(geometry_source, "sha256_of", noted("digest", geometry_source.sha256_of))):
+        if route == "direct":
+            upload_id = (await _begin()).json()["upload_id"]
+            _put(upload_id, _VALID_STEP)
+            resp = await _finish(upload_id)
+        else:
+            app = _app()
+            app.include_router(upload_mod.router, prefix="/api/v1/upload")
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+                resp = await c.post("/api/v1/upload/step-file", files={"file": ("wing.step", _VALID_STEP)})
+    assert resp.status_code == 200, resp.text
+    assert {"check", "unit", "digest"} <= set(ran) and threading.get_ident() not in ran.values(), ran
+
+
 async def test_finishing_twice_answers_with_the_same_session_and_changes_nothing(world):
     upload_id = (await _begin()).json()["upload_id"]
     _put(upload_id, _VALID_STEP)

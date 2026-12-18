@@ -28,6 +28,24 @@ def client_for(target: RouteTarget):
         "Configured providers: anthropic, deepinfra, deepseek, openai.")
 
 
+async def ready(target: RouteTarget) -> None:
+    """Awaited before a call's client_for: what loading `target`'s provider costs is paid off the event loop."""
+    if target.provider == "anthropic":
+        from meshpipeline.adapters.model_inference.anthropic_api import loaded
+        await loaded()
+
+
+def load_sdks() -> None:
+    """Load the routed providers' SDKs now, in a thread of a process that will need them. Never raises."""
+    try:
+        from meshpipeline.adapters.model_inference.routes import enabled_llm_providers
+        if "anthropic" in enabled_llm_providers():
+            from meshpipeline.adapters.model_inference.anthropic_api import load
+            load()
+    except Exception:  # noqa: BLE001 - the first call loads it, and says what is wrong
+        logger.warning("model SDK: not loaded ahead of the first call", exc_info=True)
+
+
 #: OpenAI 429 error codes that mean "pay or raise the limit", not "slow down".
 _QUOTA_429_CODES = ("insufficient_quota", "billing_hard_limit_reached")
 

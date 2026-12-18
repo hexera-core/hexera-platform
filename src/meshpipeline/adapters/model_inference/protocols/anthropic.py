@@ -132,6 +132,7 @@ class AnthropicMessages:
             parallel_tool_calls=parallel_tool_calls)
         # Resolved through the MODULE per attempt (see responses.py): the patch point the safety
         # tests use to prove no provider is dialled.
+        await providers.ready(target)
         client = providers.client_for(target)
         # `trace` is not forwarded: langfuse's {session_id, user_id, name} are not Messages API
         # parameters and langfuse does not wrap the anthropic SDK. OpenTelemetry, which instruments

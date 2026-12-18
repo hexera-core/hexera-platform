@@ -368,8 +368,8 @@ async def finalize_direct_upload(
     session_id, source_payload, interpretation_payload = recorded
     logger.info("finalize_direct_upload: stored %d bytes as source %s - session_id=%s owner=%s",
                 counted, source_id, session_id, owner_id)
-    _multipart._enqueue_geometry_check(str(session_id), owner_id, source_payload=source_payload,
-                                       interpretation_payload=interpretation_payload)
+    await asyncio.to_thread(_multipart._enqueue_geometry_check, str(session_id), owner_id,
+                            source_payload=source_payload, interpretation_payload=interpretation_payload)
 
     greeting = _multipart.UPLOAD_ACKNOWLEDGEMENT if icfg.INTAKE_GREETING_ON_UPLOAD else ""
     if greeting:
