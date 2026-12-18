@@ -196,7 +196,7 @@ def test_a_two_round_study_plays_in_time_order_with_no_card_moving(live):
       return { moved, order: """ + CHAT_ORDER + """ };
     })()""")
     assert result["moved"] == [], result
-    assert result["order"] == ["msg:Find the best shape under 20 M c", "start", "round 1",
+    assert result["order"] == ["msg:Find the best shape under 20 M", "start", "round 1",
                                "msg:#9 and #11 are best; searching", "round 2", "end"], result
 
     cards = live.evaluate("""(() => {
@@ -312,11 +312,11 @@ def test_the_study_panel_says_the_facts_and_the_window_lists_the_rounds(live):
     setup(live)
     got = live.evaluate("""(async () => {
       const T = window.__T, ev = T.twoRoundStudy();
-      await T.play(ev.slice(0, 13)); await T.settle();       // round 1 finished, best #9, still running
+      await T.play(ev.slice(0, 12)); await T.settle();       // round 1 finished, best #9, still running
       const when = T.panels.study.when({});
       const el = T.mountPanel('study'); await T.settle();
       const live1 = el.innerText.replace(/\\s+/g, ' ').trim();
-      await T.play(ev.slice(13)); await T.settle();
+      await T.play(ev.slice(12)); await T.settle();
       const ended = el.innerText.replace(/\\s+/g, ' ').trim();
       document.querySelector('.ws-end-card .ws-show-study').click(); await T.settle();
       const win = document.querySelector('.t-win-study').innerText.replace(/\\s+/g, ' ').trim();
@@ -352,7 +352,7 @@ def test_a_study_from_the_history_puts_its_rounds_and_end_under_its_card(live):
                proceed: !!document.querySelector('.ws-study-card .ws-proceed'),
                hint: !!document.querySelector('.ws-wait-hint:not([hidden])') };
     })()""")
-    assert got["order"] == ["msg:Find the best shape under 20 M c", "start", "round 1", "round 2", "end",
+    assert got["order"] == ["msg:Find the best shape under 20 M", "start", "round 1", "round 2", "end",
                             "msg:Here is the plan."], got
     # an old card never shows a stale Proceed
     assert got["proceed"] is False and got["hint"] is False, got
