@@ -74,6 +74,7 @@ SETUP = """
 
 
 def setup(live, *, build=BUILD, builds=None, fail=False):
+    _pipeline_css(live)
     data = {"fields": FIELDS, "build": build, "outputs": OUTPUTS, "sid": SID, "fail": fail,
             "builds": builds if builds is not None else [{"number": 14, "status": "passed"}]}
     live.evaluate(SETUP.replace("__PRELUDE__", PRELUDE).replace("__D__", json.dumps(data)))
@@ -215,8 +216,7 @@ def test_empty_and_error_states(live):
 
 def _pipeline_css(live):
     live.evaluate("""new Promise((ok) => {
-      if (document.querySelector('link[href="/static/css/ws_pipeline.css"]')) return ok(true);
-      const l = document.createElement('link');
+      const l = document.createElement('link');      // loaded here, not only asked for by the page
       l.rel = 'stylesheet'; l.href = '/static/css/ws_pipeline.css';
       l.onload = () => ok(true); l.onerror = () => ok(false);
       document.head.appendChild(l);
@@ -257,6 +257,7 @@ def test_the_flow_takes_the_shape_the_window_has_room_for_and_its_wires_join_the
     setup(live)
     _pipeline_css(live)
     for width, shape in ((1500, "row"), (800, "zig"), (460, "col")):
+        live.wait_for("!document.querySelector('#t-host .wpl-flow').classList.contains('is-enter')", what="the cards to stand")
         live.evaluate(f"document.getElementById('t-host').style.width = '{width}px'")
         live.wait_for(f"document.querySelector('#t-host .wpl-flow').dataset.shape === '{shape}'",
                       what=f"the {shape} shape at {width} px")
