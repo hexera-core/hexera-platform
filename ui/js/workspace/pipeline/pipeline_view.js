@@ -1,6 +1,6 @@
 // Responsibility: The Pipeline view: the shown build's steps as cards in the order a mesh is made (name, engine, the
 //                 key settings with "N more", the checks, the outputs, and each card's time or "Reused"), joined by
-//                 curved wires in a row, a zig-zag or a column as the window allows; a click on a
+//                 wires in one row, or in one column read top to bottom when a row does not fit; a click on a
 //                 box or a setting puts "About #N · <box> · <setting>" in the chat's chip; while a study runs, each box
 //                 says how many of its builds are past it ("3 of 6 done"), from the study's pushes. While the shown
 //                 build is being made on this page, its cards are the run box's own steps, followed as they happen.
@@ -329,10 +329,11 @@ export function createPipelineView(deps) {
   }
 
   /* ------------------------------------------------------------------ drawing --------------------------------- */
-  // The flow takes the shape the window has room for: one row, a zig-zag down two columns, or one column. Curved wires
+  // The flow is one row, or, when the window has no room for it, one column read from the top down; never two columns,
+  // whose order could not be read (Areen, 18 Dec). Wires
   // join each step's output to the next step's first line; a soft pulse runs along them from the first step to the
   // last; a step a study's builds are in breathes. No motion at all under prefers-reduced-motion.
-  const ROW_MIN = 190, ROW_GAP = 60, ZIG_MIN = 560, TRAVEL = 0.7, REST = 2.6;
+  const ROW_MIN = 190, ROW_GAP = 60, TRAVEL = 0.7, REST = 2.6;
   const SEC_WORDS = { settings: "Settings", checks: "Checks", outputs: "Outputs" };
   const NS = "http://www.w3.org/2000/svg";
   const reduced = () => !!(globalThis.matchMedia && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -528,8 +529,7 @@ export function createPipelineView(deps) {
 
   function shapeFor(n) {
     const w = flow.clientWidth || 0;
-    if (n <= 1 || w >= n * ROW_MIN + (n - 1) * ROW_GAP) return "row";
-    return w >= ZIG_MIN ? "zig" : "col";
+    return n <= 1 || w >= n * ROW_MIN + (n - 1) * ROW_GAP ? "row" : "col";
   }
 
   function shape() {
@@ -538,11 +538,6 @@ export function createPipelineView(deps) {
     const changed = flow.dataset.shape !== s;
     flow.dataset.shape = s;
     flow.style.setProperty("--n", String(Math.max(1, cards.length)));
-    cards.forEach((c, i) => {
-      c.style.gridColumn = s === "zig" ? String((i % 2) + 1) : "";
-      c.style.gridRow = s === "zig" ? `${i + 1} / span 2` : "";
-      c.style.setProperty("--shift", s === "col" ? (i % 2 ? "14px" : "-14px") : "0px");
-    });
     return changed;
   }
 
@@ -591,20 +586,13 @@ export function createPipelineView(deps) {
       if (s === "col") {
         p1 = [ra.l + ra.w / 2, ra.t + ra.h];
         p2 = [rb.l + rb.w / 2, rb.t];
-        const dy = Math.max(14, (p2[1] - p1[1]) * 0.6);
-        d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0])},${f(p1[1] + dy)} ${f(p2[0])},${f(p2[1] - dy)} ${f(p2[0])},${f(p2[1])}`;
-      } else if (rb.l >= ra.l + ra.w / 2) {
+        d = `M${f(p1[0])},${f(p1[1])} L${f(p2[0])},${f(p2[1])}`;
+      } else {
         // rightward: out of the step's head, into the next step's first line
         p1 = [ra.l + ra.w, mid(a, ra, ".wpl-card-head")];
-        p2 = [rb.l, mid(c, rb, s === "row" && c.querySelector(".wpl-lines li") ? ".wpl-lines li" : ".wpl-card-head")];
+        p2 = [rb.l, mid(c, rb, c.querySelector(".wpl-lines li") ? ".wpl-lines li" : ".wpl-card-head")];
         const dx = Math.max(18, (p2[0] - p1[0]) * 0.55);
         d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0] + dx)},${f(p1[1])} ${f(p2[0] - dx)},${f(p2[1])} ${f(p2[0])},${f(p2[1])}`;
-      } else {
-        // the zig-zag's way back: out of the left edge, into the next step's right edge
-        p1 = [ra.l, mid(a, ra, ".wpl-card-head")];
-        p2 = [rb.l + rb.w, mid(c, rb, ".wpl-card-head")];
-        const dx = Math.max(18, (p1[0] - p2[0]) * 0.55);
-        d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0] - dx)},${f(p1[1])} ${f(p2[0] + dx)},${f(p2[1])} ${f(p2[0])},${f(p2[1])}`;
       }
       const into = c.dataset.state;
       const g = sv("g", { class: `wpl-wire${onMade && into === "todo" ? " is-ahead" : ""}`, "data-from": i - 1, "data-to": i }, svg);
