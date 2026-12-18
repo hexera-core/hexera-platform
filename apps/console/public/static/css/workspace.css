@@ -56,9 +56,19 @@ a.ws-cr:hover{color:var(--text)}
 @media(min-width:901px){
   #app.wb:not(.wb-collapsed):not(.intake) #workbench>.ws-pane{margin-left:var(--chat-w)}
 }
-/* with the chat folded its file-name bar and status chip stay over the work area's top left (to 88 px): a pane's
-   head row starts below them */
+/* with the chat folded its file-name bar stays over the work area's top left (44 px): a pane's head row starts below it */
 #app.wb.wb-collapsed #workbench>.ws-pane{padding-top:44px}
+/* THE STATUS CHIP NEVER COVERS A WINDOW: with the chat folded it sits in the file-name bar, just before the Show chat
+   button, in a slot the bar keeps for it (the file name gives way); no longer in the work area's corner */
+#app.wb.wb-collapsed:has(>#workbench.ws-on):has(>header .chip-status:is([data-state="down"],[data-state="unknown"]))>#upload-bar::after{
+  content:"";order:8;flex:none;width:200px}
+#app.wb.wb-collapsed:has(>#workbench.ws-on)>header .chip-status:is([data-state="down"],[data-state="unknown"]){
+  position:absolute;z-index:2;top:10px;right:calc(100% - var(--chat-w) + 58px);max-width:200px;overflow:hidden}
+#app.wb.wb-collapsed:has(>#workbench.ws-on)>header .chip-status #api-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:900px){
+  #app.wb.wb-collapsed:has(>#workbench.ws-on)>header .chip-status:is([data-state="down"],[data-state="unknown"]){
+    top:-34px;right:58px}
+}
 .ws-pane-body{flex:1;min-height:0;overflow:auto;padding:14px 18px}
 #workbench.ws-stacked>.viewer:not([hidden]){flex:1 1 0;min-height:0}
 #workbench.ws-stacked>.ws-pane:not([hidden]){border-top:1px solid var(--border)}
