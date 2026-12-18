@@ -12,7 +12,7 @@
 /* ------------------------------------------------------------------ plain messages */
 #cc .im > .who:not(.wsx-name-keep){display:none}
 #cc .im.wsx-queued > .who{display:flex}
-#cc .im.user .bub{background:var(--surface-raised)!important;box-shadow:none!important;border:0;border-radius:10px;
+#cc .im.user .bub{background:color-mix(in srgb,var(--text) 7.5%,transparent)!important;box-shadow:none!important;border:0;border-radius:10px;
   padding:8px 12px;font-size:var(--fs-md);line-height:1.45;color:var(--text-bright)}
 #cc .im.assistant > .txt{font-size:var(--fs-md);line-height:1.55}
 #cc .im.assistant > .txt.md>p{margin:0 0 10px}
@@ -25,7 +25,7 @@
 
 /* ------------------------------------------------------------------ the card (build, step, viewer, question) */
 #cc .im-card:has(> .wsx-card),#cc .wsx-view-card{width:100%;max-width:none;box-sizing:border-box;padding:12px;
-  border-radius:var(--r-md);background:var(--surface-1);
+  border-radius:var(--r-md);background:color-mix(in srgb,var(--text) 2.5%,transparent);
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 70%,transparent);animation:wsx-in .18s ease-out both}
 /* the rhythm: a card ~10 px under a card and ~10 px under the step lines above it */
 #cc > .im-card + .im-card,#cc > .im-card + .wsx-view-card,#cc > .wsx-view-card + .im-card,
@@ -75,7 +75,7 @@ button.wsx-more:hover{color:var(--text-muted)}
 .wsx-mark{flex:none;width:12px;height:12px;fill:none;stroke:var(--stone-muted);stroke-width:1.1;stroke-linecap:round;
   stroke-linejoin:round}
 .wsx-fold>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:7px;max-width:100%;
-  box-sizing:border-box;padding:4px 8px;border-radius:var(--r-md);background:var(--surface-1);user-select:none;
+  box-sizing:border-box;padding:4px 8px;border-radius:var(--r-md);background:color-mix(in srgb,var(--text) 2.5%,transparent);user-select:none;
   transition:background-color .15s ease-out}
 .wsx-fold>summary::-webkit-details-marker{display:none}
 .wsx-fold>summary::before{content:"";flex:none;width:5px;height:5px;margin:0 3px 0 1px;border-right:1px solid currentColor;
@@ -88,7 +88,7 @@ button.wsx-more:hover{color:var(--text-muted)}
 .wsx-fold[open]>.wsx-lines{animation:wsx-in .16s ease-out both}
 
 /* ------------------------------------------------------------------ the question card, the "About" line */
-.wsx-asked{align-self:stretch;margin-top:8px;padding:12px;border-radius:var(--r-md);background:var(--surface-1);
+.wsx-asked{align-self:stretch;margin-top:8px;padding:12px;border-radius:var(--r-md);background:color-mix(in srgb,var(--text) 2.5%,transparent);
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 70%,transparent);animation:wsx-in .16s ease-out both}
 .qc.wsx-picked{padding-top:0}
 .qc.wsx-picked > .wsx-asked{margin-top:0}
@@ -150,3 +150,8 @@ button.wsx-more:hover{color:var(--text-muted)}
 .sv-card-state>.wsx-replaced-tag{margin-left:0}
 .wsx-replaced-line{margin:0 0 6px}
 .wsx-replaced-line>.wsx-replaced-tag{margin-left:0}
+
+/* SEE-THROUGH (01's see-through chat, 18 Dec: once a part is drawn, the 3D canvas runs under the chat's veil): every
+   fill above is a lift of the text colour, not a solid surface - the user's bubble 7.5 %, the cards, the folded steps
+   and the question card 2.5 %. Over the solid chat (--background) they read as --surface-raised and --surface-1 did;
+   over the veil the part still shows through them. */
