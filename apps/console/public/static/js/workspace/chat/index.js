@@ -1,7 +1,8 @@
 // Responsibility: Package 02's share of the chat (spec F2), in the reference chat's shape: the build and step cards,
 // the viewer card for what Opus showed, the step lines each Opus reply keeps, the question card with its answer, the
 // "About #N" line on the message a context went with, plain messages (no "Hexera" / "You" name above them), Stop /
-// Send now / Send while Opus works, and Opus's reply as it is written (live.js).
+// Send now / Send while Opus works, Opus's reply as it is written (live.js), and a card a newer one replaced, greyed
+// where it stood (replaced.js).
 // Boundaries: it plugs in only through workspace/registry.js and api/workspace.js (no fetch of its own); markup comes
 // from fact_card.js and step_lines.js, the buttons from controls.js. Loaded by workspace/plugins.js.
 
@@ -14,6 +15,7 @@ import { plotFacts, renderViewCard } from "./view_card.js";
 import { aboutHtml, answeredHtml, drawSteps } from "./step_lines.js";
 import { mountControls } from "./controls.js";
 import { noteMessage, watchLive } from "./live.js";
+import { onReplacedInMessage, onReplacedPush } from "./replaced.js";
 
 css("ws_chat.css");
 
@@ -68,6 +70,10 @@ function viewEl(show) {
   });
   return c;
 }
+
+/* ONE CARD WAITS: an older card pushed again as "replaced" greys where it stood (the page has drawn the push at the
+   foot of the chat by now: main.js listens first) */
+onPush("card", (msg) => { if (msg && msg.card && msg.card.state === "replaced") onReplacedPush(msg.card); });
 
 onPush("view", (msg) => {
   const show = msg && msg.show;
@@ -127,6 +133,8 @@ onHistoryMessage((msg, el) => {
   drawSteps(el, msg.steps);
   if (msg.views) drawViews(el, msg.views);
   if (msg.about) drawAbout(userAbove(el), msg.about);
+  // (after the page has drawn the message's cards: a replaced one greys the card it names, where that stood)
+  queueMicrotask(() => onReplacedInMessage(msg, el));
   // (after the page has drawn the message's cards and its answer: the same task, before anything is painted)
   queueMicrotask(() => arrange(el));
 });
