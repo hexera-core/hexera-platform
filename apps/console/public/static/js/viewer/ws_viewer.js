@@ -51,9 +51,16 @@ export function attachWorkspace(o) {
 
   /* ---------------------------------------------------------------- the api */
   const keyHost = document.createElement("div");
-  // (the built-in key's own classes: a key drawn as .scale > .ticks + .bar looks exactly like the shape key)
-  keyHost.className = "v-legend v-key ws-key";
+  // While a package's key is in it, it wears the built-in key's own classes: a key drawn as .scale > .ticks + .bar looks
+  // exactly like the shape key. Empty, it is only .ws-key, so the viewer has no second legend (the shape key and a
+  // package's key never show together: picking either clears the other).
+  keyHost.className = "ws-key";
   keyHost.dataset.ws = "key";
+  const wearKey = () => {
+    const on = keyHost.childNodes.length > 0;
+    if (keyHost.classList.contains("v-legend") !== on) { keyHost.classList.toggle("v-legend", on); keyHost.classList.toggle("v-key", on); }
+  };
+  new MutationObserver(wearKey).observe(keyHost, { childList: true });
   shield(keyHost);
   host.appendChild(keyHost);
   const menuHost = document.createElement("div");
