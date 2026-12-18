@@ -61,7 +61,7 @@ export function installStudies(reg, api, opts = {}) {
     el.className = "im assistant im-card";
     el.dataset.cardKind = "study";
     el.dataset.cardRef = String(card.ref);
-    if (was) was.replaceWith(el); else at.after(el);
+    if (was) { el._wsRows = was._wsRows; was.replaceWith(el); } else at.after(el);
     if (typeof reg.drawCard === "function") reg.drawCard(el, card); else render(el, card);
     return el;
   }

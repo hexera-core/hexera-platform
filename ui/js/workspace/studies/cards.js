@@ -79,7 +79,8 @@ export function renderStartCard(el, card, deps = {}) {
 
   const drawRows = () => {
     const rows = card && Array.isArray(card.rows) && card.rows.length ? card.rows : studyRows(study, deps.fields);
-    f.body.innerHTML = rows.length ? rowsHtml(rows) : `<div class="ws-quiet">Opus is writing the plan.</div>`;
+    f.body.innerHTML = rows.length ? rowsHtml(rows)
+      : card && card.state === "replaced" ? "" : `<div class="ws-quiet">Opus is writing the plan.</div>`;
   };
 
   const startedLine = () => {

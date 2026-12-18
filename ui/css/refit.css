@@ -91,7 +91,9 @@
     /* a gap narrower than the toolbar (a small window with both panels open): it wraps to two rows inside the gap,
        never under the glass */
     max-width:calc(100% - var(--rf-l) - var(--rf-r) - 16px);flex-wrap:wrap;justify-content:center;row-gap:2px}
-  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .v-hint{left:calc(var(--rf-l) + 12px)}
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .v-hint{left:calc(var(--rf-l) + 12px);
+    /* (a wide chat leaves a narrow gap: the hint wraps, never under the cell count) */
+    max-width:calc(100% - var(--rf-l) - var(--rf-r) - 160px)}
   #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .v-count{right:calc(var(--rf-r) + 12px)}
   /* the quality legend and a face's numbers: on the canvas, beside the panel, never under it */
   #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) :is(.v-legend,.v-probe){right:calc(var(--rf-r) + 12px)}

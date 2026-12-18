@@ -72,8 +72,13 @@ export function drawCard(el, card, ctx = {}) {
   if (!el || !card) return el;
   // a replaced card says so on its box (02 greys it, ws_chat.css) and offers nothing to press (workspace.css hides
   // any button a package adds to it later too); its title is the one sent
-  if (card.state === "replaced") { el.dataset.cardState = "replaced"; card = { ...card, buttons: [] }; }
-  else if (el.dataset.cardState) delete el.dataset.cardState;
+  if (card.state === "replaced") {
+    el.dataset.cardState = "replaced";
+    // (its push carries no rows: it keeps the ones it was showing, so the chat still says what the older card offered)
+    const was = card.rows && card.rows.length ? null : replacedCardEl(card);
+    card = { ...card, rows: card.rows && card.rows.length ? card.rows : el._wsRows || (was && was._wsRows) || [], buttons: [] };
+  } else if (el.dataset.cardState) delete el.dataset.cardState;
+  el._wsRows = Array.isArray(card.rows) && card.rows.length ? card.rows : null;
   const c = { ...partContext(), ...ctx };
   el.classList.add("ws-card");
   el.dataset.kind = String(card.kind || "");

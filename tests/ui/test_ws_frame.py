@@ -1334,3 +1334,38 @@ def test_the_bottom_stays_in_view_when_the_veil_comes_and_goes(page, base_url):
             assert off["gap"] <= 2 and on["gap"] <= 2 and not on["latest"], (off, on)
     finally:
         _unsized(page)
+
+
+@pytest.mark.parametrize("kind", ["study", "version"])
+def test_a_replaced_card_keeps_what_it_offered(page, base_url, kind):
+    """The server's "replaced" push carries no rows (card_rule._push_replaced): the older card keeps the ones it was
+    showing, greyed - never emptied, never "Opus is writing the plan" on a card nobody is writing (integration, 18 Dec)."""
+    card = {"kind": kind, "ref": "r_1", "title": "Study · Bracket base size", "rows": [["Budget", "24 builds"]], "more": 0,
+            "buttons": ["proceed"]}
+    _demo(page, base_url)
+    got = page.evaluate("""(async () => {
+      const reg = await import('/static/js/workspace/registry.js'); const C = __C__;
+      const cc = document.getElementById('cc'), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const one = () => cc.querySelector('.im-card[data-card-ref="r_1"]');
+      reg.emitPush({ status: 'card', card: C }); await wait(300);
+      const gone = { ...C, rows: [], buttons: [], state: 'replaced' };
+      reg.emitPush({ status: 'card', card: gone }); await wait(300);
+      const first = one().innerText;
+      reg.emitPush({ status: 'card', card: gone }); await wait(300);   // (said twice, on a reconnect)
+      return { first, again: one().innerText, state: one().dataset.cardState };
+    })()""".replace("__C__", json.dumps(card)))
+    assert got["state"] == "replaced", got
+    for text in (got["first"], got["again"]):
+        assert "24 builds" in text and "Replaced" in text and "writing" not in text, got
+
+
+def test_the_mouse_hint_never_runs_under_the_cell_count(page, base_url):
+    _demo(page, base_url)
+    page.evaluate("""(() => { const e = document.querySelector('.ws-chat-edge'); for (let i = 0; i < 120; i++)
+      e.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); return true; })()""")
+    page.settle(1.0)
+    got = page.evaluate("""(() => { const v = document.querySelector('#workbench > .viewer:not([hidden])');
+      const h = v.querySelector('.v-hint').getBoundingClientRect(), c = v.querySelector('.v-count').getBoundingClientRect();
+      localStorage.removeItem('hexera.chat.width');
+      return [Math.round(h.right), Math.round(c.left), h.width > 0 && c.width > 0]; })()""")
+    assert got[2] and got[0] <= got[1], got

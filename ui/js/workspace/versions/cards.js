@@ -17,7 +17,8 @@ export function renderVersionCard(el, card, deps = {}) {
   // a card drawn as "replaced" (one card waits: a newer one took its place) no longer waits: its line under the chat box goes too
   if (card && card.state === "replaced") release(`version:${ref}`);
   const rows = card && Array.isArray(card.rows) ? card.rows : [];
-  f.body.innerHTML = rows.length ? rowsHtml(rows) : `<div class="ws-quiet">Opus is writing the version.</div>`;
+  f.body.innerHTML = rows.length ? rowsHtml(rows)
+    : card && card.state === "replaced" ? "" : `<div class="ws-quiet">Opus is writing the version.</div>`;
   let saved = false;
   let sent = false;
 
@@ -68,7 +69,8 @@ export function renderFamilyCard(el, card, deps = {}) {
   // a card drawn as "replaced" (one card waits: a newer one took its place) no longer waits: its line under the chat box goes too
   if (card && card.state === "replaced") release(`study:${ref}`);
   const rows = card && Array.isArray(card.rows) ? card.rows : [];
-  f.body.innerHTML = rows.length ? rowsHtml(rows, 12) : `<div class="ws-quiet">Opus is choosing the three meshes.</div>`;
+  f.body.innerHTML = rows.length ? rowsHtml(rows, 12)
+    : card && card.state === "replaced" ? "" : `<div class="ws-quiet">Opus is choosing the three meshes.</div>`;
   const wantsProceed = Array.isArray(card && card.buttons) && card.buttons.includes("proceed");
   let replaced = false;
 
