@@ -130,3 +130,13 @@ button.wsx-more:hover{color:var(--text-muted)}
   #cc .im-card:has(> .wsx-card),#cc .wsx-view-card,.wsx-fold[open]>.wsx-lines,.wsx-asked,.wsx-ctl.wsx-on{animation:none}
   .wsx-fold>summary,.wsx-fold>summary::before,.wsx-btn,.wsx-ctl-btn{transition:none}
 }
+
+/* THE REPLY AS IT IS WRITTEN (live.js): the composer's own live drawing stays hidden and the workspace's shows - the
+   step lines as they happen (a new one fades in), then the words. The thinking fold the composer carries into the
+   checked reply is said by the step lines here. */
+#cc > .im-pending.wsx-live-on > .who,
+#cc > .im-pending.wsx-live-on > .txt:not(.wsx-live-txt){display:none}
+#cc .im.assistant > .lv-fold{display:none}
+#cc .wsx-live-steps .wsx-step.wsx-new{animation:wsx-step-in .22s ease-out}
+@keyframes wsx-step-in{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){#cc .wsx-live-steps .wsx-step.wsx-new{animation:none}}

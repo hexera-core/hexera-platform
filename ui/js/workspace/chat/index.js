@@ -1,7 +1,7 @@
 // Responsibility: Package 02's share of the chat (spec F2), in the reference chat's shape: the build and step cards,
 // the viewer card for what Opus showed, the step lines each Opus reply keeps, the question card with its answer, the
-// "About #N" line on the message a context went with, plain messages (no "Hexera" / "You" name above them), and Stop /
-// Send now / Send while Opus works.
+// "About #N" line on the message a context went with, plain messages (no "Hexera" / "You" name above them), Stop /
+// Send now / Send while Opus works, and Opus's reply as it is written (live.js).
 // Boundaries: it plugs in only through workspace/registry.js and api/workspace.js (no fetch of its own); markup comes
 // from fact_card.js and step_lines.js, the buttons from controls.js. Loaded by workspace/plugins.js.
 
@@ -13,6 +13,7 @@ import { renderFactCard } from "./fact_card.js";
 import { plotFacts, renderViewCard } from "./view_card.js";
 import { aboutHtml, answeredHtml, drawSteps } from "./step_lines.js";
 import { mountControls } from "./controls.js";
+import { noteMessage, watchLive } from "./live.js";
 
 css("ws_chat.css");
 
@@ -122,6 +123,7 @@ function arrange(el) {
 
 onHistoryMessage((msg, el) => {
   if (!msg || !el) return;
+  noteMessage(el);
   drawSteps(el, msg.steps);
   if (msg.views) drawViews(el, msg.views);
   if (msg.about) drawAbout(userAbove(el), msg.about);
@@ -185,6 +187,13 @@ function labelNext(ctx) {
     if (++tries < 20) requestAnimationFrame(look);
   };
   requestAnimationFrame(look);
+}
+
+/* ------------------------------------------------------------------ the reply as it is written */
+if (!watchLive()) {
+  let tries = 0;
+  const again = () => { if (!watchLive() && ++tries < 40) setTimeout(again, 250); };
+  setTimeout(again, 0);
 }
 
 /* ------------------------------------------------------------------ Stop / Send now / Send */
