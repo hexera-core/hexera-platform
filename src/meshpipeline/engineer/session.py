@@ -70,6 +70,10 @@ REPORT_SENDBACKS = 2
 MEDIAN_MOVED = 0.25
 #: the same complaint on the same line with no gain this many times in a row: no more rebuilds, deliver with a note
 STUCK_STOP = 2
+#: WHOLE-PART REBUILDS THAT DO NOT BEAT THE BEST (live job 0402ab09, 18 Dec: three full rebuilds of a valve housing,
+#: each worse than the first): after this many in a row a build is refused unless it reworks spots on the best build
+#: (rework_region) - Opus still decides; this only stops endless restarts
+NO_GAIN_STOP = 2
 #: THE CHAT'S STATUS LINE per tool (Areen, 15 Dec: "show what it is doing while it works"): plain words from the tool
 #: being run, never a number it has not measured. A tool not named here says nothing new.
 DOING = {"look_parts": "Looking at the part…", "look_faces_edges": "Looking at the faces and edges…",
@@ -1318,7 +1322,10 @@ class EngineerSession:
         return self._add(c)
 
     def _t_set_small_features(self, a, out):
-        return self._add({"op": "small_features", "merge": a.get("merge", True), "size": a.get("size", True)})
+        c: dict[str, Any] = {"op": "small_features", "merge": a.get("merge", True), "size": a.get("size", True)}
+        if isinstance(a.get("width_mm"), int | float) and float(a["width_mm"]) > 0:
+            c["width_mm"] = float(a["width_mm"])
+        return self._add(c)
 
     def _t_set_structured(self, a, out):
         c: dict[str, Any] = {"op": "structured"}
@@ -1702,6 +1709,11 @@ class EngineerSession:
             if same is not None:
                 # (the same commands give the same mesh: a fix already tried is never tried again)
                 return {"refused": f"these commands were already built as {same}: change a command, or deliver"}
+            best = self.t.get("best")
+            if self.t.get("no_gain", 0) >= NO_GAIN_STOP and best and not self._reworks_best(best):
+                return {"refused": f"{self.t['no_gain']} full rebuilds in a row did not beat {best}: rework the spots "
+                                   f"on {best} (rework_region base={best}: improve_quality, remesh_size...) and build, "
+                                   f"or deliver {best} (decide deliver) with the spots named"}
             if not self.t.get("rebuild_decided"):
                 return {"refused": "decide first (decide action=rebuild, with your reasoning)"}
             self.t["rebuilds"] += 1
@@ -1751,7 +1763,12 @@ class EngineerSession:
                 # the air over the layers is scored like a line: a rebuild that eases it gains
                 scores["layer_top_jump"] = rec["jump_score"] = jump
             rec["health"] = _health(mesh.facts)
-            self._keep_or_undo(bid, rec, scores, measured)
+            kept = self._keep_or_undo(bid, rec, scores, measured)
+        else:
+            kept = False
+        if self.t["builds"]:
+            # a rebuild that does not become the best counts towards NO_GAIN_STOP; one that does clears it
+            self.t["no_gain"] = 0 if kept else self.t.get("no_gain", 0) + 1
         self.s["builds"][bid] = rec
         self.t["builds"].append(bid)
         self._track_complaints(bid)
@@ -1763,6 +1780,13 @@ class EngineerSession:
         worst = (numbers.get("worst_elements") or [None])[0]
         stuck = [k for k, v in self.t["stuck"].items() if v]
         spots = PS.brief(self._candidates(bid)) if res.ok else []
+        under = numbers.get("under_floor")
+        local = {}
+        if res.ok and spots and isinstance(under, int) and under > 0:
+            on = self.t["best"] or bid
+            local = {"local_fix": f"{under:,} element(s) under the shape limit, at the spots above: rework_region on "
+                                  f"{on} (improve_quality, or remesh_size there) fixes them there and keeps every "
+                                  "other element; building the whole part again is the slow way"}
         return {"build": bid, "ok": res.ok, "error": res.error, "engine": self.s["engine"], "seconds": res.seconds,
                 "elements": res.elements, "not_carried_out": [x for x in res.applied if not x.get("done")],
                 "carried_out": [x.get("note") for x in res.applied if x.get("done")], "notes": res.notes,
@@ -1779,7 +1803,8 @@ class EngineerSession:
                                   "different once, or deliver with a note"} if stuck else {}),
                 "best_so_far": self.t["best"], "seconds_this_turn": round(self._elapsed(), 1),
                 "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"],
-                "spots": spots,
+                "spots": spots, **local,
+                **({"no_gain_rebuilds": self.t["no_gain"]} if self.t.get("no_gain") else {}),
                 "next": "LOOK at it before deciding: look_views with the spots you want to see (ids above), the "
                         "places the user named, the places this part needs (holes, fillets, sharp edges, tips, "
                         "trailing edges, gaps) and a whole view or two; judge by eye - even rows, smooth grading, no "
@@ -1839,6 +1864,13 @@ class EngineerSession:
         elif not b.get("final_check"):
             self.t["stuck"]["product_check"] = 0
 
+    def _reworks_best(self, best: str) -> bool:
+        """The commands now rework an area of the best build that the last build did not: a local fix, never a
+        whole-part restart (NO_GAIN_STOP lets it through)."""
+        last = self.s["builds"].get((self.t["builds"] or [""])[-1], {}).get("controls") or []
+        had = [c for c in last if c.get("op") == "rework"]
+        return any(c.get("op") == "rework" and c.get("base") == best and c not in had for c in self.s["controls"])
+
     def _stuck(self) -> list[str]:
         return [k for k, v in self.t["stuck"].items() if v >= STUCK_STOP]
 
@@ -1852,6 +1884,8 @@ class EngineerSession:
             return f"all {self.caps.rebuilds} rebuilds used"
         if self.t["stuck"].get("product_check", 0) >= STUCK_STOP:
             return "the same quality complaint came back with no gain"
+        if self.t.get("no_gain", 0) >= NO_GAIN_STOP:
+            return f"{self.t['no_gain']} full rebuilds in a row did not beat the best mesh"
         builds = self.t["builds"]
         if any(self.s["builds"].get(builds[i - 1], {}).get("final_check") for i in range(1, len(builds))):
             return "a fix for the quality floor was tried"

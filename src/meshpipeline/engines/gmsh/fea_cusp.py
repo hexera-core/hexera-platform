@@ -299,6 +299,10 @@ def close(gmsh, cusps: list[dict[str, Any]]) -> list[dict[str, Any]]:
             c["left"] = f"could not be closed ({str(exc)[:120]})"
         if got:
             done.append(c)
+            try:
+                c["fans"] = _drop_fans(gmsh, c)
+            except Exception as exc:  # noqa: BLE001 - the closed surface stands as it is
+                _log(f"cusp at point {c['point']}: three-triangle fans left ({str(exc)[:120]})")
         else:
             _log(f"cusp at point {c['point']} left as drawn: {c.get('left')}")
     if done:
@@ -311,6 +315,73 @@ def close(gmsh, cusps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if left:
             _log(f"{len(left)} spare split-line node(s) still on their curves")
     return done
+
+
+#: CUSP-1: a node inside the closed face with only three triangles round it, within this many times the zip's reach
+#: of the point, is taken out (the three triangles made one): on a curved face such a fan is nearly flat, and the
+#: volume mesher fills the dip under it with a flat tetrahedron (areen.IGS plain mesh, 18 Dec: 0.0029 at the zip's end)
+FAN_REACH = 1.5
+
+
+def _drop_fans(gmsh, c: dict[str, Any]) -> int:
+    """The closed face's inner nodes with exactly three triangles round them, near the cusp, each taken out: the
+    three triangles replaced by the one across their outer corners, when its normal agrees with theirs. Returns how
+    many were taken out (their nodes leave the model at the next reclassifyNodes)."""
+    import numpy as np
+
+    f = int(c["face"])
+    rows = _elements(gmsh, 2, f)
+    tri = [(et, tg, nd) for et, tg, nd in rows if et == 2]
+    if len(tri) != 1 or len(rows) != 1:
+        return 0
+    et, tg, T = tri[0]
+    inner = {int(t) for t in gmsh.model.mesh.getNodes(2, f, includeBoundary=False)[0]}
+    nt, xyz, _p = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(nt.max()) + 1, 3))
+    X[np.asarray(nt, dtype=np.int64)] = np.asarray(xyz, dtype=float).reshape(-1, 3)
+    at = np.asarray(c["at"], dtype=float)
+    reach = FAN_REACH * float(c.get("aligned_reach") or c.get("reach") or 0.0)
+    around: dict[int, list[int]] = {}
+    for i, row in enumerate(T):
+        for n in row:
+            if int(n) in inner:
+                around.setdefault(int(n), []).append(i)
+    keep = np.ones(len(T), dtype=bool)
+    new: list[list[int]] = []
+    taken = 0
+    for n, ids in around.items():
+        if len(ids) != 3 or not keep[ids].all() or np.linalg.norm(X[n] - at) > reach:
+            continue
+        nxt = {}
+        for i in ids:
+            a, b, d = (int(v) for v in T[i])
+            k = (a, b, d).index(n)
+            x, y = (a, b, d)[(k + 1) % 3], (a, b, d)[(k + 2) % 3]
+            nxt[x] = y
+        if len(nxt) != 3:
+            continue
+        a = next(iter(nxt))
+        b = nxt[a]
+        d = nxt.get(b)
+        if d is None or nxt.get(d) != a:
+            continue
+        one = _normals(X, np.asarray([[a, b, d]]))[0]
+        old = _normals(X, T[ids])
+        # the one triangle agrees with the fan as a whole and with each of its triangles that has real area (one
+        # with next to none - the node on an edge, the very sliver this removes - may point either way)
+        real = np.linalg.norm(old, axis=1) > 0.05 * np.linalg.norm(one)
+        if old.sum(axis=0) @ one <= 0.0 or np.any((old @ one <= 0.0) & real):
+            continue
+        keep[ids] = False
+        new.append([a, b, d])
+        taken += 1
+    if not taken:
+        return 0
+    T2 = np.vstack([T[keep], np.asarray(new, dtype=np.int64)])
+    tags = np.concatenate([tg[keep], tg[~keep][:len(new)]])
+    _put(gmsh, 2, f, [(et, tags, T2)])
+    _log(f"cusp at point {c['point']}: {taken} inner node(s) with three triangles taken out near the point")
+    return taken
 
 
 def _elements(gmsh, dim: int, tag: int):
@@ -400,6 +471,7 @@ def _close(gmsh, c: dict[str, Any]) -> bool:
             reach = float(np.linalg.norm(X[order[n - 1][1]] - X[p_node]))
             _log(f"cusp at point {c['point']}: {n} of {len(order)} pair(s) closed (to {reach:.4g} from the point: "
                  "further on a triangle would turn over)")
+            c.setdefault("aligned_reach", c.get("reach"))
             c["reach"] = round(reach, 4)
         return True
     return False

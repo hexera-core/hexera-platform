@@ -208,15 +208,21 @@ ACT = [
           "narrower than the elements (under half a percent of them) is meshed together with a neighbour and a chain "
           "of tiny edges is meshed through (the CAD is unchanged; its elements are named with the neighbour). size: "
           "an edge far shorter, or a face far narrower, than the elements beside it gets elements of its own length "
-          "there, so its ends are not pinned inside slivers. Both on by default when set.",
-          {"merge": {"type": "boolean"}, "size": {"type": "boolean"}}, []),
+          "there, so its ends are not pinned inside slivers. Both on by default when set. width_mm: your own width - "
+          "every face narrower than it (and edge shorter) is merged with a smooth neighbour, in place of the half "
+          "percent; the row names each face merged and each kept as drawn and why (a hot spot, between two parts, no "
+          "single neighbour). A face that only narrows to a point at one end (a seam running tangent into another "
+          "edge) is not narrow: the build meshes through that point on its own (CUSP-1) and says so in its notes.",
+          {"merge": {"type": "boolean"}, "size": {"type": "boolean"}, "width_mm": {"type": "number"}}, []),
     _tool("set_structured", "FEA on gmsh: mesh chosen faces (F12...) as structured quadrilaterals, or chosen parts "
           "(P1...) as structured hexahedra, where their shape allows it (a face with 3-4 corners, a part with 5-6 "
           "sides); the row says which took it. Elsewhere the mesh stays tetrahedra.",
           {"faces": {"type": "array", "items": {"type": "string"}},
            "parts": {"type": "array", "items": {"type": "string"}}}, []),
     _tool("rework_region", "Change ONE area of a built mesh and keep every element outside it exactly as it was "
-          "(the user's mark and 'fix this here'). base: the build to rework. where: faces, a box (mm) or a point "
+          "(the user's mark and 'fix this here'; and your own first fix when a build's bad elements are few and at "
+          "known spots - its spots list them: rework them on the best build rather than building the whole part "
+          "again). base: the build to rework. where: faces, a box (mm) or a point "
           "with radius_mm. FEA on gmsh, tool: remesh_size (a size there: size_mm, or factor x what it has), "
           "improve_quality (better shapes at the size it has), move_nodes (shapes, or sizes more alike with "
           "sizes: true, nothing reconnected), smooth_sizes (sizes graded smoothly from the mesh round it), "

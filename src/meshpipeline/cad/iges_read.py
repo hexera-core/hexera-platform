@@ -119,7 +119,7 @@ def trial_read(path) -> str:
         pass
     try:
         done = subprocess.run([sys.executable, "-m", "meshpipeline.cad.iges_read", str(path)],
-                              capture_output=True, text=True, timeout=TRIAL_LIMIT_S, env=os.environ.copy(),
+                              capture_output=True, text=True, timeout=TRIAL_LIMIT_S,
                               preexec_fn=_trial_limits if os.name == "posix" else None)
     except subprocess.TimeoutExpired:
         words = CRASHED_WORDS.format(how=f"run for over {TRIAL_LIMIT_S // 60} minutes without finishing")

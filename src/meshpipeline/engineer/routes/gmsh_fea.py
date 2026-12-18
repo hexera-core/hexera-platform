@@ -69,6 +69,39 @@ class GmshFea:
 
     def build(self, run_dir: Path, build_id: str, controls: list[dict[str, Any]], *,
               stall_s: float = STALL_S) -> BuildResult:
+        r = self._build_once(run_dir, build_id, controls, stall_s=stall_s)
+        merge = next((c for c in reversed(controls) if c.get("op") == "small_features" and c.get("merge", True)), None)
+        if r.ok or merge is None or r.facts_path:
+            return r
+        # MERGES THAT CRASH OR HANG THE MESHER (live job 0402ab09, 18 Dec: faces under 1 mm merged on a valve housing;
+        # gmsh died on one merged surface in two runs and hung on another in a third): local fix, never fatal - built
+        # again once with every face as drawn, said
+        out = run_dir / "builds" / build_id
+        if (out / "build.log").exists():
+            (out / "build.log").replace(out / "build_merged.log")
+        plain = [dict(c, merge=False) if c is merge else c for c in controls]
+        again = self._build_once(run_dir, build_id, plain, stall_s=stall_s)
+        said = (f"gmsh did not finish meshing the merged tiny faces ({str(r.error).split(':')[0][:120]}), so the build was made "
+                "again with every face as drawn (no faces merged)")
+        rows = [dict(a) for a in (again.applied or [])]
+        row = next((a for a in rows if a.get("op") == "small_features" and a.get("id") == merge.get("id")), None)
+        if row is None:
+            rows.append({"id": merge.get("id"), "op": "small_features", "done": False, "note": said})
+        else:
+            row["note"] = f"{row.get('note') or ''}; {said}".lstrip("; ")
+            row["merged"] = False
+        again.applied = rows
+        again.notes = [*(again.notes or []), said]
+        again.seconds = round(float(again.seconds or 0.0) + float(r.seconds or 0.0), 1)
+        res_path = out / "result.json"
+        if res_path.exists():  # the build's own record says it too
+            res = json.loads(res_path.read_text(encoding="utf-8"))
+            res.update({"applied": rows, "notes": again.notes})
+            write_json(res_path, res)
+        return again
+
+    def _build_once(self, run_dir: Path, build_id: str, controls: list[dict[str, Any]], *,
+                    stall_s: float = STALL_S) -> BuildResult:
         out = run_dir / "builds" / build_id
         job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(out), "controls": controls,
                "scene": str(run_dir / "scene" / "scene.json"), "threads": self.threads}
@@ -289,10 +322,13 @@ def _small_features(gmsh, controls: list[dict[str, Any]], sizer: Any, field: int
     said = []
     try:
         if c.get("merge", True):
-            merges = TINY.plan_merges(gmsh, TINY.cfd_plan(h))
+            asked = float(c["width_mm"]) if c.get("width_mm") else None
+            merges = TINY.plan_merges(gmsh, TINY.cfd_plan(h), width=asked)
             TINY.apply(gmsh, merges)
             said.append(f"{len(merges.get('faces') or {})} tiny face(s) meshed with a neighbour, "
                         f"{len(merges.get('chains') or [])} chain(s) of tiny edges meshed through")
+            if asked is not None:
+                said.append(_merge_words(asked, merges))
         if c.get("size", True):
             skip = {int(x) for ch in merges.get("chains") or [] for x in ch}
             short = SHORT.plan_short(gmsh, {"base_size_m": h, "zones": [], "growth": SMALL_GROWTH}, skip=skip,
@@ -544,6 +580,22 @@ def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]]
     result.update(ok=True, mesh_path=str(out / "mesh.msh"), facts_path=str(out / "mesh_facts.json"),
                   arrays_path=str(out / "mesh_facts.npz"), reworked=base)
     return True
+
+
+def _merge_words(asked: float, merges: dict[str, Any]) -> str:
+    """What the engineer's own width did (MESH-9 with width_mm): each face narrower merged into which, each kept as
+    drawn and why, or that no face is that narrow."""
+    rows, kept = merges.get("rows") or [], merges.get("kept") or []
+    if not rows and not kept:
+        return (f"no face is narrower than {asked:.3g} mm, so none was merged (a face that only narrows to a point at "
+                "one end is not narrow: see the cusp notes)")
+    out = []
+    if rows:
+        out.append(f"faces narrower than {asked:.3g} mm merged: " + ", ".join(
+            f"F{r['face']} ({r['width_m']:.3g} mm) into F{r['into']}" for r in rows[:12]))
+    if kept:
+        out.append("kept as drawn: " + ", ".join(f"F{r['face']} ({r['width_m']:.3g} mm, {r['why']})" for r in kept[:12]))
+    return "; ".join(out)
 
 
 def _cusps(gmsh, loaded: dict[str, Any], mesher: str, merges: dict[str, Any]) -> list[dict[str, Any]]:

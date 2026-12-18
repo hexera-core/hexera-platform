@@ -207,3 +207,27 @@ def test_a_mesh_the_cusps_break_is_made_again_as_drawn(model, monkeypatch):
     assert sum(len(t) for t in gmsh.model.mesh.getElements(3)[1]) > 0
     assert all("meshed as drawn" in c["left"] for c in cusps)
     assert "left as drawn" in CUSP.words(CUSP.record(cusps, []))
+
+
+def _fan(model, inner):
+    """A discrete face: the triangle A B C cut into three round one inner node."""
+    s = gmsh.model.addDiscreteEntity(2)
+    pts = [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (5.0, 8.0, 0.0), inner]
+    gmsh.model.mesh.addNodes(2, s, [1, 2, 3, 4], [v for p in pts for v in p])
+    gmsh.model.mesh.addElementsByType(s, 2, [1, 2, 3], [1, 2, 4, 2, 3, 4, 3, 1, 4])
+    return s
+
+
+def test_a_three_triangle_fan_near_the_point_is_made_one_triangle(model):
+    # at the zip's end a node with three triangles round it sits on a curved face: the volume mesher fills the dip
+    # under it with a flat tetrahedron (areen.IGS plain mesh: 0.0029). It is taken out, even when it lies on an edge
+    for inner in ((5.0, 2.5, 0.0), (5.0, 1e-7, 0.0)):
+        gmsh.model.add(f"fan{inner[1]}")
+        s = _fan(model, inner)
+        c = {"face": s, "point": 1, "at": [0.0, 0.0, 0.0], "reach": 8.0}
+        assert CUSP._drop_fans(gmsh, c) == 1
+        _types, _tags, nodes = gmsh.model.mesh.getElements(2, s)
+        assert sorted(np.asarray(nodes[0]).tolist()) == [1, 2, 3]
+    gmsh.model.add("far")
+    s = _fan(model, (5.0, 2.5, 0.0))
+    assert CUSP._drop_fans(gmsh, {"face": s, "point": 1, "at": [100.0, 0.0, 0.0], "reach": 8.0}) == 0  # out of reach
