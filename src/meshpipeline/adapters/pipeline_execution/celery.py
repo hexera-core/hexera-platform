@@ -14,6 +14,7 @@ from meshpipeline.application.geometry_check import (
 )
 from meshpipeline.application.pipeline_run import run_pipeline
 from meshpipeline.application.shell_check import SHELL_CHECK_LIMIT_S
+from meshpipeline.settings import study as study_cfg
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +205,7 @@ def engineer_talk(**kwargs) -> dict:
 
 
 @celery_app.task(
-    name="worker.tasks.study_worker_turn",
+    name=study_cfg.STUDY_TASK,
     bind=False,
     max_retries=0,
     # acknowledged on receipt (celery_app.task_acks_late=False): a lost worker is never re-run by the broker; the study
@@ -222,9 +223,8 @@ def study_worker_turn(**kwargs) -> dict:
 def start_study_worker(*, study_id: str, build: int) -> None:
     """The study engine's starter (application/study_service): one worker on the study queue, its task id fixed by
     the study and build so a second start of the same worker is the same task."""
-    from meshpipeline.settings.study import STUDY_QUEUE
     study_worker_turn.apply_async(kwargs={"study_id": str(study_id), "build": int(build)},
-                                  task_id=f"study-{study_id}-b{int(build)}", queue=STUDY_QUEUE)
+                                  task_id=f"study-{study_id}-b{int(build)}", queue=study_cfg.STUDY_QUEUE)
 
 
 def _install_study_starter() -> None:
