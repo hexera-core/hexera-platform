@@ -10,9 +10,12 @@
 #   api/v1/workspace/builds.py, packages 03 (checks), 04 and 05 (study builds), 06 (versions).
 from __future__ import annotations
 
+import logging
 from typing import Any, Protocol
 
 from meshpipeline.contracts.workspace import Build, Check
+
+_log = logging.getLogger(__name__)
 
 
 class LedgerBackend(Protocol):
@@ -116,5 +119,15 @@ def set_part_checks(session_id: str, checks: list[dict]) -> None:
     _backend.set_part_checks(str(session_id), [dict(c) for c in checks or []])
 
 
+def read_builds(session_id: str) -> list[Build]:
+    """The part's builds for code that only reads them (the engineer's session.builds_of): list_builds, but never
+    raises - [] when the ledger cannot answer, with a warning in the log."""
+    try:
+        return list_builds(session_id)
+    except Exception:  # a read for context must not end a turn
+        _log.warning("build ledger: reading builds of %s failed", session_id, exc_info=True)
+        return []
+
+
 __all__ = ["LedgerBackend", "add_facts", "attach_job", "backend", "finish_build", "get_build", "list_builds",
-           "part_checks", "reserve_build", "set_checks", "set_part_checks", "set_version", "use"]
+           "part_checks", "read_builds", "reserve_build", "set_checks", "set_part_checks", "set_version", "use"]

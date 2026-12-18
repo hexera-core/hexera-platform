@@ -316,6 +316,8 @@ class Card(_Shape):
     rows: list[list[str]] = PField(default_factory=list)
     more: int = 0
     buttons: list[str] = PField(default_factory=list)
+    # a compare card shows two same-camera pictures; other cards leave it empty
+    pictures: list[Picture] = PField(default_factory=list)
 
 
 class ViewShow(_Shape):
@@ -326,6 +328,8 @@ class ViewShow(_Shape):
     parts: list[str] | None = None
     camera: str | None = None
     step: str | None = None
+    # window "plot" carries what to draw
+    plot: PlotSpec | None = None
 
 
 class PushView(_Shape):
