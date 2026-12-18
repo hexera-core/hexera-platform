@@ -85,6 +85,11 @@ def test_thinking_lines_show_then_fold_as_the_answer_streams_and_the_checked_rep
     at = live.evaluate("[...document.getElementById('cc').children].indexOf(document.querySelector('#cc .im-pending'))")
     live.evaluate("window.__EN.ready = true; window.__EN.sockets[0].push({key: 'k1', status: 'done'})")
     live.wait_for("!document.querySelector('#cc .im-pending')", timeout=3, what="the checked reply")
+    # the checked reply finishes from where the live words were (workspace chat/live.js, at most 0.5 s): its words
+    # are read once they are all there
+    live.wait_for("[...document.querySelectorAll('#cc .im.assistant')].pop().querySelector('.txt').innerText"
+                  ".replace(/[\\u202f\\u00a0\\u2009]/g, ' ').trim().endsWith('with the holes at 1 mm.')",
+                  timeout=1, what="the checked reply's last words")
     done = live.evaluate("""(() => { const g = [...document.querySelectorAll('#cc .im.assistant')].pop();
       const d = g.querySelector('details.lv-fold');
       return {text: g.querySelector('.txt').innerText.trim(), typing: !!g.querySelector('.txt.typing'),
@@ -111,6 +116,11 @@ def test_a_corrected_reply_replaces_the_streamed_words_in_place_with_a_small_not
     live.evaluate("window.__EN.corrected = true; window.__EN.ready = true;"
                   " window.__EN.sockets[0].push({key: 'k1', status: 'done'})")
     live.wait_for("!document.querySelector('#cc .im-pending')", timeout=3, what="the checked reply")
+    # the checked reply finishes from where the live words were (workspace chat/live.js, at most 0.5 s): its words
+    # are read once they are all there
+    live.wait_for("[...document.querySelectorAll('#cc .im.assistant')].pop().querySelector('.txt').innerText"
+                  ".replace(/[\\u202f\\u00a0\\u2009]/g, ' ').trim().endsWith('with the holes at 1 mm.')",
+                  timeout=1, what="the checked reply's last words")
     got = live.evaluate("""(() => { const g = [...document.querySelectorAll('#cc .im.assistant')].pop();
       return {text: g.querySelector('.txt').innerText.trim(), note: (g.querySelector('.lv-corrected') || {}).innerText,
               all: document.getElementById('cc').innerText, at: [...document.getElementById('cc').children].indexOf(g)};
