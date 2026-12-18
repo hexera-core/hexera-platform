@@ -29,17 +29,28 @@ function gutter(s) {
   document.documentElement.style.setProperty("--cc-gutter", `${g}px`);
 }
 
+/* Still with the newest line: following, and the view is where the page last put it (or at the bottom). A reader's
+   scroll reaches Stage a frame late (the scroll event), so "following" alone could still be true just after they
+   moved: a view that is no longer where the page left it is theirs, and it stays (test_run_in_chat: nothing jumps
+   while they read). */
+function withIt(s) {
+  if (Stage._follow === false) return false;
+  const own = Stage._ownTop;
+  return own == null || Math.abs(s.scrollTop - own) <= 1 || atBottom(s);
+}
+
 /* the content grew (a message, a card, a streamed word, a picture loading): follow it if the reader is with it */
 function grew() {
   const s = scroller();
   if (!s) return;
   gutter(s);
-  if (Stage._follow === false) { showLatest(!atBottom(s)); return; }
+  if (!withIt(s)) { showLatest(!atBottom(s)); return; }
   if (pinning) return;
   pinning = true;
   requestAnimationFrame(() => {
     pinning = false;
-    if (Stage._follow !== false) { Stage.scrollBottom(true); showLatest(false); }
+    const now = scroller();
+    if (now && withIt(now)) { Stage.scrollBottom(true); showLatest(false); }
   });
 }
 
