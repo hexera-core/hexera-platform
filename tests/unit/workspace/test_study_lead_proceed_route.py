@@ -60,7 +60,7 @@ class Repo:
         return self.row
 
     async def append_message(self, db, sid, role, text, extra=None):
-        self.row.messages.append({"role": role, "content": text})
+        self.row.messages.append({"role": role, "content": text, **dict(extra or {})})
 
     async def set_intake_gate(self, db, sid, gate):
         self.row.intake_gate = gate
@@ -93,7 +93,7 @@ def route(fake_ledger, fake_session, monkeypatch):
                  history=lambda engine, purpose: None, pool=8)
     lead = Lead(fake_ledger, fake_session(session_id=str(SID)), monkeypatch)
     lead.LEAD.set_ports(engine=SS)
-    got = SimpleNamespace(lead=lead, jobs=[], asked=[], offered=[], rounds=[], repo=Repo(_row()))
+    got = SimpleNamespace(lead=lead, jobs=[], asked=[], offered=[], rounds=[], repo=Repo(_row()), opus=None)
 
     async def _confirm(session, session_repo, owner_id, session_id, organization_id=""):
         got.jobs.append(session_id)
@@ -103,6 +103,9 @@ def route(fake_ledger, fake_session, monkeypatch):
     def _ask(session, **kw):
         """Opus's turn: the words and context reach it; on a study's Proceed it starts round 1 (the lead's move)."""
         got.asked.append(kw)
+        if got.opus is not None:            # (a test's own script of what Opus does with this turn)
+            got.opus(says(lead.s, kw.get("text") or "", kw.get("context") or {}), kw)
+            return "key1"
         ctx = kw.get("context") or {}
         if ctx.get("study"):
             got.rounds.append(T.study_round(says(lead.s, kw.get("text") or "", ctx), {
@@ -207,9 +210,11 @@ async def test_with_no_study_open_the_plans_proceed_still_starts_its_run(route):
     got = await route.send("Proceed")
     assert route.jobs == [SID] and route.asked == []
     assert got.reply == "Mesh generation accepted and queued."
-    # an ended study holds nothing either
+
+
+async def test_once_a_study_card_replaced_the_plan_the_old_plan_never_starts_even_after_the_study_ended(route):
     st = _study(route)
     SS.end_study(st, best=None)
-    route.jobs.clear()
     await route.send("Proceed")
-    assert route.jobs == [SID]
+    assert route.jobs == [], "the replaced plan started after the study ended"
+    assert route.asked[-1]["text"] == "Proceed"          # (Opus reads it: a new card, or a question)

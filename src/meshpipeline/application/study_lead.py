@@ -265,7 +265,8 @@ def study_card(study: dict[str, Any]) -> dict[str, Any]:
     rows.append(["Budget", budget_words(int(budget.get("builds") or 0), study.get("estimate"))])
     if study.get("plan"):
         rows.append(["First", str(study["plan"])])
-    return {"kind": "study", "ref": study.get("id"), "title": "Start a study?",
+    from meshpipeline.application import card_rule as CR
+    return {"kind": "study", "ref": study.get("id"), "title": CR.title("study", str(study.get("name") or "")),
             "rows": [r for r in rows if r[1]], "more": 0, "buttons": ["proceed"]}
 
 
@@ -423,10 +424,14 @@ def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: l
         registry().emit_card(str(session_id), card)
     except Exception:  # noqa: BLE001 - the study stands; the card is in the result for Opus to say
         logger.warning("study lead: the study card was not sent - session=%s", session_id, exc_info=True)
+    # ONE CARD WAITS (Areen, 18 Dec): this card is in front; an older card is replaced
+    from meshpipeline.application import card_rule as CR
+    replaced = CR.put_up(str(session_id), "study", study["id"], card["title"])
     return {"study": study["id"], "status": study.get("status") or "waiting_proceed", "card": card,
             **({"estimate": study["estimate"]} if study.get("estimate") else {"estimate": "not measured"}),
-            "next": "Nothing runs until the user presses Proceed on the card (or types it). Then start the first "
-                    "round with study_round."}
+            **({"replaced": [r.get("title") for r in replaced]} if replaced else {}),
+            "next": "Nothing runs until the user approves: Proceed on the card, or words you judge a clear yes (pass "
+                    "them as `said` to study_round). Then start the first round with study_round."}
 
 
 # ---------------------------------------------------------------------------------------------------- Proceed
@@ -481,13 +486,22 @@ def _int(v: Any) -> int | None:
         raise Refused(f"{v!r} is not a build number") from exc
 
 
-def start_round(session: Any, study: dict[str, Any], briefs: list[dict[str, Any]], why: str) -> dict[str, Any]:
-    """A round of builds, one brief per point, never past the approved budget and never before Proceed."""
+def start_round(session: Any, study: dict[str, Any], briefs: list[dict[str, Any]], why: str,
+                said: str | None = None) -> dict[str, Any]:
+    """A round of builds, one brief per point, never past the approved budget and never before the user's approval:
+    Proceed on the card, or `said` - their words Opus judged a clear yes (application/card_rule.approved)."""
+    from meshpipeline.application import card_rule as CR
     sid = str(session.session_id)
     if study.get("status") not in ("waiting_proceed", "running"):
+        if study_meta(study["id"]).get("replaced"):
+            raise Refused("this study's card was replaced by a newer card before it started; it can never start. "
+                          "Only the card in front can start")
         raise Refused(f"the study has {study.get('status')}; propose a new one to build more")
-    if study.get("status") == "waiting_proceed" and not proceeded(session, study["id"]):
-        raise Refused("the study waits for the user's Proceed on its card; nothing runs before it")
+    first = study.get("status") == "waiting_proceed"
+    if first:
+        why_not = CR.approved(session, "study", study["id"], said)
+        if why_not:
+            raise Refused(f"the study waits for the user's approval on its card; nothing runs before it ({why_not})")
     if not briefs:
         raise Refused("a round needs at least one point")
     budget = _dict(study.get("budget") or {})
@@ -504,6 +518,8 @@ def start_round(session: Any, study: dict[str, Any], briefs: list[dict[str, Any]
     meta.setdefault("rounds", []).append(int(rnd.get("n") or 0))
     _save_meta(study["id"], meta)
     round_card(sid, study, int(rnd.get("n") or 0), len(briefs))
+    if first:
+        CR.started(sid, "study", study["id"])
     return {"study": study["id"], "round": rnd.get("n"), "builds": numbers,
             "budget": {"builds": int(budget.get("builds") or 0), "used": int(budget.get("used") or 0) + len(briefs)},
             "next": "The workers build now. You are woken with the results when every build of the round is done. "
@@ -699,12 +715,21 @@ def on_round_done(study_id: str, round_n: int) -> None:
     _wake_now(sid)
 
 
+def retire(study_id: str) -> None:
+    """A STUDY REPLACED BY A NEWER CARD before it started (application/card_rule): stopped through the engine, marked
+    so its end wakes nobody and sends no notice."""
+    meta = study_meta(study_id)
+    _save_meta(study_id, {**meta, "closed": True, "replaced": True})
+    with engine_says():
+        engine().stop_study(str(study_id))
+
+
 def on_study_ended(study_id: str) -> None:
     """Hook study_ended (package 04): a study the lead did not end itself (the user's Stop) wakes the lead once for
-    its closing; every end sends the phone notice."""
+    its closing; every end sends the phone notice. A study replaced before it started (retire) does neither."""
     meta = study_meta(study_id)
     sid = meta.get("session_id")
-    if not sid:
+    if not sid or meta.get("replaced"):
         return
     try:
         study = get_study(study_id)
@@ -912,6 +937,6 @@ def set_notifier(fn: Any) -> None:
     set_ports(notifier=fn)
 
 
-__all__ = ["MODES", "OPEN_STATES", "Refused", "WAKE_KIND", "card_waits", "current_study", "end", "get_study", "notice", "on_round_done",
+__all__ = ["MODES", "OPEN_STATES", "Refused", "WAKE_KIND", "card_waits", "current_study", "retire", "end", "get_study", "notice", "on_round_done",
            "on_study_ended", "on_turn_end", "proceeded", "propose", "round_facts", "start_round", "study_card",
            "study_meta", "turn_context"]

@@ -37,17 +37,36 @@ def _fea(purpose) -> bool:
 
 
 async def _study_holds(session_id) -> str | None:
-    """THE STUDY THAT HOLDS THE PART'S PROCEED (application/study_lead.card_waits): while a study of this part waits for
-    the user's Proceed or runs, the old mesh plan's Proceed is withdrawn - no awaiting_confirmation and no "press
-    Proceed" from it - so neither the card's Proceed nor a typed one can start a stray mesh job (dev, 18 Dec)."""
+    """WHAT HOLDS THE PART'S PROCEED (application/card_rule.holds_plan): while another kind of card is in front (a
+    study, a family or a version, waiting or started after it replaced the plan) or a study runs, the old mesh plan's
+    Proceed is withdrawn - no awaiting_confirmation and no "press Proceed" from it - so neither a card's Proceed nor a
+    typed one can start a stray mesh job (dev, 18 Dec; one card waits, Areen 18 Dec)."""
     import asyncio
 
-    from meshpipeline.application import study_lead as LEAD
+    from meshpipeline.application import card_rule as CR
     try:
-        return await asyncio.to_thread(LEAD.card_waits, str(session_id))
+        return (await asyncio.to_thread(CR.holds_plan, str(session_id))) or None
     except Exception:  # noqa: BLE001 - unknown: the plan's own path stands
         logger.warning("chat: the part's open study was not read - session=%s", session_id, exc_info=True)
         return None
+
+
+async def _plan_put_up(session_id, repo) -> None:
+    """OPUS'S NEW PLAN IS THE CARD IN FRONT when its reply left a plan to build and the card in front went up before
+    this turn began (application/card_rule.plan_after_turn): the older card shows Replaced and the plan is offered
+    again, so its Proceed (or a clear yes) builds it. A card put up during this turn is the newer one and stays."""
+    import asyncio
+
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.application import engineer_chat as EC
+    try:
+        if not await asyncio.to_thread(EC.proceed_offered, str(session_id)):
+            return
+        since = (await asyncio.to_thread(EC.owed, str(session_id)) or {}).get("since")
+        if await asyncio.to_thread(CR.plan_after_turn, str(session_id), since):
+            await EC.offer_plan_again(session_id, session_repo=repo, db_factory=get_db)
+    except Exception:  # noqa: BLE001 - the reply stands; the card in front is unchanged
+        logger.warning("chat: the engineer's new plan was not put up - session=%s", session_id, exc_info=True)
 
 
 def _card_of(context) -> str:
@@ -90,7 +109,13 @@ async def _brief(session, owner_id: str):
         # clears request_txt, so build_brief has nothing after the first run - the engineer's plan and its Proceed
         # stand on their own
         plan = await asyncio.to_thread(EC.plan_of, str(session.id))
-        brief = {**(brief or {}), "mesh_plan": {"engineer": True, "plan": plan}}
+        from meshpipeline.application import card_rule as CR
+        # ONE CARD WAITS (Areen, 18 Dec): once another card replaced the plan card, it shows Replaced, greyed, with
+        # no button, until Opus puts a plan up again (its title, "Single mesh", is the brief's own: below)
+        mesh_plan = {"engineer": True, "plan": plan}
+        if await asyncio.to_thread(CR.plan_replaced, str(session.id)):
+            mesh_plan["state"] = "replaced"
+        brief = {**(brief or {}), "mesh_plan": mesh_plan}
         brief.pop("part_matches", None)
     # the approval question the console says again once the notes are finalized and their parts shown - and, on the AI
     # mesh engineer's session, while its plan is the request not yet run, or once its reply left a change plan to build
@@ -107,6 +132,11 @@ async def _brief(session, owner_id: str):
         # (the line the chat said: a "Repair CAD only" plan's asks for no mesh requirements - flow.plan_line)
         brief["proceed_ask"] = (ap.REPAIR_PROCEED_ASK if brief.get("repair_goal") == "standalone"
                                 else ap.PROCEED_ASK)
+    if brief is not None:
+        # ONE CARD WAITS (Areen, 18 Dec): the plan card's title starts with its kind on every route, the intake's
+        # older plan card (internal CFD's included) as well as the engineer's
+        from meshpipeline.application import card_rule as CR
+        brief.setdefault("title", CR.title("plan"))
     return brief
 
 
@@ -154,8 +184,13 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
                                                    organization_id=organization_id)
         if not session:
             raise HTTPException(404, "Session not found")
-    if await _keep_unasked(session_id, session_repo, session.messages):
-        # (a turn nobody typed - a study round's - ended while no page watched: its reply is in the conversation now)
+    kept = await _keep_unasked(session_id, session_repo, session.messages)
+    # A TYPED MESSAGE'S REPLY THE PAGE NEVER FETCHED (dev, 18 Dec, session 4605dd21: the page stopped polling after a
+    # reload, so the answer was never kept and the message looked unanswered): kept now; while Opus still works, its key
+    # goes back so the page polls it again
+    owed_key, kept_owed = await _keep_owed(session_id, session_repo)
+    if kept or kept_owed:
+        # (a reply that ended while no page watched is in the conversation now)
         async with get_db() as db:
             session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     from meshpipeline.agents.intake.measured_choice import choice_payload
@@ -183,7 +218,45 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
         "awaiting_confirmation": bool(session.request_txt) and session.job_id is None
         and not await _study_holds(session.id),
         "job_id": str(session.job_id) if session.job_id else None,
+        # THE CONVERSATION'S LATEST RUN, linked or not: job_id is released at the first message after a run ends (the
+        # session moves on), so a page that asks "is this run the conversation's latest?" reads this one (dev, 18 Dec)
+        "last_job_id": _last_job_id(session),
+        # the reply Opus is still writing to the user's last message, for the page to poll (None when nothing is owed)
+        "engineer_reply": owed_key,
     }
+
+
+def _last_job_id(session) -> str | None:
+    """The conversation's newest run: the one it is linked to, else the newest the conversation marks, else the one the
+    plan's approval dispatched. None before any run."""
+    from meshpipeline.agents.intake import message as msg
+    if getattr(session, "job_id", None):
+        return str(session.job_id)
+    marked = msg._marked_runs(getattr(session, "messages", None) or [])
+    if marked:
+        return marked[-1]
+    got = msg._dispatched_job_id(dict(getattr(session, "intake_gate", None) or {}))
+    return str(got) if got else None
+
+
+async def _keep_owed(session_id, session_repo) -> tuple[str | None, bool]:
+    """(the key still being answered or None, whether a finished reply was kept now). The engineer's reply to the
+    user's last message is kept in the conversation by collect, once; a page that stopped polling never collected it.
+    Never an error: the reply then waits for the next read."""
+    import asyncio
+
+    from meshpipeline.application import engineer_chat as EC
+    try:
+        got = await asyncio.to_thread(EC.owed, str(session_id)) or {}
+        key = str(got.get("key") or "")
+        if not key:
+            return None, False
+        res = await EC.collect(session_id, key, session_repo=session_repo, db_factory=get_db)
+        status = str(res.get("status") or "")
+        return (key if status == "thinking" else None), status in ("done", "failed")
+    except Exception:  # noqa: BLE001
+        logger.warning("chat: the owed reply was not kept - session=%s", session_id, exc_info=True)
+        return None, False
 
 
 
@@ -468,6 +541,8 @@ async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depend
     if owned is None:
         raise HTTPException(404, "Session not found")
     got = await EC.collect(session_id, str(key), session_repo=repo, db_factory=get_db)
+    if got.get("status") == "done":
+        await _plan_put_up(session_id, repo)
     if got.get("status") in ("done", "failed"):
         async with get_db() as db:
             held = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)

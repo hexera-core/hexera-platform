@@ -54,8 +54,9 @@ def look_sample_points(session, args: dict[str, Any]) -> dict[str, Any]:
 @REG.tool(_tool(
     "propose_study",
     "The 'Start a study?' card in the chat: the goal you plan to search for with many builds at once. Code adds the "
-    "expected time and how many build at once, from its estimate. Nothing runs until the user presses Proceed on the "
-    "card (or types it); then start the first round with study_round. aim: the one number to make best, which way, "
+    "expected time and how many build at once, from its estimate. It replaces any older card still waiting. Nothing "
+    "runs until the user approves it (Proceed on the card, or words you judge a clear yes); then start the first "
+    "round with study_round. aim: the one number to make best, which way, "
     "and the tolerance that counts as reached. limits: what every build must meet (cells, y+ estimate, layer cover, "
     "cells across thin walls ...). vary: the settings you will search. worker_mode: 'as_set' (each build once, a "
     "fair comparison of settings), 'fix' (each worker may fix bad spots after its first build: the best mesh at each "
@@ -95,9 +96,12 @@ def _whole(v: Any) -> int | None:
     "optionally mode (as_set / fix / free, else the study's), parent (the build it follows), report (fact keys to "
     "report, else the card's numbers) and note (what the worker should know). why: one line the user reads on the "
     "round ('searching base 3-4.5 mm and growth 1.15-1.22 near #9 and #11'). Code never goes past the approved "
-    "budget. The first round needs the user's Proceed. For a region swarm, leave points out to start the planned "
+    "budget. The first round needs the user's approval: Proceed on the card, or their words you judged a clear yes, "
+    "passed as said (their own words, e.g. 'looks good'). For a region swarm, leave points out to start the planned "
     "trials. You are woken with the results when every build of the round is done.",
     {"study": _STUDY, "why": {"type": "string"},
+     "said": {"type": "string", "description": "only for the first round, when the user approved in words: their "
+                                               "words that you judged a clear yes, exactly as they typed them"},
      "points": {"type": "array", "items": {"type": "object", "properties": {
          "commands": {"type": "array", "items": {"type": "object"}},
          "mode": {"type": "string", "enum": list(LEAD.MODES)}, "parent": {"type": "integer"},
@@ -110,11 +114,12 @@ def study_round(session, args: dict[str, Any]) -> dict[str, Any]:
         points = list(args.get("points") or [])
         if not points and study.get("kind") == "region_swarm":
             from meshpipeline.engineer.ws_tools import region_swarm as SW
-            got = LEAD.start_round(session, study, SW.trial_briefs(study), str(args.get("why") or ""))
+            got = LEAD.start_round(session, study, SW.trial_briefs(study), str(args.get("why") or ""),
+                                   said=args.get("said"))
             SW.trials_started(study)
             return got
         briefs = [LEAD.brief(dict(p), study) for p in points]
-        return LEAD.start_round(session, study, briefs, str(args.get("why") or ""))
+        return LEAD.start_round(session, study, briefs, str(args.get("why") or ""), said=args.get("said"))
     return _run(go)
 
 
@@ -191,8 +196,8 @@ that it builds), never a better lift, drag or temperature. Say "y+ estimate", ne
 1. Look first: the part, its past builds, the cost. Then propose_study: name, aim (one number, which way, and the
    tolerance that counts as reached), limits, what you vary, how far workers may go (as_set for a fair comparison of
    settings, fix for the best mesh at each point, free when the goal matters more than which setting did it), a one-line
-   plan, the budget in builds, and the 2-3 numbers the live card shows. Nothing runs before the user's Proceed.
-2. After Proceed, study_round: a map first (look_sample_points gives a spread-out set if you want one), each point with
+   plan, the budget in builds, and the 2-3 numbers the live card shows. Nothing runs before the user's approval.
+2. After their approval, study_round: a map first (look_sample_points gives a spread-out set if you want one), each point with
    its full commands. Say one short line, then stop: the workers build and you are woken when the round ends.
 3. Woken with a round's results: read the numbers and the pictures, write 2-3 short lines (which builds are best, what
    the numbers show, where you search next), then start the next round near the best builds, or end.
@@ -202,6 +207,26 @@ that it builds), never a better lift, drag or temperature. Say "y+ estimate", ne
    thing to look at; one line per ask. Then the plot of the aim against each varied setting, and compare_builds of the
    best two. Offer the version of the winner; it is saved only after the user's Proceed.
 One failed build never ends a study: read it like any result. Use only numbers from the record.""")
+
+REG.prompt("""ONE CARD, THEN WAIT. The same on every route: FEA, shell, external and internal CFD.
+When the user says or implies they want meshing, put ONE card in the chat that says plainly what will run, then stop
+and wait. Its title starts with its kind:
+- Single mesh: your plan, with Proceed. It states the route, the mesher, the sizes, the layers, the expected cells
+  and the time.
+- Mesh family (propose_family): the N meshes, each one's size and cells, built together.
+- Study (propose_study): the aim, the limits, what varies, the builds and the time.
+- Version (propose_version): the build, its name and number, what goes in.
+Several meshes at once ("3 tries", "a few meshes to see which is best"): ONE card for all of them, built at once by
+workers, with one approval. Never "first the medium, then I'll put up the rest".
+When "best" could mean two things, say so in one line and offer both as two choices in the same reply: (a) a mesh
+family, where the solver's result decides (convergence); (b) a study that picks the best mesh by quality (worst
+shape, cells). For FEA stress, lead with (a) and put its card up.
+Approval is the Proceed button OR words. You judge the words. A clear yes ("looks good", "go", "yep do it") starts
+the card in front: pass their words as `said` to study_round, start_family or make_version (a Single mesh plan's yes
+is read for you). Anything unclear ("hmm ok", "maybe", "I guess") gets one short question. Never guess.
+If they type changes instead, answer and put up a NEW card with the changes. Code marks the older card Replaced. Only
+one card waits at a time, and only the newest can start.
+Questions and general talk get a plain answer and no card. Nothing builds without the user's approval.""")
 
 
 __all__ = ["end_study", "look_sample_points", "look_study", "propose_study", "study_round"]

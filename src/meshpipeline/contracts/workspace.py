@@ -308,7 +308,9 @@ class VersionDiff(_Shape):
 
 
 # ------------------------------------------------------------------------------------------------------------ 8.7
-CardKind = Literal["build", "step", "compare", "version", "study", "plot", "family"]
+CardKind = Literal["build", "step", "compare", "version", "study", "plot", "family", "plan"]
+#: a card that waits for the user's approval: "replaced" once a newer card went up (greyed, no button; Areen, 18 Dec)
+CardState = Literal["waiting", "replaced"]
 
 
 class Card(_Shape):
@@ -323,6 +325,8 @@ class Card(_Shape):
     pictures: list[Picture] = PField(default_factory=list)
     # the study round a swarm card belongs to, so a reload puts the cards back in time order (None outside a study)
     round: int | None = None
+    # ONE CARD WAITS (application/card_rule): "replaced" when a newer card took its place; None for any other card
+    state: CardState | None = None
 
 
 class ViewShow(_Shape):
