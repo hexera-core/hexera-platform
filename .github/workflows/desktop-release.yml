@@ -76,21 +76,21 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          node -e '
-            const fs = require("node:fs");
-            const pkgPath = "apps/desktop/package.json";
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-            const rawTag = process.env.EVENT_NAME === "push"
-              ? process.env.REF_NAME
-              : (process.env.INPUT_TAG || "").trim();
-            const cleaned = rawTag.replace(/^v/, "");
-            const semverPattern = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
-            pkg.version = semverPattern.test(cleaned)
-              ? cleaned
-              : `0.0.0-dev.${process.env.COMMIT_SHA.slice(0, 7)}`;
-            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
-            console.log("Desktop package version:", pkg.version);
-          '
+          node <<'EOF'
+          const fs = require("node:fs");
+          const pkgPath = "apps/desktop/package.json";
+          const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+          const rawTag = process.env.EVENT_NAME === "push"
+            ? process.env.REF_NAME
+            : (process.env.INPUT_TAG || "").trim();
+          const cleaned = rawTag.replace(/^v/, "");
+          const semverPattern = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
+          pkg.version = semverPattern.test(cleaned)
+            ? cleaned
+            : `0.0.0-dev.${process.env.COMMIT_SHA.slice(0, 7)}`;
+          fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+          console.log("Desktop package version:", pkg.version);
+          EOF
 
       - name: Verify desktop app
         shell: bash
@@ -115,27 +115,27 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          node -e '
-            const crypto = require("node:crypto");
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const dir = "apps/desktop/release";
-            const files = fs.readdirSync(dir)
-              .filter((f) => f.endsWith(".dmg") || f.endsWith(".exe"))
-              .sort();
-            if (files.length === 0) {
-              throw new Error("No .dmg or .exe installer produced in " + dir);
-            }
-            const lines = files.map((file) => {
-              const digest = crypto.createHash("sha256")
-                .update(fs.readFileSync(path.join(dir, file)))
-                .digest("hex");
-              return `${digest}  ${file}`;
-            });
-            const out = path.join(dir, `SHA256SUMS-${process.env.PLATFORM}.txt`);
-            fs.writeFileSync(out, lines.join("\n") + "\n", "utf8");
-            console.log(lines.join("\n"));
-          '
+          node <<'EOF'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const dir = "apps/desktop/release";
+          const files = fs.readdirSync(dir)
+            .filter((f) => f.endsWith(".dmg") || f.endsWith(".exe"))
+            .sort();
+          if (files.length === 0) {
+            throw new Error("No .dmg or .exe installer produced in " + dir);
+          }
+          const lines = files.map((file) => {
+            const digest = crypto.createHash("sha256")
+              .update(fs.readFileSync(path.join(dir, file)))
+              .digest("hex");
+            return `${digest}  ${file}`;
+          });
+          const out = path.join(dir, `SHA256SUMS-${process.env.PLATFORM}.txt`);
+          fs.writeFileSync(out, lines.join("\n") + "\n", "utf8");
+          console.log(lines.join("\n"));
+          EOF
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
