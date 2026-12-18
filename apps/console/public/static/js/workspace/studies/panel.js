@@ -25,8 +25,7 @@ export function panelHtml(study, fields) {
     bestHtml = `<button type="button" class="ws-link ws-build" data-build="${esc(best.build)}">#${esc(best.build)}</button>`
       + (val ? ` · ${esc(val)}${esc(cells)}` : "");
   }
-  const b = study.budget || {};
-  const budget = Number(b.builds) > 0 ? `${Number(b.used) || 0} of ${b.builds} builds` : "";
+  const budget = usedWords(study);
   return `<div class="ws-panel ws-study-panel" data-study="${esc(study.id)}">
     <div class="ws-plabel">Study</div>
     <div class="ws-ph" title="${esc(study.name || "")}">${esc(study.name || "")}</div>
