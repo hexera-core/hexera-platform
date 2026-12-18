@@ -151,6 +151,125 @@ def check_study_build(session_id: str, build: int) -> list[dict] | None:
     return BC.check_build(str(session_id), int(build))
 
 
+# ================================================================================================== surface measures
+#: the engine whose viewer hook measures each kind of delivered mesh (engines/registry: the pipeline job's own hook)
+FEA_VIEWER, CFD_VIEWER = "gmsh", "bodyfit"
+
+
+def measure_delivered(here: Path, mesh_path: Path, rec: Mapping[str, Any], bid: str, route: Any) -> dict[str, Any]:
+    """THE SURFACE FACTS A PIPELINE JOB'S BUILD GETS (cad_gap_max_mm, layer_cover_pct, y_plus_est_max,
+    cells_across_min and the sizes), measured on this worker's delivered mesh the way a job's are: the mesh laid into a
+    job-shaped workspace by the engineer's own delivery (fea_engineer / cfd_engineer `deliver`), then the engine's own
+    viewer hook (package 03's measures run inside it) and render.surface_extras.summary_facts. Only what was measured:
+    {} when nothing could be (logged), so a check on it reads not measured, never passed."""
+    from meshpipeline.render.surface_extras import summary_facts
+    ws = here / "_measure"
+    shutil.rmtree(ws, ignore_errors=True)
+    ws.mkdir(parents=True)
+    try:
+        if mesh_path.name == "polyMesh":
+            resp = _cfd_surface(ws, mesh_path, rec, bid, route)
+        else:
+            resp = _fea_surface(ws, mesh_path, rec, bid, route)
+        return summary_facts(resp) if resp else {}
+    except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the build stands; these facts read not measured
+        logger.warning("study worker: the surface measures were not made on %s", bid, exc_info=True)
+        return {}
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def _fea_surface(ws: Path, mesh: Path, rec: Mapping[str, Any], bid: str, route: Any) -> dict | None:
+    """A gmsh FEA mesh as an FEA job delivers it (write_delivery: metres, quality.json), the CAD beside it in metres
+    (geometry.brep: what the distance to the CAD is measured against), then the gmsh engine's viewer hook."""
+    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT
+    from meshpipeline.engines.fea_engineer import EngineerJob
+    from meshpipeline.engines.registry import get_spec
+    EngineerJob().deliver(ws, mesh, build=rec, report="", floor={}, delivered=bid)
+    _stage_brep(ws, route)
+    hook = get_spec(FEA_VIEWER).viewer_surface
+    return hook(ws, roles={}, units=COMPLETED_MESH_UNIT.value) if hook is not None else None
+
+
+def _stage_brep(ws: Path, route: Any) -> None:
+    """The part's CAD as geometry.brep in metres, as a job stages it. Left out (the distance to the CAD then reads not
+    measured) when the part was read from triangles or cannot be read again."""
+    cad = Path(str(getattr(route, "cad", "") or ""))
+    if not cad.is_file() or cad.suffix.lower() not in (".step", ".stp", ".iges", ".igs", ".brep", ".brp"):
+        return
+    import gmsh
+    started = not gmsh.isInitialized()
+    if started:
+        gmsh.initialize(["-noenv"], interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("study_measure_cad")
+        if cad.suffix.lower() in (".brep", ".brp"):
+            # a B-rep carries no unit: the route's own millimetres per unit, to metres
+            gmsh.model.occ.importShapes(str(cad))
+            k = float(getattr(route, "k", 1.0) or 1.0) * 1e-3
+            ents = gmsh.model.occ.getEntities(3) or gmsh.model.occ.getEntities(2)
+            gmsh.model.occ.dilate(ents, 0, 0, 0, k, k, k)
+        else:
+            gmsh.option.setString("Geometry.OCCTargetUnit", "M")
+            gmsh.model.occ.importShapes(str(cad))
+        gmsh.model.occ.synchronize()
+        gmsh.write(str(ws / "geometry.brep"))
+        gmsh.model.remove()
+    finally:
+        if started and gmsh.isInitialized():
+            gmsh.finalize()
+
+
+def _cfd_surface(ws: Path, polymesh: Path, rec: Mapping[str, Any], bid: str, route: Any) -> dict | None:
+    """A hex core case as a CFD job delivers it (cfd_engineer.deliver_case: the case's files into the workspace), its
+    manifest written with what the job's finalize records (the case's quality, the flow, each patch's role), then the
+    hex core's viewer hook."""
+    from meshpipeline.engines.cfd_engineer import CfdJob
+    from meshpipeline.engines.registry import get_spec
+    from meshpipeline.engines.workspace_facts import read_flow_topology
+    CfdJob().deliver(ws, polymesh, build=rec, report="", floor={}, delivered=bid)
+    q = json.loads((ws / "mesh_quality.json").read_text(encoding="utf-8")) if (ws / "mesh_quality.json").exists() \
+        else {}
+    state = getattr(route, "state", None) if isinstance(getattr(route, "state", None), Mapping) else {}
+    flow = read_flow_topology(ws) or str(state.get("flow_topology") or "") or "external"
+    roles = patch_roles(ws, state)
+    (ws / "mesh_manifest.json").write_text(json.dumps({
+        "mesh_units": "m", "mesh_mode": CFD_VIEWER, "flow_topology": flow, "patch_types": roles, "quality": q,
+        "cell_count": q.get("cells")}, default=str), encoding="utf-8")
+    hook = get_spec(CFD_VIEWER).viewer_surface
+    return hook(ws, roles=roles, units="m") if hook is not None else None
+
+
+def patch_roles(ws: Path, state: Mapping[str, Any] | None = None) -> dict[str, str]:
+    """Each boundary patch's role, as the job's manifest gives it: the user's named patches (intake_patches) first;
+    else the mesh's own boundary types - a wall is a wall, the far field (bodyfit_spec far_name) is the far field, an
+    opening named inlet or outlet is that, the rest a patch."""
+    from meshpipeline.engines.bodyfit.polymesh_surface import read_boundary_patches
+    given = {str(p.get("name")): str(p.get("type")) for p in (state or {}).get("intake_patches") or []
+             if isinstance(p, Mapping) and p.get("name") and p.get("type")}
+    spec_path = ws / "bodyfit_spec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8")) if spec_path.exists() else {}
+    far = str(spec.get("far_name") or "")
+    roles: dict[str, str] = {}
+    for p in read_boundary_patches(ws / "constant" / "polyMesh"):
+        name, kind = str(p["name"]), str(p.get("type") or "").lower()
+        low = name.lower()
+        if name in given:
+            roles[name] = given[name]
+        elif kind == "wall":
+            roles[name] = "wall"
+        elif name == far:
+            roles[name] = "farfield"
+        elif "inlet" in low:
+            roles[name] = "inlet"
+        elif "outlet" in low:
+            roles[name] = "outlet"
+        else:
+            roles[name] = "patch"
+    return roles
+
+
 def held_to_ceiling(out: dict, ceiling: int) -> dict:
     """THE CELL CAP (spec 6.2): a mesh past the ceiling (CELL_BUILD_WITHOUT_ASKING, or the count the user typed) is
     not delivered, with its count said."""
@@ -465,6 +584,10 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
         if out.mesh_path and Path(out.mesh_path).exists():
             keep_mesh(Path(out.mesh_path), study, build)
             keep_base(here, str(out.delivered or ""), study, build)
+            # THE SAME SURFACE FACTS AS A JOB'S (18 Dec): distance to the CAD, layer cover, y+ estimate, cells across
+            doing("Measuring the mesh", step=STEPS, of=STEPS)
+            result["facts"].update(measure_delivered(here, Path(out.mesh_path), rec, str(out.delivered or ""),
+                                                     part.route))
             misses = list(rec.get("final_check") or [])
             result["status"] = "notes" if misses else "passed"
         else:
