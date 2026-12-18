@@ -32,7 +32,7 @@ BUILD_CARD = {"status": "card", "card": {
     "kind": "build", "ref": 14, "title": "Build #14 · Passed",
     "rows": [["Cells", "3.4 M"], ["Worst shape", "0.23 (limit 0.10)"]], "more": 6,
     "buttons": ["open_outputs", "show_in_viewer"]}}
-STUDY = {"id": "st_41", "kind": "study", "name": "Best shape under 20 M", "status": "waiting_proceed",
+STUDY = {"id": "st_41...", "kind": "study", "name": "Best shape under 20 M", "status": "waiting_proceed",
          "aim": {"field": "worst_shape", "better": "high", "tolerance": 0.01},
          "limits": [{"field": "cells", "op": "<=", "value": 20000000}],
          "vary": [{"field": "base_size_mm", "from": 2, "to": 8}, {"field": "growth", "from": 1.1, "to": 1.3}],
@@ -48,7 +48,7 @@ def _study(status: str, used: int, rounds: list, best=None) -> dict:
 
 
 def _worker(build: int, state: str, step: int, numbers: dict | None = None) -> dict:
-    return {"status": "worker", "study_id": "st_41", "worker": {
+    return {"status": "worker", "study_id": "st_41...", "worker": {
         "build": build, "state": state, "doing": "Filling the volume" if state == "working" else "",
         "step": step, "of": 5, "status": "passed" if state == "done" else None, "numbers": numbers or {},
         "since": "2026-12-17T14:05:02Z"}}
@@ -62,6 +62,12 @@ VERSION_CARD = {"status": "card", "card": {
     "kind": "version", "ref": "v_9c", "title": "Wing v1.2", "rows": [["Cells", "3.4 M"], ["Worst shape", "0.23"]],
     "more": 2, "buttons": ["proceed"]}}
 
+def _plot(kind: str, x, y, colour_by=None, builds=None) -> str:
+    spec = {"kind": kind, "x": x, "y": y, "colour_by": colour_by, "lines_by": None, "builds": builds or [],
+            "checks": True}
+    return "R.openWindow('plot', {plot: " + json.dumps(spec) + "});"
+
+
 def _play(events: list, gap: int = 50, then: str = "") -> str:
     return "await P.play(" + json.dumps(events) + ", {gapMs: " + str(gap) + "});" + then
 
@@ -70,7 +76,8 @@ def _play(events: list, gap: int = 50, then: str = "") -> str:
 # An action is a small JS body run with `R` (registry), `P` (mock_push) and helpers `clickText`, `typeInto`, `wait`
 # in scope; it returns a short string ("" = fine). `needs` names the windows that must be registered.
 MOCK_STEPS = [
-    (1, "empty_state", "", []),
+    (1, "empty_state", "__EMPTY__", []),
+    (1, "part_open", "__PART__", []),
     (1, "cad_render", "R.openWindow('viewer', {});", ["viewer"]),
     (2, "chat_running", _play([
         {"status": "card", "card": {"kind": "step", "ref": 1, "title": "Read the part", "rows": [], "more": 0,
@@ -80,22 +87,24 @@ MOCK_STEPS = [
     (3, "build_card", _play([BUILD_CARD]), []),
     (3, "builds_list", "R.openWindow('builds', {});", ["builds"]),
     (3, "viewer_build", "R.openWindow('viewer', {builds: [14]});", ["viewer"]),
-    (3, "viewer_colour_menu", "return await clickText('Colour by');", ["viewer"]),
+    (3, "viewer_parts_menu", "return await clickText('Parts');", ["viewer"]),
     (4, "study_proposed", _play([_study("waiting_proceed", 0, [])]), []),
     (4, "study_running", _play(
         [_study("running", 3, [ROUND1])] + [_worker(5 + i, "done" if i < 3 else "working", 5 if i < 3 else 3,
                                                     {"cells": 3400000, "worst_shape": 0.2} if i < 3 else None)
                                             for i in range(8)], gap=30), []),
-    (4, "study_window", "R.openWindow('study', {id: 'st_41'});", ["study"]),
+    (4, "study_window", "R.openWindow('study', {study: 'st_41...'});", ["study"]),
     (4, "study_ended", _play([_study("ended", 11, [ROUND1], BEST)]), []),
     (5, "compare_two", "R.openWindow('compare', {builds: [9, 14]});", ["compare"]),
     (5, "compare_six", "R.openWindow('compare', {builds: [5, 6, 7, 8, 9, 14]});", ["compare"]),
-    (6, "plot_scatter", "R.openWindow('plot', {kind: 'scatter'});", ["plot"]),
-    (6, "plot_line", "R.openWindow('plot', {kind: 'line'});", ["plot"]),
-    (6, "plot_histogram", "R.openWindow('plot', {kind: 'histogram'});", ["plot"]),
-    (6, "plot_bar", "R.openWindow('plot', {kind: 'bar'});", ["plot"]),
+    (6, "plot_scatter", _plot("scatter", "base_size_mm", "worst_shape", "growth"), ["plot"]),
+    (6, "plot_line", _plot("line", "base_size_mm", "cells"), ["plot"]),
+    (6, "plot_histogram", _plot("histogram", None, None, builds=[14, 18]), ["plot"]),
+    (6, "plot_bar", _plot("bar", "base_size_mm", "worst_shape"), ["plot"]),
     (6, "pipeline", "R.openWindow('pipeline', {});", ["pipeline"]),
-    (7, "checks_failed", "R.openWindow('checks', {build: 6});", ["checks"]),
+    (7, "checks_failed", "const A = await import('/static/js/api/workspace.js'); const L = await A.listBuilds(R.currentPart().sid);"
+                          " const f = ((L && L.builds) || []).find(b => b.fails > 0); R.openWindow('checks', {build: f ? f.number : 14});"
+                          " return f ? '' : 'no failed build in the demo';", ["checks"]),
     (8, "version_card", _play([VERSION_CARD]), []),
     (8, "versions_window", "R.openWindow('versions', {});", ["versions"]),
     (9, "after_reload", "__RELOAD__", []),
@@ -104,7 +113,7 @@ REAL_STEPS = [
     (1, "part_open", "", []),
     (3, "builds_list", "R.openWindow('builds', {});", ["builds"]),
     (3, "viewer_build", "R.openWindow('viewer', {});", ["viewer"]),
-    (3, "viewer_colour_menu", "return await clickText('Colour by');", ["viewer"]),
+    (3, "viewer_parts_menu", "return await clickText('Parts');", ["viewer"]),
     (4, "study_window", "R.openWindow('study', {});", ["study"]),
     (5, "compare", "R.openWindow('compare', {});", ["compare"]),
     (6, "plot", "R.openWindow('plot', {});", ["plot"]),
@@ -138,12 +147,21 @@ async function typeInto(t) {
 AUDIT = r"""
 (() => {
   const W = innerWidth, H = innerHeight, out = {overflow_x: document.documentElement.scrollWidth > W + 1,
-    offscreen: [], covered: [], clipped: [], ellipsis_no_tooltip: [], words: [], big_numbers: [], fonts: {},
+    offscreen: [], covered: [], clipped: [], ellipsis_no_tooltip: [], words: [], big_numbers: [], fonts: {}, font_where: {},
     colours: {}};
   const name = (el) => (el.id ? '#' + el.id : el.tagName.toLowerCase()) +
     (el.classList.length ? '.' + [...el.classList].slice(0, 2).join('.') : '');
-  const vis = (el) => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+  // checkVisibility also sees what a closed <details>, an ancestor's opacity or content-visibility hides.
+  const vis = (el) => { if (el.checkVisibility && !el.checkVisibility({opacityProperty: true,
+      visibilityProperty: true, contentVisibilityAuto: true})) return false;
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && +s.opacity > 0.05; };
+  // A point that a scrolling or folded ancestor clips away is not on screen, so nothing can cover it there.
+  const shown = (el, x, y) => { for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    if (getComputedStyle(p).overflow === 'visible') continue; const q = p.getBoundingClientRect();
+    if (x < q.left || x > q.right || y < q.top || y > q.bottom) return false; } return true; };
+  // Screen-reader-only text (1 px box or a clip) is meant to be clipped.
+  const srOnly = (r, s) => r.width <= 2 || r.height <= 2 || (s.clip && s.clip !== 'auto') || s.clipPath.startsWith('inset(50%');
   const all = [...document.body.querySelectorAll('*')].filter(vis);
   for (const el of all) {
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
@@ -151,24 +169,36 @@ AUDIT = r"""
     const ctrl = el.matches('button,[role=button],a[href],input,select,textarea,summary');
     if ((leaf || ctrl) && (r.right > W + 1 || r.left < -1) && r.top < H) out.offscreen.push(name(el));
     if (ctrl && r.top >= 0 && r.bottom <= H && r.left >= 0 && r.right <= W) {
-      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) out.covered.push(name(el) + ' under ' + name(hit));
+      const x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y);
+      // A plot draws a clear hit circle over each point on purpose: same <svg> means it is the plot's own layer.
+      const sameSvg = hit && el.closest('svg') && el.closest('svg') === hit.closest('svg');
+      if (hit && hit !== el && !el.contains(hit) && !hit.contains(el) && !sameSvg && shown(el, x, y))
+        out.covered.push(name(el) + ' under ' + name(hit));
     }
-    if (leaf && el.scrollWidth > el.clientWidth + 1 && /hidden|clip/.test(s.overflowX)) {
+    if (leaf && !srOnly(r, s) && el.scrollWidth > el.clientWidth + 1 && /hidden|clip/.test(s.overflowX)) {
       if (s.textOverflow === 'ellipsis') { if (!el.closest('[title]')) out.ellipsis_no_tooltip.push(name(el)); }
       else out.clipped.push(name(el));
     }
     if (leaf) {
       const f = s.fontFamily.split(',')[0].replace(/["']/g, '').trim(); out.fonts[f] = (out.fonts[f] || 0) + 1;
+      if (!/^Geist/.test(f)) (out.font_where[f] = out.font_where[f] || []).length < 3 && out.font_where[f].push(name(el));
       for (const p of ['color', 'backgroundColor', 'borderTopColor']) {
         const c = s[p]; if (c && c !== 'rgba(0, 0, 0, 0)') out.colours[c] = (out.colours[c] || 0) + 1; }
     }
   }
-  const text = document.body.innerText;
+  // The user's own words (their chat bubbles, the example asks) are shown as typed: the word rules judge ours only.
+  const theirs = [...document.querySelectorAll('.im.user, .ws-empty-asks')].map((e) => e.innerText);
+  let text = document.body.innerText; for (const t of theirs) if (t) text = text.split(t).join(' ');
   const bad = [[/\bTODO\b|lorem ipsum|coming soon/i, 'placeholder'], [/\bundefined\b|\bNaN\b|\[object Object\]/, 'raw value'],
     [/\bthe (AI|agent)\b/i, 'say Opus'], [/\b(?:b|st|v)_[0-9a-f]{3,}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-/i, 'id on screen'],
     [/\by\+(?!\s*estimate)/i, 'y+ without "estimate" (check)'], [/Traceback|Exception:|stack trace/i, 'raw error']];
   for (const [re, why] of bad) { const m = text.match(re); if (m) out.words.push(why + ': "' + m[0] + '"'); }
+  // House forms from the consistency checklist: reported, never failing (another package owns each fix).
+  out.forms = [];
+  const forms = [[/(?:limit|[≥≤])\s*0\.\d(?!\d)/, 'limit with one decimal'], [/\+\s?Add plot/, '"+ Add plot"'],
+    [/Study: /, '"Study:" not "Study ·"'], [/\b\d+(?:\.\d+)?\s?-\s?\d+(?:\.\d+)?\s?mm\b/, 'range with a hyphen'],
+    [/\d\s[–-]\s\d/, 'spaced range dash'], [/Shape · #/, 'histogram title "Shape"']];
+  for (const [re, why] of forms) { const m = text.match(re); if (m) out.forms.push(why + ': "' + m[0] + '"'); }
   for (const m of text.matchAll(/(?<![\d.,#v])\d{5,}(?![\d.])/g)) { out.big_numbers.push(m[0]); if (out.big_numbers.length > 5) break; }
   for (const k of ['offscreen', 'covered', 'clipped', 'ellipsis_no_tooltip']) out[k] = [...new Set(out[k])].slice(0, 12);
   return out;
@@ -193,6 +223,21 @@ def _fold(page, folded: bool) -> bool:
       return app.classList.contains('wb-collapsed') === {want}; }})()"""))
 
 
+READY = "document.getElementById('stage') && document.getElementById('stage').children.length > 0"
+
+
+def _open(page, url: str, fresh: bool = False) -> None:
+    page.open(url, ready=READY)
+    if fresh:
+        page.evaluate("localStorage.clear()")
+        page.open(url, ready=READY)
+    if MODE != "real" and "mock=1" in url:
+        page.wait_for("document.documentElement.dataset.wsDemo === 'ready'", timeout=90, what="the demo part")
+    page.wait_for("(async () => { await globalThis.__hexeraWorkspacePackages; return true; })()", timeout=60,
+                  what="the packages")
+    page.settle(0.8)
+
+
 def _url(base_url: str) -> str:
     if MODE == "real":
         return f"{base_url}/ui" + (f"#{PART}" if PART else "")
@@ -214,7 +259,7 @@ def _sheet(out: Path, shots: list[dict]) -> None:
                     cells.append("<td></td>")
                     continue
                 flags = "; ".join(f"{k}: {v}" for k, v in s["audit"].items()
-                                  if k in HARD + ("offscreen", "clipped", "ellipsis_no_tooltip", "big_numbers") and v)
+                                  if k in HARD + ("offscreen", "clipped", "ellipsis_no_tooltip", "big_numbers", "forms") and v)
                 cells.append(f'<td><a href="{s["file"]}"><img src="{s["file"]}" width="220"></a>'
                              f'<div class="{"bad" if s["hard"] else ""}">{html.escape(flags or s["note"] or "")}</div></td>')
         rows.append(f"<tr><th>{step}. {name}</th>{''.join(cells)}</tr>")
@@ -228,11 +273,11 @@ def _sheet(out: Path, shots: list[dict]) -> None:
 def test_workspace_walk(browser, base_url):
     try:
         probe = browser.new_page()
-        probe.open(_url(base_url))
+        probe.open(_url(base_url), ready=READY)
         probe.settle(1.0)
         windows = probe.evaluate("(async () => { try { const R = await import('/static/js/workspace/registry.js');"
-                                 " return (R.windowIds ? R.windowIds() : Object.keys(R.windows || {})); }"
-                                 " catch (e) { return null; } })()")
+                                 " await globalThis.__hexeraWorkspacePackages;"
+                                 " return R.windows().map((w) => w.id); } catch (e) { return null; } })()")
     finally:
         browser.close_page(probe)
     baseline = windows is None
@@ -248,16 +293,18 @@ def test_workspace_walk(browser, base_url):
         try:
             page._send("Emulation.setDeviceMetricsOverride", {"width": w, "height": h, "deviceScaleFactor": 1,
                                                               "mobile": False})
-            page.open(_url(base_url))
-            page.settle(1.0)
+            _open(page, _url(base_url), fresh=True)
             for step, name, action, needs in steps:
-                missing = [n for n in needs if windows and n not in windows]
+                missing = [n for n in needs if windows and n not in windows and n not in ("viewer", "builds")]
                 note = ""
                 if missing:
                     note = "not merged: " + ", ".join(missing)
                 elif action == "__RELOAD__":
-                    page.open(_url(base_url))
-                    page.settle(1.5)
+                    _open(page, _url(base_url))
+                elif action == "__PART__":
+                    _open(page, _url(base_url), fresh=True)
+                elif action == "__EMPTY__":
+                    _open(page, _url(base_url).replace("?mock=1", ""), fresh=True)
                 elif action:
                     note = page.evaluate(f"(async () => {{ {HELPERS}\n {action}\n return ''; }})()", timeout=60) or ""
                     page.settle(0.6)
