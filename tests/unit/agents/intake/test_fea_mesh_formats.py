@@ -176,7 +176,7 @@ def test_a_car_body_surface_is_told_it_is_not_a_solid_with_the_way_on():
     assert view["can_proceed"] is False and view["blocked_kind"] == "surface"
     said = view["single_part_only"]
     assert said.startswith("This is a surface, not a closed solid: it is made of 395 separate surface pieces")
-    assert "shell meshes for surfaces like this are coming" in said
+    assert "no solid can be meshed from it as it is" in said and "coming" not in said   # NODE-6: no stale promise
     assert "395 separate bodies" not in said                 # not the multi-part message
     assert view["way_out"] == fea_check.WAY_OUT_SOLID and "closed solid" in view["way_out"]
 

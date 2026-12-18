@@ -377,10 +377,25 @@ def _build(job: dict[str, Any]) -> None:
     except Exception as exc:      # noqa: BLE001 - one bad build is reported, never fatal to the run
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        if not result["error"]:
+            unused_rows(controls, result["applied"])
         result["seconds"] = round(time.monotonic() - t0, 2)
         write_json(out / "result.json", result)
         if gmsh.isInitialized():
             gmsh.finalize()
+
+
+def unused_rows(controls: list[dict[str, Any]], applied: list[dict[str, Any]]) -> None:
+    """Every command Opus set gets a row (E2): one this route did not use is said as not applied, never left silent.
+    The engine choice is not a mesh setting, so it gets none."""
+    said = {str(r.get("id")) for r in applied if r.get("id") is not None}
+    for c in controls:
+        op = str(c.get("op") or "")
+        if op == "engine" or c.get("id") is None or str(c.get("id")) in said:
+            continue
+        applied.append({"id": c.get("id"), "op": op, "done": False,
+                        "note": f"not applied: the gmsh flow route has no setting for {op.replace('_', ' ') or 'this'}"
+                                "; the mesh was built without it"})
 
 
 def _openfoam(out: Path) -> dict[str, Any]:

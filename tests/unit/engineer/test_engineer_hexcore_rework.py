@@ -1,6 +1,6 @@
 """LAD-cfd-tmp96 on the engineer's hex core route: a build that reworks areas of its base build's mesh runs the
-reworks on the base's case (never a new mesh), each said; a base that cannot be reworked means the part is meshed from
-the CAD as usual, said on each rework's row; the redone areas are the look's first candidates."""
+reworks on the base's case (never a new mesh), each said; a base that cannot be reworked stops the build with the reason
+and the ways on, nothing built; the redone areas are the look's first candidates."""
 from __future__ import annotations
 
 import json
@@ -56,14 +56,31 @@ def test_tmp96_the_base_case_is_copied_with_the_reworks_and_faces_turned_into_po
     assert res["planned"] and res["reworked"] == "b1"
 
 
-def test_tmp96_a_base_that_cannot_be_reworked_is_said_and_the_part_meshed_from_the_cad(tmp_path):
+def test_tmp96_a_base_that_cannot_be_reworked_is_said_with_the_ways_on_and_nothing_is_built(tmp_path):
     rw = [{"id": "c2", "op": "rework", "base": "b1", "tool": "improve_quality", "where": {"box": [0, 0, 0, 1, 1, 1]}}]
     out = tmp_path / "builds" / "b2"
-    assert "no build b1" in HC.rework_case(tmp_path, out, CONTROLS + rw)
+    why = HC.rework_case(tmp_path, out, CONTROLS + rw)
+    assert "no build b1" in why and "nothing was built" in why and "To go on" in why
     _base(tmp_path)
     changed = [{**CONTROLS[0], "size_mm": 3.0}]
-    assert "the commands changed since b1" in HC.rework_case(tmp_path, out, changed + rw)
+    why = HC.rework_case(tmp_path, out, changed + rw)
+    assert "the commands changed since b1" in why and "rework b1" in why and "meshed again" not in why
     assert not (out / "case").exists()
+
+
+def test_a_refused_rework_stops_the_build_before_any_mesh_is_made(tmp_path, monkeypatch):
+    # NODE-2: never a quiet whole remesh from the CAD in place of the rework Opus asked for
+    _base(tmp_path)
+    ran = []
+    monkeypatch.setattr(HC, "run_child", lambda *a, **k: ran.append("child") or (0, "", ""))
+    monkeypatch.setattr(HC, "run_case", lambda *a, **k: ran.append("case") or {"rc": 0})
+    route = HC.HexCore.__new__(HC.HexCore)
+    route.cad, route.k, route.threads, route.base, route.state = "", 1.0, 1, "", {}
+    route.job_id = "j"
+    rw = [{"id": "c2", "op": "rework", "base": "b1", "tool": "layers", "where": {"faces": ["F3"]}}]
+    r = route.build(tmp_path, "b2", [{**CONTROLS[0], "size_mm": 3.0}] + rw)
+    assert not r.ok and ran == [] and "nothing was built" in r.error
+    assert [(a["id"], a["done"]) for a in r.applied] == [("c2", False)]
 
 
 def test_tmp96_the_rows_from_the_mesh_machine_reach_the_build(tmp_path):

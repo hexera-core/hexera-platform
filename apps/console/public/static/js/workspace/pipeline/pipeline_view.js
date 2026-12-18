@@ -1,14 +1,21 @@
 // Responsibility: The Pipeline view: the shown build's steps as cards in the order a mesh is made (name, engine, the
 //                 key settings with "N more", the checks, the outputs, and each card's time or "Reused"), joined by
-//                 curved wires in a row, a zig-zag or a column as the window allows; a click on a
+//                 wires in one row, or in one column read top to bottom when a row does not fit; a click on a
 //                 box or a setting puts "About #N · <box> · <setting>" in the chat's chip; while a study runs, each box
-//                 says how many of its builds are past it ("3 of 6 done"), from the study's pushes.
+//                 says how many of its builds are past it ("3 of 6 done"), from the study's pushes. While the shown
+//                 build is being made on this page, its cards are the run box's own steps, followed as they happen.
 // Boundaries: read-only - it shows facts and has no inputs; a change is typed in the chat. Data only through the
-//             injected api; the chip only through the injected setContext.
-import { BOXES, BOX_WORKER_STEP, placeBuild, studyCounts } from "./boxes.js";
+//             injected api; the run on the page only through the injected `run`; the chip only through setContext.
+import { BOXES, BOX_WORKER_STEP, liveBoxes, placeBuild, studyCounts } from "./boxes.js";
+import { heldChanges, repairChosen, repairFromRecord, repairFromRun } from "./repair_box.js";
 import { fmtCount, fmtValue } from "../measures/ramp.js";
 
 export const KEY_SETTINGS = 3;
+const KEY_PROBLEMS = 4;
+// what a step's state says beside its name when it is not simply done (the run box's own marks)
+const STATE_WORDS = { bad: "Did not pass", back: "Sent back", warn: "With a warning", nomesh: "No mesh built", ended: "Stopped",
+                      waiting: "Waiting for you" };
+const FOLLOW_MS = 500;       // the run box's own beat
 
 function h(tag, props, ...kids) {
   const n = document.createElement(tag);
@@ -68,14 +75,17 @@ function settingParts(field, value) {
 }
 
 export function createPipelineView(deps) {
-  const { api = {}, setContext = () => {}, getContext = () => ({}), currentPart = () => ({}) } = deps || {};
+  const { api = {}, setContext = () => {}, getContext = () => ({}), currentPart = () => ({}), run = null,
+          compare = null } = deps || {};
   const fn = {
     build: api.getBuild, builds: api.listBuilds, fields: api.fields || api.listFields,
     outputs: api.buildOutputs || api.listOutputs, studies: api.listStudies, study: api.getStudy,
+    job: api.job, review: api.review, surfaces: api.surfaces,
   };
   const S = { el: null, sid: null, n: null, build: null, fields: null, outputs: [], study: null, seq: 0,
-              open: new Set(), state: "idle", timer: 0, hot: null, drawn: "", enterTimer: 0, wireRaf: 0, ro: null };
-  let head, sub, status, studyLine, flow, empty;
+              open: new Set(), state: "idle", timer: 0, hot: null, drawn: "", enterTimer: 0, wireRaf: 0, ro: null,
+              job: null, held: null, parts: null, beat: 0, live: null, cards: new Map(), view3d: null };
+  let head, sub, status, studyLine, flow, empty, both;
 
   /* ------------------------------------------------------------------ window hooks ---------------------------- */
   function mount(el, ctx) {
@@ -87,7 +97,10 @@ export function createPipelineView(deps) {
     studyLine = h("p", { class: "wpl-study", hidden: true, "aria-live": "polite" });
     empty = h("div", { class: "wpl-empty", hidden: true });
     flow = h("div", { class: "wpl-flow", role: "list", "aria-label": "Steps of the build" });
-    el.replaceChildren(head, studyLine, empty, flow);
+    both = h("div", { class: "wpl-both", hidden: true });
+    el.replaceChildren(head, studyLine, empty, flow, both);
+    clearInterval(S.beat);
+    if (run) S.beat = setInterval(follow, FOLLOW_MS);
     if (typeof ResizeObserver === "function") {
       // a wider or narrower window: the flow may change shape; the wires follow the cards either way
       S.ro = new ResizeObserver(() => { if (flow.querySelector(":scope > .wpl-box")) { shape(); wiresSoon(); } });
@@ -109,6 +122,8 @@ export function createPipelineView(deps) {
   function unmount() {
     clearTimeout(S.timer);
     clearTimeout(S.enterTimer);
+    clearInterval(S.beat);
+    closeBoth();
     cancelAnimationFrame(S.wireRaf);
     if (S.ro) S.ro.disconnect();
     S.ro = null;
@@ -160,6 +175,7 @@ export function createPipelineView(deps) {
     const my = ++S.seq;
     if (sid !== S.sid) { S.study = null; S.fields = null; S.open.clear(); }
     S.sid = sid || null;
+    if (!quiet) closeBoth();
     if (!S.sid) { S.n = null; S.build = null; setEmpty("Open a part to see how its builds are made."); return; }
     if (!quiet) loading(n);
     const needFields = !S.fields;
@@ -197,17 +213,127 @@ export function createPipelineView(deps) {
     if (n !== S.n) S.open.clear();
     S.n = n;
     S.build = b;
-    const outs = b.status === "passed" || b.status === "notes" ? await call(fn.outputs, S.sid, n) : null;
+    const jid = b.job_id || null;
+    if (!S.job || S.job.id !== jid) { S.job = { id: jid, repair: null, file: "", known: false }; S.held = null; S.parts = null; }
+    // a build being made shows what the run box has at once; its job's record follows
+    if (liveRun()) render();
+    const [outs, job] = await Promise.all([
+      b.status === "passed" || b.status === "notes" ? call(fn.outputs, S.sid, n) : null,
+      jid ? call(fn.job, jid) : null]);
     if (my !== S.seq || !S.el) return;
     S.outputs = arr(outs, "outputs") || [];
+    if (job) S.job = { id: jid, repair: job.repair || null, file: job.file || "", known: true };
     render();
+    readParts();
+  }
+
+  /* ------------------------------------------------------------------ the run on the page ---------------------- */
+  /** The run box's steps, when the run on the page is the shown build's and the build has no finished record of its own:
+   *  the same rows, words and times the run box shows. */
+  function liveRun() {
+    if (!run || !S.build || !S.build.job_id) return null;
+    const r = run();
+    if (!r || !r.run || r.job !== S.build.job_id) return null;
+    return S.build.status === "building" || !(S.build.steps || []).length ? r.run : null;
+  }
+
+  function liveBoxesNow(r) {
+    const chosen = repairChosen(S.job && S.job.repair), step = r.repair;
+    // the repair's box: there when the user chose it, or when it is already at work; never for a check that did nothing
+    const there = step && (step.worked || (chosen !== false && !step.skipped && (chosen || step.facts.length > 0)));
+    const rec = r.ended ? repairFromRecord(S.job && S.job.repair) : null;
+    const box = rec ? { ...rec, time: step ? step.time : "" }
+      : there ? repairFromRun(step, { waiting: r.waiting, held: S.held }) : null;
+    return liveBoxes(r, { repair: box, file: (S.job && S.job.file) || "" });
+  }
+
+  /** Every half second, as the run box itself: the steps as they are now. Only a card that says something new is drawn
+   *  again; a running step's time and its one line change in place. */
+  function follow() {
+    if (!S.el || S.state === "loading" || S.el.closest("[hidden]")) return;
+    const r = run() || {};
+    if (!S.build) {
+      // the part's first build has just started: it has a number a moment after its run
+      if (r.job && r.run && !r.run.ended && S.sid && S.state === "empty") refreshSoonOnce(1500);
+      return;
+    }
+    const live = liveRun();
+    if (!live) { S.live = null; return; }
+    const was = S.live || {};
+    S.live = { waiting: live.waiting, ended: live.ended, repair: live.repair && live.repair.state };
+    if (live.waiting && !was.waiting) readHeld();
+    // the run is over: its record follows within moments, and takes over
+    if (live.ended && S.build.status === "building") refreshSoonOnce(2000);
+    setHead();
+    const boxes = liveBoxesNow(live), ids = boxes.map((b) => b.id).join();
+    const drawn = [...flow.querySelectorAll(":scope > .wpl-box")].map((c) => c.dataset.box).join();
+    if (ids !== drawn) { render({ enter: false }); return; }
+    let moved = false;
+    boxes.forEach((b, i) => {
+      const at = S.cards.get(b.id);
+      if (!at || at.sig !== sigOf(b)) {
+        const card = boxEl(b, i);
+        (at ? at.el : flow.querySelector(`[data-box="${CSS.escape(b.id)}"]`)).replaceWith(card);
+        moved = true;
+      } else setNow(at.el, b);
+    });
+    if (moved) { markChosen(); wiresSoon(); }
+  }
+
+  function refreshSoonOnce(ms) {
+    if (S.soon) return;
+    S.soon = true;
+    setTimeout(() => { S.soon = false; if (S.el) open(S.sid, S.n, { quiet: true }); }, ms);
+  }
+
+  /** What an open review holds back, read once when the run stops for it. */
+  async function readHeld() {
+    const id = S.job && S.job.id;
+    const held = heldChanges(await call(fn.review, id));
+    if (S.el && S.job && S.job.id === id) S.held = held;
+  }
+
+  /** The part before and after its repair, when the build kept them: read once, and only for a repair that changed it. */
+  async function readParts() {
+    const id = S.job && S.job.id, rec = repairFromRecord(S.job && S.job.repair);
+    if (!id || !compare || !rec || !rec.changed || S.parts) return;
+    S.parts = { id, data: null };
+    const d = await call(fn.surfaces, id);
+    const has = (p) => !!(p && (p.patches || []).length);
+    if (!S.el || !S.parts || S.parts.id !== id || !d || !has(d.original) || !has(d.repaired)) return;
+    S.parts.data = d;
+    if (S.state === "ready") render({ enter: false });
+  }
+
+  async function openBoth() {
+    if (!S.parts || !S.parts.data) return;
+    const host = h("div", { class: "wpl-both-view v-canvas" });
+    const back = h("button", { type: "button", class: "wpl-retry", onclick: () => { closeBoth(); wiresSoon(); } }, "Back to the steps");
+    both.replaceChildren(h("div", { class: "wpl-both-bar" }, h("p", {}, "Your part before and after the repair"), back), host);
+    both.hidden = false;
+    flow.hidden = true;
+    back.focus();
+    const my = S.view3d = {};
+    let ctl = null;
+    try { ctl = await compare(host, S.job.id, S.job.repair, S.parts.data); } catch { ctl = null; }
+    if (S.view3d !== my) { if (ctl) ctl.stop(); return; }
+    if (!ctl) host.replaceChildren(h("p", { class: "wpl-none" }, "The before and after view could not be drawn."));
+    S.view3d = ctl || {};
+  }
+
+  function closeBoth() {
+    if (S.view3d && S.view3d.stop) S.view3d.stop();
+    S.view3d = null;
+    if (both) { both.replaceChildren(); both.hidden = true; }
+    if (flow) flow.hidden = false;
   }
 
   /* ------------------------------------------------------------------ drawing --------------------------------- */
-  // The flow takes the shape the window has room for: one row, a zig-zag down two columns, or one column. Curved wires
+  // The flow is one row, or, when the window has no room for it, one column read from the top down; never two columns,
+  // whose order could not be read (Areen, 18 Dec). Wires
   // join each step's output to the next step's first line; a soft pulse runs along them from the first step to the
   // last; a step a study's builds are in breathes. No motion at all under prefers-reduced-motion.
-  const ROW_MIN = 190, ROW_GAP = 60, ZIG_MIN = 560, TRAVEL = 0.7, REST = 2.6;
+  const ROW_MIN = 190, ROW_GAP = 60, TRAVEL = 0.7, REST = 2.6;
   const SEC_WORDS = { settings: "Settings", checks: "Checks", outputs: "Outputs" };
   const NS = "http://www.w3.org/2000/svg";
   const reduced = () => !!(globalThis.matchMedia && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -223,8 +349,9 @@ export function createPipelineView(deps) {
     const st = S.build && S.build.status;
     status.hidden = !st;
     if (st) {
-      status.textContent = S.build.status_words || STATUS_WORDS[st] || "";
-      status.dataset.role = STATUS_ROLE[st] || "idle";
+      const held = st === "building" && S.live && S.live.waiting;
+      status.textContent = held ? "Waiting for your review" : S.build.status_words || STATUS_WORDS[st] || "";
+      status.dataset.role = held ? "warn" : STATUS_ROLE[st] || "idle";
     }
   }
 
@@ -277,15 +404,67 @@ export function createPipelineView(deps) {
     return b;
   }
 
+  /** What a card says, its running time and line aside: a card is drawn again only when this changes. */
+  function sigOf(b) { return JSON.stringify({ ...b, time: 0, doing: 0, pct: 0, moving: 0, open: S.open.has(b.id) }); }
+
+  /** A running step's time and its one line, in place. */
+  function setNow(card, b) {
+    const t = card.querySelector(".wpl-time"), now = card.querySelector(".wpl-now");
+    if (t && b.live) { t.textContent = b.time; t.hidden = !b.time; }
+    if (!now) return;
+    const on = b.state === "active" || !!b.doing;
+    now.hidden = !on;
+    now.querySelector("p").textContent = b.doing || "Working";
+    now.classList.toggle("is-moving", b.moving || b.pct === null || b.pct === undefined);
+    now.querySelector("i").style.width = b.moving || !Number.isFinite(b.pct) ? "" : `${b.pct}%`;
+  }
+
+  /** The lines of a repair or of a running step: counts, what each problem came to, the build's own steps, plain facts. */
+  function plainSecs(box) {
+    const out = [], isOpen = S.open.has(box.id);
+    const row = (x) => h("li", { class: `wpl-row${x.tone ? ` is-${x.tone}` : ""}` }, h("span", { class: "wpl-k" }, x.k), " ",
+      h("span", { class: "wpl-v" }, x.v));
+    if ((box.facts || []).length) out.push(h("div", { class: "wpl-sec", "data-sec": "facts" },
+      h("ul", { class: "wpl-lines" }, box.facts.map((t) => h("li", { class: "wpl-fact" }, t)))));
+    if ((box.sub || []).length) out.push(h("div", { class: "wpl-sec", "data-sec": "steps" }, h("ul", { class: "wpl-lines" },
+      box.sub.map((s) => h("li", { class: `wpl-row is-${s.state}` }, h("span", { class: "wpl-k" }, s.name), " ",
+        h("span", { class: "wpl-v" }, s.state === "active" ? "now" : s.state === "bad" ? "stopped" : s.time))))));
+    if ((box.kv || []).length) out.push(h("div", { class: "wpl-sec", "data-sec": "counts" },
+      h("ul", { class: "wpl-lines" }, box.kv.map(row))));
+    const probs = box.problems || [];
+    if (probs.length) {
+      // while it runs the newest are the ones to see; afterwards the list reads from the first
+      const some = isOpen ? probs : box.live ? probs.slice(-KEY_PROBLEMS) : probs.slice(0, KEY_PROBLEMS);
+      out.push(h("div", { class: "wpl-sec", "data-sec": "problems" }, h("p", { class: "wpl-sec-t" }, "Problems"),
+        h("ul", { class: "wpl-lines" }, some.map((p) => h("li", { class: `wpl-prob${p.tone ? ` is-${p.tone}` : ""}` },
+          h("span", { class: "wpl-k" }, p.text), " ", h("span", { class: "wpl-v" }, p.v),
+          p.sub ? h("span", { class: "wpl-why" }, p.sub) : null)))));
+      if (probs.length > KEY_PROBLEMS) out.push(moreBtn(box, probs.length - KEY_PROBLEMS, isOpen));
+    }
+    if (box.id === "repair" && S.parts && S.parts.data && !box.live) {
+      out.push(h("button", { type: "button", class: "wpl-retry wpl-compare", onclick: openBoth }, "See before and after"));
+    }
+    return out;
+  }
+
+  function moreBtn(box, n, isOpen) {
+    return h("button", { type: "button", class: "wpl-more", "aria-expanded": isOpen ? "true" : "false", onclick: () => {
+      if (S.open.has(box.id)) S.open.delete(box.id); else S.open.add(box.id);
+      render({ enter: false });
+    } }, isOpen ? "Fewer" : `${n} more`);
+  }
+
   function boxEl(box, i) {
-    const failed = box.checks.some((c) => c && c.result === "failed");
-    const engine = box.engine ? (ENGINE[String(box.engine).toLowerCase()] || keyWords(box.engine).toLowerCase()) : "";
-    const time = box.reused ? "Reused" : stepTime(box.seconds);
+    const failed = box.checks.some((c) => c && c.result === "failed") || box.state === "bad";
+    const engine = box.file ? box.file : box.engine ? (ENGINE[String(box.engine).toLowerCase()] || keyWords(box.engine).toLowerCase()) : "";
+    const time = box.reused ? "Reused" : box.time || stepTime(box.seconds);
     const tip = box.steps.map((s) => `${s.name}: ${s.reused ? "reused" : stepTime(s.seconds) || "no time recorded"}`)
       .join("\n");
     const head = h("div", { class: "wpl-card-head" },
       h("div", { class: "wpl-titles" }, chip(box.name, box.name, { step: box.name }, "wpl-name"),
-        engine ? h("p", { class: "wpl-engine" }, engine) : null),
+        engine ? h("p", { class: "wpl-engine", title: box.file || null }, engine) : null,
+        // a repair's own counts say what was left; its one word beside the name is that it waits
+        STATE_WORDS[box.state] && (box.id !== "repair" || box.state === "waiting") ? h("p", { class: `wpl-state is-${box.state}` }, STATE_WORDS[box.state]) : null),
       h("span", { class: `wpl-time${box.reused ? " is-reused" : ""}`, title: tip || null, hidden: !time }, time));
 
     const lines = [
@@ -311,22 +490,25 @@ export function createPipelineView(deps) {
     });
     let more = null;
     if (lines.length > KEY_SETTINGS) {
-      more = h("button", { type: "button", class: "wpl-more", "aria-expanded": isOpen ? "true" : "false" },
-        isOpen ? "Fewer" : `${lines.length - KEY_SETTINGS} more`);
-      more.addEventListener("click", () => {
-        if (S.open.has(box.id)) S.open.delete(box.id); else S.open.add(box.id);
-        render({ enter: false });
-      });
+      more = moreBtn(box, lines.length - KEY_SETTINGS, isOpen);
     }
     const foot = h("div", { class: "wpl-foot", hidden: true },
       h("p", { class: "wpl-count", hidden: true, "data-box": box.id }),
       h("div", { class: "wpl-meter", "aria-hidden": "true" }, h("i", {})));
     // a house box this build has no step for says so, rather than standing empty
-    const none = !lines.length && !box.steps.length && !box.waiting
-      ? h("p", { class: "wpl-none" }, "No step of its own in this build.") : null;
-    const card = h("section", { class: `wpl-box${failed ? " has-failed" : ""}${lines.length ? "" : " is-bare"}`,
-                                role: "listitem", "data-box": box.id, "aria-label": box.name, style: `--i:${i}` },
-      head, none, secs, more, foot);
+    const own = box.live || box.id === "repair" ? plainSecs(box) : [];
+    const say = box.note || (!lines.length && !own.length && !box.steps.length && !box.waiting && !box.live && !box.time
+      && box.id !== "repair" ? "No step of its own in this build." : "");
+    const none = say ? h("p", { class: "wpl-none" }, say) : null;
+    const now = box.live ? h("div", { class: "wpl-now", hidden: true }, h("div", { class: "wpl-meter", "aria-hidden": "true" },
+      h("i", {})), h("p", { role: "status" })) : null;
+    const card = h("section", { class: `wpl-box${failed ? " has-failed" : ""}${lines.length || own.length ? "" : " is-bare"}`
+                                  + `${box.state === "active" ? " is-active" : box.state === "todo" ? " is-todo" : ""}`,
+                                role: "listitem", "data-box": box.id, "data-state": box.state || null, "data-live": box.live ? "1" : null,
+                                "aria-current": box.state === "active" ? "step" : null, "aria-label": box.name, style: `--i:${i}` },
+      head, none, own, secs, more, now, foot);
+    if (box.live) setNow(card, box);
+    S.cards.set(box.id, { el: card, sig: sigOf(box) });
     card.addEventListener("pointerenter", () => { S.hot = i; lightWires(); });
     card.addEventListener("pointerleave", () => { if (S.hot === i) S.hot = null; lightWires(); });
     return card;
@@ -339,15 +521,15 @@ export function createPipelineView(deps) {
     flow.classList.remove("is-loading");
     clearTimeout(S.enterTimer);
     flow.classList.toggle("is-enter", !!enter && !reduced());
-    if (enter) S.enterTimer = setTimeout(() => flow && flow.classList.remove("is-enter"), 260 + cards.length * 60);
+    // the cards arrive moving: once they stand still the wires are measured again, and the pulse starts
+    if (enter) S.enterTimer = setTimeout(() => { if (S.el) { flow.classList.remove("is-enter"); wiresSoon(); } }, 260 + cards.length * 60);
     shape();
     wiresSoon();
   }
 
   function shapeFor(n) {
     const w = flow.clientWidth || 0;
-    if (n <= 1 || w >= n * ROW_MIN + (n - 1) * ROW_GAP) return "row";
-    return w >= ZIG_MIN ? "zig" : "col";
+    return n <= 1 || w >= n * ROW_MIN + (n - 1) * ROW_GAP ? "row" : "col";
   }
 
   function shape() {
@@ -356,11 +538,6 @@ export function createPipelineView(deps) {
     const changed = flow.dataset.shape !== s;
     flow.dataset.shape = s;
     flow.style.setProperty("--n", String(Math.max(1, cards.length)));
-    cards.forEach((c, i) => {
-      c.style.gridColumn = s === "zig" ? String((i % 2) + 1) : "";
-      c.style.gridRow = s === "zig" ? `${i + 1} / span 2` : "";
-      c.style.setProperty("--shift", s === "col" ? (i % 2 ? "14px" : "-14px") : "0px");
-    });
     return changed;
   }
 
@@ -396,7 +573,10 @@ export function createPipelineView(deps) {
     };
     const s = flow.dataset.shape;
     const ghost = flow.classList.contains("is-loading");
-    const motion = !reduced() && !ghost;
+    const motion = !reduced() && !ghost && !flow.classList.contains("is-enter");
+    // a build being made: the pulse runs into the step at work, the wires behind it are lit and the ones ahead wait
+    const running = cards.some((c) => c.dataset.state === "active"), made = cards.some((c) => c.dataset.state);
+    const onMade = made && !!liveRun();
     const cycle = (cards.length - 1) * TRAVEL + REST;
     const f = (v) => Math.round(v * 10) / 10;
     cards.forEach((c, i) => {
@@ -406,28 +586,23 @@ export function createPipelineView(deps) {
       if (s === "col") {
         p1 = [ra.l + ra.w / 2, ra.t + ra.h];
         p2 = [rb.l + rb.w / 2, rb.t];
-        const dy = Math.max(14, (p2[1] - p1[1]) * 0.6);
-        d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0])},${f(p1[1] + dy)} ${f(p2[0])},${f(p2[1] - dy)} ${f(p2[0])},${f(p2[1])}`;
-      } else if (rb.l >= ra.l + ra.w / 2) {
+        d = `M${f(p1[0])},${f(p1[1])} L${f(p2[0])},${f(p2[1])}`;
+      } else {
         // rightward: out of the step's head, into the next step's first line
         p1 = [ra.l + ra.w, mid(a, ra, ".wpl-card-head")];
-        p2 = [rb.l, mid(c, rb, s === "row" && c.querySelector(".wpl-lines li") ? ".wpl-lines li" : ".wpl-card-head")];
+        p2 = [rb.l, mid(c, rb, c.querySelector(".wpl-lines li") ? ".wpl-lines li" : ".wpl-card-head")];
         const dx = Math.max(18, (p2[0] - p1[0]) * 0.55);
         d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0] + dx)},${f(p1[1])} ${f(p2[0] - dx)},${f(p2[1])} ${f(p2[0])},${f(p2[1])}`;
-      } else {
-        // the zig-zag's way back: out of the left edge, into the next step's right edge
-        p1 = [ra.l, mid(a, ra, ".wpl-card-head")];
-        p2 = [rb.l + rb.w, mid(c, rb, ".wpl-card-head")];
-        const dx = Math.max(18, (p1[0] - p2[0]) * 0.55);
-        d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0] - dx)},${f(p1[1])} ${f(p2[0] + dx)},${f(p2[1])} ${f(p2[0])},${f(p2[1])}`;
       }
-      const g = sv("g", { class: "wpl-wire", "data-from": i - 1, "data-to": i }, svg);
+      const into = c.dataset.state;
+      const g = sv("g", { class: `wpl-wire${onMade && into === "todo" ? " is-ahead" : ""}`, "data-from": i - 1, "data-to": i }, svg);
       sv("path", { class: "wpl-wire-line", d, pathLength: 1, style: `--i:${i}` }, g);
       sv("circle", { class: `wpl-port is-out${a.classList.contains("has-failed") ? " is-failed" : ""}`,
                      cx: f(p1[0]), cy: f(p1[1]), r: 3.5 }, g);
       sv("circle", { class: "wpl-port is-in", cx: f(p2[0]), cy: f(p2[1]), r: 3.5 }, g);
-      if (motion) {
-        const t = TRAVEL / cycle, begin = `${((i - 1) * TRAVEL).toFixed(2)}s`, dur = `${cycle.toFixed(2)}s`;
+      if (motion && (!onMade || (running && into === "active"))) {
+        const one = TRAVEL + 0.5, span = onMade ? one : cycle;
+        const t = TRAVEL / span, begin = `${(onMade ? 0 : (i - 1) * TRAVEL).toFixed(2)}s`, dur = `${span.toFixed(2)}s`;
         const dot = sv("circle", { class: "wpl-pulse", r: 2.6, opacity: 0 }, g);
         sv("animateMotion", { path: d, dur, begin, repeatCount: "indefinite", calcMode: "linear",
                               keyPoints: "0;1;1", keyTimes: `0;${t.toFixed(4)};1` }, dot);
@@ -455,14 +630,23 @@ export function createPipelineView(deps) {
     if (!S.el) return;
     S.state = "ready";
     setHead();
-    let boxes = S.build ? placeBuild(S.build, { fields: S.fields || [], outputs: S.outputs }) : [];
+    const live = liveRun();
+    const rec = live ? null : repairFromRecord(S.job && S.job.repair);
+    // the run box's own time for the repair, while that run is the one on the page
+    const here = rec && run ? run() : null;
+    if (here && here.run && here.job === S.job.id && here.run.repair && here.run.repair.time) rec.time = here.run.repair.time;
+    S.cards.clear();
+    let boxes = live ? (live.started || (live.repair && live.repair.doing) || live.steps.some((s) => s.doing) ? liveBoxesNow(live) : [])
+      : S.build ? placeBuild(S.build, { fields: S.fields || [], outputs: S.outputs, repair: rec }) : [];
     if (!boxes.length && S.study) {
       // a study with no build shown yet: the steps every build goes through, with their counts only
       boxes = BOXES.map((b) => ({ ...b, steps: [], settings: [], checks: [], outputs: [], seconds: 0, reused: false,
                                   waiting: true }));
     }
     if (!boxes.length) {
-      empty.replaceChildren(h("p", {}, `Build #${S.n} has no steps recorded yet.`));
+      const made = S.build && S.build.status === "building", attached = made && run && (run() || {}).job === S.build.job_id;
+      empty.replaceChildren(h("p", {}, made && !attached && run ? `Build #${S.n} is being made. Its steps show here once it ends.`
+        : `Build #${S.n} has no steps recorded yet.`));
       empty.hidden = false;
       clearFlow();
       renderStudy();
@@ -531,6 +715,8 @@ export function createPipelineView(deps) {
     cards.forEach((card) => {
       const p = card.querySelector(".wpl-count"), foot = card.querySelector(".wpl-foot");
       if (!p || !foot) return;
+      // a build being made here shows its own run; the study's line above the steps says the rest
+      if (card.dataset.live) { p.hidden = true; foot.hidden = true; return; }
       const id = p.dataset.box;
       card.classList.toggle("is-busy", busy.has(id));
       if (!(id in counts.perBox)) { p.hidden = true; foot.hidden = true; return; }
@@ -545,7 +731,7 @@ export function createPipelineView(deps) {
   }
 
   return {
-    mount, show, unmount, onContext, onStudy, onWorker, refreshSoon,
+    mount, show, unmount, onContext, onStudy, onWorker, refreshSoon, follow,
     get state() { return { sid: S.sid, build: S.n, status: S.state, study: S.study }; },
   };
 }

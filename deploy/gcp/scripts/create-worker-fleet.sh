@@ -149,6 +149,13 @@ STUDY_WORKER_SLOTS="${STUDY_WORKER_SLOTS:-4}"
 [[ "${STUDY_WORKER_SLOTS}" =~ ^[0-9]+$ ]] && [ "${STUDY_WORKER_SLOTS}" -gt 0 ] \
   || die "STUDY_WORKER_SLOTS must be a positive whole number, got '${STUDY_WORKER_SLOTS}'"
 
+# THE CHAT'S SLOTS ON ONE INSTANCE: the --concurrency of the talk container (worker/startup.sh), which drains
+# `engineer_talk`. One slot holds one chat turn, mostly waiting on the model. create-queue-depth-publisher.sh
+# reads the same variable, so the demand counts the slots the fleet really has.
+TALK_WORKER_SLOTS="${TALK_WORKER_SLOTS:-128}"
+[[ "${TALK_WORKER_SLOTS}" =~ ^[0-9]+$ ]] && [ "${TALK_WORKER_SLOTS}" -gt 0 ] \
+  || die "TALK_WORKER_SLOTS must be a positive whole number, got '${TALK_WORKER_SLOTS}'"
+
 # scaling - the same knobs create-queue-depth-publisher.sh reads, so the two writers of this policy
 # cannot disagree about it
 WORKER_MIG_MIN_REPLICAS="${WORKER_MIG_MIN_REPLICAS:-0}"
@@ -729,6 +736,8 @@ WORKER_METADATA=(
   "geometry-stop-timeout=${GEOMETRY_STOP_TIMEOUT}"
   # The study container's slots (STUDY_WORKER_SLOTS above), read by startup.sh as its --concurrency.
   "study-worker-slots=${STUDY_WORKER_SLOTS}"
+  # ...and the talk container's (TALK_WORKER_SLOTS above).
+  "talk-worker-slots=${TALK_WORKER_SLOTS}"
   # THE OBJECT STORE AND THE DEPLOYMENT'S OWN NAMES, from the same variables create-api-service.sh
   # gives the API. The env object above is published once, from .env.example, the first time a
   # personal environment's fleet is created and never again - so without these a dev-<slug> worker
@@ -830,8 +839,8 @@ WORKER_METADATA=(
   || WORKER_METADATA+=("cad-repair-standalone-jobs=${CAD_REPAIR_STANDALONE_JOBS}")
 [ -z "${CAD_REPAIR_INVESTIGATION_TRACE:-}" ] \
   || WORKER_METADATA+=("cad-repair-investigation-trace=${CAD_REPAIR_INVESTIGATION_TRACE}")
-# The shell AI fix (AILOOP-11), only when stated: off by default everywhere. With it on, shell and surface runs are
-# made on the worker (the mesh job holds no model key) and their finished mesh is tidied by the loop's model route.
+# The shell AI fix (AILOOP-11), stated on every deploy (NODE-5). With it on, shell and surface runs are made on the
+# worker (the mesh job holds no model key) and their finished mesh is tidied by the loop's model route.
 [ -z "${SHELL_AI_FIX:-}" ] || WORKER_METADATA+=("shell-ai-fix=${SHELL_AI_FIX}")
 [ -z "${SHELL_AI_FIX_MAX_SECONDS:-}" ] || WORKER_METADATA+=("shell-ai-fix-max-seconds=${SHELL_AI_FIX_MAX_SECONDS}")
 [ -z "${SHELL_AI_FIX_MAX_CALLS:-}" ] || WORKER_METADATA+=("shell-ai-fix-max-calls=${SHELL_AI_FIX_MAX_CALLS}")
@@ -863,11 +872,14 @@ resolve_ai_models
 # capture provenance (the job record's model names), kept equal to the routes above
 [ -z "${DEEPSEEK_MODEL:-}" ] || WORKER_METADATA+=("deepseek-model=${DEEPSEEK_MODEL}")
 [ -z "${REVIEWER_MODEL:-}" ] || WORKER_METADATA+=("reviewer-model=${REVIEWER_MODEL}")
-# The FEA local change (VER-mark24), only when stated: off by default everywhere. With it on, a change asked at marks on
-# a delivered solid mesh is made there on the worker (engines/fea_local_rework), every other element as it was.
+# The FEA local change (VER-mark24), stated on every deploy (NODE-5). With it on, a change asked at marks on a
+# delivered solid mesh is made there on the worker (engines/fea_local_rework), every other element as it was.
 [ -z "${FEA_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("fea-local-rework=${FEA_LOCAL_REWORK}")
 # The shell local change (VER-shmark3), the same way: the worker hands it to the shell run with the change's marks.
 [ -z "${SHELL_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("shell-local-rework=${SHELL_LOCAL_REWORK}")
+# What the live page may show (D21): the workers publish trace events too, so they carry the same two switches.
+[ -z "${PUBLIC_TRACE_MODE:-}" ] || WORKER_METADATA+=("public-trace-mode=${PUBLIC_TRACE_MODE}")
+[ -z "${ALLOW_PUBLIC_RAW_TRACE:-}" ] || WORKER_METADATA+=("allow-public-raw-trace=${ALLOW_PUBLIC_RAW_TRACE}")
 # Whether a running mesh may publish a decimated frame of itself for the viewer. The WORKER holds
 # the decision - it passes the switch to the mesher as a per-execution override, because the mesh
 # job and the big VM carry no env of their own - so turning this off takes effect on the next run

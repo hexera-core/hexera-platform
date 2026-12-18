@@ -130,9 +130,9 @@ def test_the_browser_can_render_everything_the_backend_publishes(live, event_voc
         f"the backend publishes {sorted(silent)} and the browser draws nothing for them - "
         f"a user would see their run stall")
 
-    rows = {"Choosing the engine", "Designing the mesh", "Creating the mesh", "Reviewing the mesh"}
+    rows = {"Checking your CAD", "Choosing the engine", "Designing the mesh", "Creating the mesh", "Reviewing the mesh"}
     for stage, label in out["labels"].items():
-        assert label in rows, f"stage {stage!r} reaches the user as {label!r}, not one of the four rows"
+        assert label in rows, f"stage {stage!r} reaches the user as {label!r}, not one of the box's rows"
     assert out["labels"]["adaptive_refinement_sweep"] in rows, (
         "a stage the UI has no word for must join a row, not require a UI release")
 
@@ -207,7 +207,7 @@ def test_the_review_lane_never_shows_raw_json(live):
 
 
 def test_every_stage_the_backend_publishes_is_in_the_one_row_table(live, event_vocabulary):
-    # THE ONE TABLE (core/run_rows.js): every route's stages map onto the same four rows, so a new
+    # THE ONE TABLE (core/run_rows.js): every route's stages map onto the same five rows, so a new
     # backend stage is one line there - and a stage left out would silently join whatever row is open
     _types, stages = event_vocabulary
     out = live.evaluate("""(async () => {
@@ -219,8 +219,8 @@ def test_every_stage_the_backend_publishes_is_in_the_one_row_table(live, event_v
               build: [R.rowFor('builder', {type:'meshing'}, false), R.rowFor('builder', {type:'note'}, true)],
               receipt: R.rowFor('builder', {type:'receipt'}, true)};
     })()""".replace("__STAGES__", json.dumps([list(stages)])))
-    assert out["keys"] == ["engine", "design", "build", "review"]
-    assert out["titles"] == ["Choosing the engine", "Designing the mesh", "Creating the mesh", "Reviewing the mesh"]
+    assert out["keys"] == ["repair", "engine", "design", "build", "review"]
+    assert out["titles"] == ["Checking your CAD", "Choosing the engine", "Designing the mesh", "Creating the mesh", "Reviewing the mesh"]
     missing = [s for s, row in out["mapped"].items() if row not in out["keys"]]
     assert not missing, f"stages with no row in core/run_rows.js: {missing}"
     assert out["design"] == "design" and out["build"] == ["build", "build"] and out["receipt"] == "design"

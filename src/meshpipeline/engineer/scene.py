@@ -227,6 +227,13 @@ class Scene:
         # HOW THE PART WAS READ (17 Dec): any reading but the exact CAD one says so in one plain line, a size that
         # differs from the geometry check's is said, and a part read from the check's facts alone carries them
         loaded = f.get("loaded") or {}
+        if loaded.get("size_known") is False:
+            del out["box_mm"], out["diag_mm"]       # nobody has measured it yet
+        if loaded.get("read_as") == "facts":
+            for k in ("parts", "faces", "edges", "bonded"):
+                out.pop(k, None)                    # not counted: never said as none
+        if loaded.get("file"):
+            out["file"] = loaded["file"]
         if loaded.get("reading"):
             out["reading"] = loaded["reading"]
         if (loaded.get("check") or {}).get("says"):

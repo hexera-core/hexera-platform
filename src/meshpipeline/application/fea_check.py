@@ -143,8 +143,7 @@ NOT_SOLID_REASONS = (
     ("non_manifold_edges", "some edges join more than two faces"),
     ("non_manifold_vertices", "some surfaces touch only at a point"),
 )
-NOT_SOLID = ("This is a surface, not a closed solid: {why}. FEA version 1 meshes closed solids only; "
-             "shell meshes for surfaces like this are coming.")
+NOT_SOLID = ("This is a surface, not a closed solid: {why}, so no solid can be meshed from it as it is.")
 #: The way on from a part version 1 cannot mesh.
 WAY_OUT_SOLID = ("To go on, upload the part as one closed solid (a STEP from your CAD, or a watertight "
                  "STL). If you meant a fluid flowing around or through it (CFD), upload it again and "

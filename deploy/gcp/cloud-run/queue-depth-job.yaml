@@ -71,6 +71,11 @@ spec:
                   value: "${GEOMETRY_QUEUE_NAME}"
                 - name: GEOMETRY_SLOTS_PER_INSTANCE
                   value: "${GEOMETRY_SLOTS_PER_INSTANCE}"
+                # ...and the chat's turns, the same way: their queue and the talk container's slots
+                - name: TALK_QUEUE_NAME
+                  value: "${TALK_QUEUE_NAME}"
+                - name: TALK_SLOTS_PER_INSTANCE
+                  value: "${TALK_SLOTS_PER_INSTANCE}"
                 - name: JOBS_PER_INSTANCE
                   value: "${JOBS_PER_INSTANCE}"
                 # The deployment's keyspace, where each RUNNING job's execution fence lives. The

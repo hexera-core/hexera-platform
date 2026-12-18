@@ -147,7 +147,9 @@ def _ask(kind, **kw):
 def test_will_be_local_only_with_the_setting_on_a_solid_and_local_asks(monkeypatch):
     from meshpipeline.engines.fea_review import FEA_PURPOSE
     monkeypatch.delenv(FLR.SETTING, raising=False)
-    assert not FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer")])               # off by default
+    assert FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer")])                   # on by default (D20)
+    monkeypatch.setenv(FLR.SETTING, "off")
+    assert not FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer")])
     monkeypatch.setenv(FLR.SETTING, "on")
     assert FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer"), _ask("quality")])
     assert not FLR.will_be_local(purpose="cfd", asks=[_ask("finer")])                     # a flow mesh
@@ -202,8 +204,9 @@ def test_the_shell_switch_travels_with_the_marks_to_the_mesh_machine(tmp_path, m
     assert SM.marks_in(tmp_path)["mode"] == "off" and SM.mode() == "on"
 
 
-def test_the_settings_inventory_declares_the_switch_off():
+def test_the_settings_inventory_declares_the_switch_on():
+    # D20: on by default, the same as the code's own fallback
     from meshpipeline.settings.inventory import all_vars
     (v,) = [v for v in all_vars() if v.name == FLR.SETTING]
-    assert v.default == "off"
-    assert json.dumps(v.default) == '"off"'
+    assert v.default == "on"
+    assert json.dumps(v.default) == '"on"'

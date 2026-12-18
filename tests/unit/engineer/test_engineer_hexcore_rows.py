@@ -142,3 +142,16 @@ def test_a_band_is_measured_along_its_edge_not_over_the_whole_faces():
          "line_m": (line * 1e-3).tolist(), "pts_mm": line}
     got = MKS.built([m], {1: T}, X)[0]["built_mm"]
     assert got <= 0.71                                                     # the strip's edges, not the 5 mm ones
+
+
+def test_faces_asked_as_one_without_a_wall_report_are_never_said_as_done(tmp_path):
+    applied = [{"id": "C3", "op": "mesh_faces_as_one", "done": True, "note": "F1, F2 asked to mesh as one"}]
+    HC._built_marks(tmp_path, {"marks": [{"id": "C3", "what": "as_one"}]}, applied)
+    assert not applied[0]["done"] and "not known" in applied[0]["note"]
+
+
+def test_faces_as_one_with_fewer_than_two_on_the_part_are_not_applied():
+    applied: list = []
+    plan = HC.plan_overrides(dict(PLAN), [{"id": "C3", "op": "mesh_faces_as_one", "faces": ["F1", "F99"]}],
+                             SCENE, applied)
+    assert not applied[0]["done"] and applied[0]["note"].startswith("not applied") and not plan.get("_as_one")

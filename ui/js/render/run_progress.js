@@ -1,7 +1,7 @@
 // Responsibility: Turn a mesh run's events into the run box's live line - what the row running now is
 // doing, in plain words (choosing the engine, designing, meshing and what the mesher says it is doing,
 // checking, the review), how far through the engine's own estimate says it is, a note when a row runs
-// long, and how the run ended. Its steps are the box's four rows (core/run_rows.js).
+// long, and how the run ended. Its steps are the box's rows (core/run_rows.js).
 // Boundaries: a model the stage renderer feeds and reads (render/stage.js draws the line inside the row
 // running now). It reads no prose to decide anything: an event's TYPE and lane say what happened; a note
 // is only ever shown as it was said.
@@ -9,17 +9,17 @@ import { DESIGNS_IN, ROWS, STAGE_ROW } from "../core/run_rows.js";
 import { durationWords } from "./check_progress.js";
 import { asksWords } from "./outcome.js";
 
-/* THE STEPS ARE THE RUN BOX'S FOUR ROWS (core/run_rows.js): the same four for every route */
+/* THE STEPS ARE THE RUN BOX'S ROWS (core/run_rows.js): the same for every route */
 const STEPS = ROWS.map((r) => [r.key, r.doing, r.title]);
 /* which lane opening starts which step: the one table, with the builder's lane opening on its design */
 const LANE_STEP = Object.fromEntries(Object.entries(STAGE_ROW).map(([k, v]) => [k, k === DESIGNS_IN ? "design" : v]));
 /* what the running line says while a lane inside a row is open, when that is more exact than the row's word */
-const LANE_DOING = { repair: "Checking your part for repair…", executor: "Checking the mesh…",
+const LANE_DOING = { executor: "Checking the mesh…",
                      classifier: "Checking the mesh…", reviewer: "Reviewing the mesh against your brief…" };
 /* a step this long with no word from the run gets a note: it is still running, and the page will move */
 const QUIET_NOTE_MS = 10 * 60 * 1000;
 /* how long a step may run before its line says so - the mesh's own is the engine's measured time */
-const SOFT_MS = { engine: 60e3, design: 5 * 60e3, review: 8 * 60e3 };
+const SOFT_MS = { repair: 5 * 60e3, engine: 5 * 60e3, design: 5 * 60e3, review: 8 * 60e3 };
 
 /** "1.2M", "850k", "4,200" - a count read at a glance (the server's cells_words). */
 export function countWords(n) {
@@ -91,7 +91,8 @@ export function createRunProgress(now = () => Date.now()) {
     waiting(text) { waitingText = text || ""; },
     /** the engine lane's own words: "Mesh engine: cfMesh - it did best in our lab on shapes like this one" */
     engine(text, at) {
-      touch(at); const s = start("engine", at);
+      // it names the engine and starts nothing: which step runs is the rows' to say (render/stage.js, lane)
+      touch(at); const s = step("engine");
       if (/^Mesh engine:/.test(String(text || ""))) { s.label = String(text).trim(); s.engine = true; }
     },
     plan(summary, at) {

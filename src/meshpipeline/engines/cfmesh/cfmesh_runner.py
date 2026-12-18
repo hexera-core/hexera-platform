@@ -1860,8 +1860,8 @@ def _stage_passages(ws: Path, srcs: dict, wall_key: str, declaration: list | Non
     why = plan.refusal()
     if why:
         return {"error": why[0].upper() + why[1:],
-                "next": "Relay this to the user verbatim - only they can say which openings are "
-                        "real. Do NOT retry with a different strategy."}
+                "next": "Tell the user this with its way on - only they can say which openings are "
+                        "real. A strategy value does not change it; another engine or the user's answer may."}
     if not plan.left_out and not plan.several and not plan.no_inlet:
         # (INS-40: a passage left unmeshed for having no inlet is taken off the staged surface here too)
         return unchanged
@@ -1959,8 +1959,8 @@ def _configure_internal(workspace, *, strategy: dict, wall_patch: str,
         record_staging_stop(ws, "cfMesh", str(exc))          # INS-44: the closing message says it
         return {"success": False,
                 "error": f"The fluid could not be closed off from this surface: {exc}",
-                "next": "Relay this to the user verbatim - the openings on the picture need "
-                        "changing, which only they can do. Do NOT retry with a different strategy."}
+                "next": "Tell the user this with its way on - the openings on the picture need "
+                        "changing, which only they can do. A strategy value does not change it."}
     except BindError as exc:
         record_staging_stop(ws, "cfMesh", _NOT_MATCHED + str(exc))
         return {"success": False,
@@ -2134,9 +2134,8 @@ def configure_mesh(workspace, *, geometry_file: str, strategy: dict, wall_patch:
         return {"success": False, "error": (
             f"the patch contract declares a ground plane ('{_ground}'), and cfMesh's far field "
             "here is a closed box around the body - it cannot lay the body on the box's floor."),
-            "next": (f"Relay this to the user: mesh the body free in the flow (drop '{_ground}'), "
-                     "or use an engine that builds a ground plane. Do NOT retry with a different "
-                     "strategy - no strategy value changes this.")}
+            "next": (f"Tell the user the two ways on: mesh the body free in the flow (drop '{_ground}'), "
+                     "or use an engine that builds a ground plane. No cfMesh strategy value changes this.")}
     # the INTAKE-DECLARED dimensionality decides (neutral workspace file, same
     # treatment as flow_topology); an explicit arg only fills in when none was declared
     _dim = read_dimensionality(workspace) or str(args.get("dimensionality") or "3D").upper()

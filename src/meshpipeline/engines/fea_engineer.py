@@ -11,9 +11,12 @@ import math
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from meshpipeline.engineer import record as REC
+
+if TYPE_CHECKING:
+    from meshpipeline.engineer.session import TurnOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -527,8 +530,24 @@ def _mixed_sizes(mesh, FG) -> tuple[dict, Any]:
     return (FG.size_jumps(X, t) if len(t) else {}), np.concatenate(lengths)
 
 
-#: the run box's engine row on the engineer's run (the row is "Choosing the engine")
-ENGINE_LINE = "Mesh engine: chosen by Opus - it reads your part, then picks the mesher and its settings"
+#: what the engineer's build makes, by the element kind it set (op "elements"), for the run box's engine row
+_MAKES = {"hexahedra": "Hex mesh (hexahedra where the part is made of blocks)",
+          "hexahedra_by_splitting": "Hex mesh (all hexahedra)"}
+OP_ENGINE = "engineer:engine"
+
+
+def engine_chosen(session: Any) -> tuple[str, str]:
+    """The engine the engineer settled on and why, for the run box's "Choosing the engine": what it makes, and the
+    engineer's own reason when it gave one (set_engine's `meaning`, through the words guard), else what the engine is
+    good at. Read when its first build starts - before that there is none, and nothing is said."""
+    from meshpipeline.contracts import narration as N
+    from meshpipeline.contracts.display_names import MESH_ENGINE_WHY, engine_builds
+
+    engine = str(session.s.get("engine") or "")
+    kinds = [str(c.get("kind") or "") for c in session.s.get("controls") or [] if c.get("op") == "elements"]
+    name = engine_builds("gmsh") if engine == "shell" else _MAKES.get(kinds[-1] if kinds else "", "Tetrahedral mesh")
+    why = N.plain(N.model_note(str(session.t.get("engine_meaning") or ""))) or MESH_ENGINE_WHY["gmsh"]
+    return name, why.rstrip(".")
 
 
 def is_engineer_workspace(ws: str | Path) -> bool:
@@ -610,6 +629,7 @@ class EngineerJob:
     first_words = "Mesh this part for FEA."
     failure_marker = "fea_build_failed"
     hands_off = True        # a shell read in the user's words goes to the shell route (FEA only)
+    picks_engine = True     # the engine is chosen as it designs (FEA); a CFD run's is settled before it starts
     no_part = ("The part's solid did not reach the mesher, so no mesh was made. Please upload the file again.")
     unreadable = ("gmsh could not read this part, so no mesh was made. Re-exporting it from your CAD tool as STEP "
                   "usually fixes this.")
@@ -672,6 +692,26 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
     reason said in plain words and what would fix it; a shell read in the user's words goes to the shell route."""
     return await drive_with(workspace, state, job_id=job_id, publish=publish, run=run, source_path=source_path,
                             kind=EngineerJob())
+
+
+def salvage_turn(session) -> TurnOutcome | None:
+    """THE BEST VALID BUILD OF A TURN THAT FAILED (NODE-2): when the engineer's turn raised after a build came out
+    valid, that build is delivered as the turn's outcome, with the fault said - never "nothing was delivered" over a
+    mesh on disk. None when the turn built nothing valid."""
+    from meshpipeline.engineer.session import TurnOutcome
+    best = (getattr(session, "t", None) or {}).get("best")
+    b = (session.s.get("builds") or {}).get(str(best)) if best else None
+    if not b or not b.get("ok") or not b.get("mesh_path") or not Path(str(b["mesh_path"])).exists():
+        return None
+    out = TurnOutcome()
+    session._mark_delivered(out)
+    try:
+        session.save()  # the turn saved before this delivery was marked
+    except Exception:  # noqa: BLE001 - the delivery stands; the record catches up on the next turn
+        logger.warning("fea engineer: the salvaged delivery was not saved to the record", exc_info=True)
+    out.messages = [f"Opus stopped partway because of a fault on our side. The best mesh it had built (build {best}) "
+                    "is delivered as it stands. Ask for a change and Opus carries on from it."]
+    return out
 
 
 async def drive_with(workspace, state, *, job_id: str, publish, run, source_path: str = "", kind: EngineerJob):
@@ -828,6 +868,29 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         # (just before the first build: said, then the messages read once more - each claimed for this mesh)
         session.on_lock = lambda: REC.mark_building(sid, str(job_id))
         session.claim_this = lambda nid: REC.decide_midrun(sid, nid, "this", str(job_id)) == "this"
+    said_engine: list[tuple[str, str]] = []
+
+    async def say_engine() -> None:
+        # THE ENGINE AND WHY, once there is one: the run box's engine row says nothing before this (dev, 18 Dec)
+        from meshpipeline.pipeline.engine_select import say_chosen
+        now = engine_chosen(session)
+        # (no publisher: a run nobody watches, as for every other line of it)
+        if job_id and publish is not None and now not in said_engine:
+            said_engine.append(now)
+            await say_chosen(str(job_id), *now, op_id=f"{OP_ENGINE}:{len(said_engine)}")
+    if kind.picks_engine:
+        mark, loop = session.on_lock, asyncio.get_running_loop()
+
+        def on_first_build() -> None:
+            # (session calls this from a thread, just before the first build)
+            if mark is not None:
+                mark()
+            asyncio.run_coroutine_threadsafe(say_engine(), loop).result(timeout=30)
+        session.on_lock = on_first_build
+        if session.s.get("chat"):
+            # the plan the user pressed Proceed on has its engine already: the choice is over before the design starts
+            # (said again at the first build only when the engineer changed it)
+            await say_engine()
     pending = [n for n in session.s.get("midrun") or [] if not n.get("taken")]
     followup: list[dict] = []
     parent = change_job_of(state)
@@ -844,13 +907,20 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         out = await session.turn(words, picks=picks, notes=followup or None)
     except Exception as exc:  # noqa: BLE001
         logger.warning("%s engineer: the turn failed", kind.purpose, exc_info=True)
-        return await _stop("Something went wrong on our side while meshing, and nothing was delivered. Please send "
-                           "it again.", f"the engineer stopped: {type(exc).__name__}")
+        # NODE-2 (no dead end): a valid build this turn already made is delivered, with what happened said; only a
+        # turn that built nothing stops, and then its plan and commands are kept for the next message to build from
+        out = salvage_turn(session)
+        if out is None:
+            return await _stop("Opus stopped because of a fault on our side before any mesh was built. Your plan and "
+                               "settings are kept: say \"build it\" and it builds from them, or tell me what to "
+                               "change first.", f"the engineer stopped: {type(exc).__name__}")
     keep_for_ledger(workspace, session, out, flow=kind.purpose == "cfd")
-    if out.handoff and kind.hands_off:
+    # (a part the shell route already handed here as a solid, NODE-2, is never handed back: no ping-pong)
+    if out.handoff and kind.hands_off and not s.get("fea_solid_instead"):
         # the shell route (out of the engineer's scope) takes the job, with the user's words unchanged
         logger.info("fea engineer: the user's words ask for a shell - the shell route meshes it - job_id=%s",
                     job_id)
+        await say_engine()
         return await FD.drive(workspace, {**s, "fea_mesh_as": "shell"}, job_id=job_id, publish=publish, run=run,
                               source_path=source_path)
     if not out.mesh_path or not Path(out.mesh_path).exists():
@@ -864,13 +934,19 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
              # why it may go out under the floor ("" = it may not): a fix tried, a cap or the stop rule hit
              "spent": session.floor_spent() if misses else "",
              "tries": len(session.t.get("builds") or []), "review_sendbacks": session.t.get("sendbacks", 0)}
-    try:
-        await asyncio.to_thread(kind.deliver, ws, Path(out.mesh_path), build=build, report=report, floor=floor,
-                                delivered=str(out.delivered))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("fea engineer: the delivered mesh could not be written", exc_info=True)
-        return await _stop("The mesh was made but could not be saved, so nothing was delivered. Please send it "
-                           "again.", f"the mesh could not be written: {type(exc).__name__}")
+    # NODE-2: a valid mesh is never dropped for a failed write - the write is tried twice (a full disk or a lost
+    # mount can clear), and a write that still fails keeps the build, so the next message delivers it unbuilt
+    for attempt in (1, 2):
+        try:
+            await asyncio.to_thread(kind.deliver, ws, Path(out.mesh_path), build=build, report=report, floor=floor,
+                                    delivered=str(out.delivered))
+            break
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("fea engineer: the delivered mesh could not be written (try %d)", attempt, exc_info=True)
+            if attempt == 2:
+                return await _stop(f"The mesh was built (build {out.delivered}) but writing its files failed on our "
+                                   "side. The build is kept: say \"deliver it\" and its files are written again "
+                                   "without rebuilding.", f"the mesh could not be written: {type(exc).__name__}")
     from meshpipeline.contracts.user_notes import record_remark
     record_remark(ws, report, by="mesh_engineer", whole=True, lines=True)
     if parent:

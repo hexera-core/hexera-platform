@@ -2,7 +2,7 @@
 // a thin rule at the left), then its answer word by word - and settle it into the checked reply when that comes.
 // Boundaries: markup only, into the reply's waiting place (render/stage.pending) and then the checked reply's bubble;
 // it knows nothing of sockets or polls (shell/composer.js feeds it) and never decides what is said: the checked
-// reply always takes the place of what streamed, with a small "corrected" note when the words differ.
+// reply always takes the place of what streamed.
 
 import { esc, mdChat } from "../core/format.js";
 import { prettyText } from "../core/engineering_text.js";
@@ -43,14 +43,14 @@ export function showLive(host, d) {
   }
 }
 
-/* the checked reply has come: it takes the waiting place, carrying the fold of thinking lines; when its words are not
-   the words that streamed, a small note says it was corrected */
-export function settleLive(host, bubble, corrected) {
+/* the checked reply has come: it takes the waiting place, carrying the fold of thinking lines. Whether its words differ
+   from the ones that streamed is kept in the record (application/engineer_chat `corrected`), never said in the chat
+   (Areen, 18 Dec: a lone "corrected" under a reply means nothing to a user) */
+export function settleLive(host, bubble) {
   if (!host || !bubble) return;
   const fold = host.querySelector && host.querySelector("details.lv-fold");
   const txt = bubble.querySelector(".txt");
   if (fold && txt && !fold.classList.contains("lv-empty")) txt.before(fold);
-  if (corrected && txt) txt.insertAdjacentHTML("afterend", '<div class="lv-corrected">corrected</div>');
   if (host.isConnected) host.replaceWith(bubble);
 }
 

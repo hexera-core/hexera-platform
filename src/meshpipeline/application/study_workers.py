@@ -97,6 +97,8 @@ def run_worker(study_id: str, build: int) -> dict:
         summary = f"Not delivered: {reason}" + (f" {summary}" if summary else "")
     elif not summary:
         summary = summary_of(status, out.get("facts") or {})
+    if status != "not_delivered" and out.get("caveat"):
+        summary = f"{summary} {out['caveat']}".strip()
     facts = dict(out.get("facts") or {})
     if status != "not_delivered":
         facts.setdefault("seconds", round(time.monotonic() - t0, 1))   # (a fact: the ledger has no seconds field)
@@ -345,13 +347,14 @@ def patch_roles(ws: Path, state: Mapping[str, Any] | None = None) -> dict[str, s
 
 
 def held_to_ceiling(out: dict, ceiling: int) -> dict:
-    """THE CELL CAP (spec 6.2): a mesh past the ceiling (CELL_BUILD_WITHOUT_ASKING, or the count the user typed) is
-    not delivered, with its count said."""
+    """THE CELL CAP (spec 6.2), AS A CAVEAT (NODE-1): a mesh that came out past the ceiling (CELL_BUILD_WITHOUT_ASKING,
+    or the count the user typed) is already built and valid, so it is delivered with notes and its count said - never
+    thrown away for its size. The cap itself is kept where it saves work: before a build, in the plan."""
     cells = (out.get("facts") or {}).get("cells")
     if isinstance(cells, int | float) and cells > ceiling and out.get("status") in ("passed", "notes"):
-        out = {**out, "status": "not_delivered",
-               "reason": f"It came out at {int(cells):,} cells, past the {int(ceiling):,} a build may have without "
-                         "a count the user typed."}
+        out = {**out, "status": "notes", "facts": {**(out.get("facts") or {}), "past_ceiling": int(ceiling)},
+               "caveat": f"It came out at {int(cells):,} cells, past the {int(ceiling):,} a build may have without "
+                         "a count the user typed. It is delivered as built; type a count to hold it lower."}
     return out
 
 

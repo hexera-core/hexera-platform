@@ -6,14 +6,15 @@
 # objects through the object store; it decides nothing about the geometry and never fails a check - a
 # pointer it cannot follow is a miss, and the check runs as it always did.
 # Collaborates with: application/geometry_check.py (asks before it measures, remembers after),
-# contracts/object_storage.py.
+# application/engineer_part.py (the engineer's reading of the part, the same way), contracts/object_storage.py.
 """THE DIGEST INDEX.
 
 Shared dev, 1 Nov: the same IGES landing gear was checked twice back to back (geometry-check-05a8aeee and
 -c3282eaf, the same 279.95 x 689.75 x 380 mm box), ten minutes each. The bytes were identical, so every
 reading was too. Now a check that lands records where its result lives, under
 
-    geometry_index/<owner digest>/<upload sha256>.json   {"scout": {<unit key>: session}, "fea": {<key>: session}}
+    geometry_index/<owner digest>/<upload sha256>.json   {"scout": {<unit key>: session}, "fea": {<key>: session},
+                                                          "scene": {<scene key>: session}}
 
 and the next check of the same bytes by the same owner copies it (its skin and pictures re-stored under the
 new session) instead of reading the file again. Per owner on purpose: a check is never answered from
@@ -254,4 +255,40 @@ def known_fea(owner_id: str, sha256: str, key: str) -> dict | None:
         return None
 
 
-__all__ = ["fea_key", "index_key", "known_fea", "remember_fea", "remember_scout", "reuse_scout", "unit_key"]
+# ------------------------------------------------------------------------ the engineer's scene ----
+#: Bumped when what the engineer's scene of a part holds changes (engineer/gmsh_facts.scene_facts), so an older one
+#: is never reused.
+SCENE_REUSE_VERSION = 1
+
+
+def scene_key(scale_to_m) -> str:
+    """What the engineer's scene depends on besides the bytes: the unit the part was read in, and the rules the
+    check's facts in it were made by (as unit_key)."""
+    from meshpipeline.contracts.decision_record import RULES_VERSION
+    return f"v{SCENE_REUSE_VERSION}-r{RULES_VERSION}-" + (f"{float(scale_to_m):.12g}" if scale_to_m else "file")
+
+
+def remember_scene(owner_id: str, sha256: str, session_id: str, scene: dict) -> None:
+    """The engineer's reading of the part kept by `session_id` (application/engineer_part.preread) answers the next
+    upload of the same bytes by the same owner. Not one whose unit the user gave: that is said of their own
+    conversation. Never raises."""
+    try:
+        loaded = scene.get("loaded") or {}
+        if owner_id and sha256 and not (loaded.get("unit") or {}).get("set_by_user"):
+            _point(owner_id, sha256, "scene", scene_key(loaded.get("scale_to_m")), session_id)
+    except Exception as exc:  # noqa: BLE001 - a courtesy
+        logger.info("geometry reuse: the engineer's reading was not indexed (%s)", type(exc).__name__)
+
+
+def known_scene(owner_id: str, sha256: str, scale_to_m) -> str | None:
+    """The session of this owner that holds the engineer's reading of the same bytes in the same unit, or None.
+    Never raises."""
+    try:
+        return _pointed(owner_id, sha256, "scene", scene_key(scale_to_m)) if owner_id and sha256 else None
+    except Exception as exc:  # noqa: BLE001 - a miss
+        logger.info("geometry reuse: no earlier reading used (%s)", type(exc).__name__)
+        return None
+
+
+__all__ = ["fea_key", "index_key", "known_fea", "known_scene", "remember_fea", "remember_scene", "remember_scout",
+           "reuse_scout", "scene_key", "unit_key"]

@@ -17,12 +17,15 @@ def _note(kind, *, job="parent1", ordinal=1, faces=(), picked=False, center=(0.0
                      "ask": {"kind": kind, **ask}}}
 
 
-def test_setting_is_off_unless_on(monkeypatch):
+def test_setting_is_on_unless_off(monkeypatch):
+    # D20: on by default; "off" turns it off, and a value that is not on | off is off
     monkeypatch.delenv(FLR.SETTING, raising=False)
+    assert FLR.enabled()
+    monkeypatch.setenv(FLR.SETTING, "off")
     assert not FLR.enabled()
     monkeypatch.setenv(FLR.SETTING, "on")
     assert FLR.enabled()
-    monkeypatch.setenv(FLR.SETTING, "off")
+    monkeypatch.setenv(FLR.SETTING, "yes")
     assert not FLR.enabled()
 
 

@@ -145,6 +145,8 @@ for pair in "deployment-id:DEPLOYMENT_ID" \
             "reviewer-model:REVIEWER_MODEL" \
             "fea-local-rework:FEA_LOCAL_REWORK" \
             "shell-local-rework:SHELL_LOCAL_REWORK" \
+            "public-trace-mode:PUBLIC_TRACE_MODE" \
+            "allow-public-raw-trace:ALLOW_PUBLIC_RAW_TRACE" \
             "mesh-progressive-snapshot-enabled:MESH_PROGRESSIVE_SNAPSHOT_ENABLED" \
             "mesh-snappy-ranks:MESH_SNAPPY_RANKS"; do
   value="$(md "${pair%%:*}" || true)"
@@ -220,8 +222,8 @@ mkdir -p /var/lib/hexera/workspaces /var/lib/hexera/data
 chown "${WORKER_UID}:${WORKER_UID}" /var/lib/hexera/workspaces /var/lib/hexera/data
 
 # EVERY CONTAINER CARRIES THE VM'S HOSTNAME, so their celery node names are celery@<vm>,
-# geometry@<vm> and study@<vm> rather than unrelated container ids. An idle simulation worker about
-# to remove its own VM (src/meshpipeline/runtime/idle_retire.py) asks geometry@ and study@<its own
+# geometry@<vm>, talk@<vm> and study@<vm> rather than unrelated container ids. An idle simulation worker about
+# to remove its own VM (src/meshpipeline/runtime/idle_retire.py) asks geometry@, talk@ and study@<its own
 # hostname> whether they are running anything first - which only works if those names are
 # predictable from inside the container.
 WORKER_HOSTNAME="$(hostname)"
@@ -280,6 +282,28 @@ docker run -d --name hexera-geometry-worker --restart always --stop-timeout "${G
   "${WORKER_IMAGE}" \
   celery -A meshpipeline.runtime.celery_worker worker \
     --queues geometry_checks --concurrency 2 --loglevel info --hostname geometry@%h
+
+# THE CHAT, IN A CONTAINER OF ITS OWN (18 Dec). One turn of the engineer's chat is one `worker.tasks.engineer_talk`
+# on `engineer_talk` (celery_app.py task_routes). On the geometry queue's two slots a message waited behind scouts,
+# namings and part readings: 60 to 388 s measured on dev, with a person watching. No chat waits for another: a turn
+# mostly waits on the model, so its turns are THREADS of one process (`--pool threads`), as many at once as the template
+# says (`talk-worker-slots`, create-worker-fleet.sh), default 128; the part is read on the geometry queue and pictures
+# are drawn in processes of their own (runtime/drawing_child.py). Prefetch 1: a turn is acknowledged when it ends, so a busy container must not hold turns another VM
+# could start. Same image, settings, mounts, healthcheck and stop budget as the geometry container. COUNTED by the
+# autoscaler (queue_depth_publisher.demand, TALK_SLOTS_PER_INSTANCE), which asks for another VM when the chats fill half
+# of this one's, so a message wakes a fleet at zero and the fleet grows before a chat could wait; and an
+# idle simulation worker keeps its VM while this container holds a turn (CeleryTap.neighbour_holding).
+TALK_WORKER_SLOTS="$(md talk-worker-slots || true)"
+[[ "${TALK_WORKER_SLOTS}" =~ ^[1-9][0-9]*$ ]] || TALK_WORKER_SLOTS=128
+docker rm -f hexera-talk-worker >/dev/null 2>&1 || true
+docker run -d --name hexera-talk-worker --restart always --stop-timeout "${GEOMETRY_STOP_TIMEOUT}" --hostname "${WORKER_HOSTNAME}" \
+  "${HEALTH_FLAGS[@]}" \
+  --env-file /etc/hexera/worker.env \
+  -v /var/lib/hexera/workspaces:/srv/workspaces \
+  -v /var/lib/hexera/data:/srv/data \
+  "${WORKER_IMAGE}" \
+  celery -A meshpipeline.runtime.celery_worker worker \
+    --queues engineer_talk --pool threads --concurrency "${TALK_WORKER_SLOTS}" --prefetch-multiplier 1 --loglevel info --hostname talk@%h
 
 # THE STUDY QUEUE (workspace package 04), IN A CONTAINER OF ITS OWN. A study's worker Opus engineers
 # each run as one `worker.tasks.study_worker_turn` on `study_workers` (celery_app.py task_routes),

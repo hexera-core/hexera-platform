@@ -450,8 +450,8 @@ function engineerLater(sessionId, key, waiting) {
       if (!said) {
         said = true;
         if (got.reply && hasLiveText(waiting)) {
-          // the answer already showed as it was written: the checked reply takes its place (said when corrected)
-          settleLive(waiting, deps.chat("assistant", got.reply, { msg: replyMsg(got) }), Boolean(got.corrected));
+          // the answer already showed as it was written: the checked reply takes its place
+          settleLive(waiting, deps.chat("assistant", got.reply, { msg: replyMsg(got) }));
         } else {
           drop();
           // the whole reply, checked on the server, typed out quickly now it is here
