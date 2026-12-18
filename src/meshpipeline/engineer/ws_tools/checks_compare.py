@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import threading
 from collections.abc import Mapping
 from typing import Any
 
@@ -325,7 +324,6 @@ async def compare_builds(session, args: Mapping):
     measure = str(args.get("measure") or "").strip() or None
     camera = str(args.get("camera") or "iso")
     camera = camera if camera in CAMERAS else "iso"
-    urls: list[str] = []
     linked: list[dict] = []
     try:
         from meshpipeline.engineer import pictures as PIC
@@ -337,7 +335,7 @@ async def compare_builds(session, args: Mapping):
             surfs.append(await stored_grid(str(job)) if job else None)
         if all(surfs):
             pngs, info = await asyncio.to_thread(pictures, surfs, measure=measure, camera=camera)
-            urls = [PIC.data_url(p) for p in pngs]     # Opus sees them in this turn
+            urls = [PIC.data_url(p) for p in pngs]
             result["pictures"] = [f"#{n}, {info.get('camera')}" for n in nums[:len(pngs)]]
             if info.get("colour"):
                 result["pictures_colour"] = info["colour"]
@@ -360,7 +358,8 @@ async def compare_builds(session, args: Mapping):
         result["card"] = "shown in the chat"
     except Exception:  # noqa: BLE001 - the card is a view of the result; the result stands
         logger.warning("compare_builds: card not sent - session=%s", sid, exc_info=True)
-    return (result, urls, False) if urls else result
+    # the pictures reach the user on the card; a registered tool's result is a dict (engineer/session._call_registered)
+    return result
 
 
 R.prompt(
@@ -402,29 +401,21 @@ async def measure_build(session_id: str, job_id: str) -> dict:
     return {"build": number, "facts": facts, "checks": checks or []}
 
 
-def _run(coro) -> None:
-    """Run the hook's work to its end: here when no loop runs in this thread, else on a thread of its own (a hook
-    must not hold the caller's loop, and the work must not be lost when the caller returns)."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        asyncio.run(coro)
-        return
-    t = threading.Thread(target=asyncio.run, args=(coro,), name="ws-measures", daemon=True)
-    t.start()
-
+# Both hook points await an async hook (ws_registry.job_ended and the session's after_build use run_hooks_async).
 
 @R.hook("job_end")
-def _on_job_end(job_id, session_id) -> None:
+async def _on_job_end(job_id, session_id):
     if job_id and session_id:
-        _run(measure_build(str(session_id), str(job_id)))
+        return await measure_build(str(session_id), str(job_id))
+    return None
 
 
 @R.hook("after_build")
-def _on_after_build(session, build) -> None:
+async def _on_after_build(session, build):
     job = _get(build, "job_id")
     if job:
-        _run(measure_build(str(session.session_id), str(job)))
+        return await measure_build(str(session.session_id), str(job))
+    return None
 
 
 __all__ = ["CAMERAS", "COMPARE_SPEC", "SET_CHECKS_SPEC", "card_of", "compare_builds", "diff", "fmt", "measure_build",

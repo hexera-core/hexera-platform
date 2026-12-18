@@ -3,9 +3,6 @@
 #   list is written into the ledger.
 from __future__ import annotations
 
-import sys
-import types
-
 import pytest
 
 from meshpipeline.application import build_checks as BC
@@ -63,36 +60,62 @@ def test_hexeras_defaults_apply_only_to_their_route():
 
 
 # ------------------------------------------------------------------------------------- written into the ledger ----
-class _Ledger(types.ModuleType):
-    def __init__(self):
-        super().__init__("meshpipeline.application.build_ledger")
-        self.builds: dict[int, dict] = {}
-        self.part: list[dict] = []
-        self.written: dict[int, list] = {}
+class _Ledger:
+    """The seam's in-memory ledger (conftest.fake_ledger) as these tests write it: builds by number, the part's check
+    list, and each build's checks as they were written."""
 
-    def get_build(self, sid, n):
-        return self.builds.get(int(n))
+    def __init__(self, ledger, sid="s1"):
+        self.l, self.sid, self.written = ledger, sid, {}
+        put = ledger.set_checks
 
-    def list_builds(self, sid, *, study_id=None):
-        return list(self.builds.values())
+        def record(session_id, number, checks):
+            put(session_id, number, checks)
+            self.written[int(number)] = ledger.rows[session_id][int(number)]["checks"]
+        ledger.set_checks = record
 
-    def set_checks(self, sid, n, checks):
-        self.written[int(n)] = [c if isinstance(c, dict) else c.model_dump() for c in checks]
+    @property
+    def builds(self):
+        return _Rows(self)
 
-    def part_checks(self, sid):
-        return list(self.part)
+    @builds.setter
+    def builds(self, rows):
+        self.l.rows.pop(self.sid, None)
+        self.l.top.pop(self.sid, None)
+        _Rows(self).update(rows)
 
-    def set_part_checks(self, sid, checks):
-        self.part = list(checks)
+    @property
+    def part(self):
+        return self.l.part_checks(self.sid)
+
+    @part.setter
+    def part(self, checks):
+        self.l.set_part_checks(self.sid, checks)
+
+    def put(self, n, row):
+        while self.l.top.get(self.sid, 0) < n:       # the numbers between are reserved and left building
+            self.l.reserve_build(self.sid, parent=None, study_id=None, round=None, started_by="user",
+                                 worker_mode=None, engine=None)
+        self.l.finish_build(self.sid, n, **{k: ("" if k == "job_id" and v is None else v)
+                                            for k, v in row.items() if k != "number"})
+
+
+class _Rows(dict):
+    def __init__(self, view):
+        super().__init__(view.l.rows.get(view.sid) or {})
+        self.v = view
+
+    def __setitem__(self, n, row):
+        self.v.put(int(n), row)
+        super().__setitem__(n, self.v.l.rows[self.v.sid][int(n)])
+
+    def update(self, rows):
+        for n, row in dict(rows).items():
+            self[n] = row
 
 
 @pytest.fixture
-def ledger(monkeypatch):
-    fake = _Ledger()
-    import meshpipeline.application as app
-    monkeypatch.setitem(sys.modules, "meshpipeline.application.build_ledger", fake)
-    monkeypatch.setattr(app, "build_ledger", fake, raising=False)
-    return fake
+def ledger(fake_ledger):
+    return _Ledger(fake_ledger)
 
 
 def test_a_builds_list_is_the_parts_own_else_hexeras_defaults(ledger):
@@ -115,5 +138,5 @@ def test_recheck_skips_builds_still_building(ledger):
 def test_a_broken_ledger_never_raises(ledger, monkeypatch):
     def boom(*_a):
         raise RuntimeError("db down")
-    monkeypatch.setattr(ledger, "get_build", boom)
+    monkeypatch.setattr(ledger.l, "get_build", boom)
     assert BC.check_build("s1", 1) is None

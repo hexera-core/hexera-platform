@@ -2,42 +2,76 @@
 #   and regions, the grid's light payload, and a plain sentence (never a stack trace or an id) for every failure.
 from __future__ import annotations
 
-import importlib
-import sys
 import types
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-MOD = "meshpipeline.api.v1.workspace.surface"
+
+class _Ledger:
+    """The seam's in-memory ledger (conftest.fake_ledger) as these tests write it: builds by number, the part's check
+    list, and each build's checks as they were written."""
+
+    def __init__(self, ledger, sid="s1"):
+        self.l, self.sid, self.written = ledger, sid, {}
+        put = ledger.set_checks
+
+        def record(session_id, number, checks):
+            put(session_id, number, checks)
+            self.written[int(number)] = ledger.rows[session_id][int(number)]["checks"]
+        ledger.set_checks = record
+
+    @property
+    def builds(self):
+        return _Rows(self)
+
+    @builds.setter
+    def builds(self, rows):
+        self.l.rows.pop(self.sid, None)
+        self.l.top.pop(self.sid, None)
+        _Rows(self).update(rows)
+
+    @property
+    def part(self):
+        return self.l.part_checks(self.sid)
+
+    @part.setter
+    def part(self, checks):
+        self.l.set_part_checks(self.sid, checks)
+
+    def put(self, n, row):
+        while self.l.top.get(self.sid, 0) < n:       # the numbers between are reserved and left building
+            self.l.reserve_build(self.sid, parent=None, study_id=None, round=None, started_by="user",
+                                 worker_mode=None, engine=None)
+        self.l.finish_build(self.sid, n, **{k: ("" if k == "job_id" and v is None else v)
+                                            for k, v in row.items() if k != "number"})
 
 
-class _Ledger(types.ModuleType):
-    def __init__(self):
-        super().__init__("meshpipeline.application.build_ledger")
-        self.builds: dict[int, dict] = {}
+class _Rows(dict):
+    def __init__(self, view):
+        super().__init__(view.l.rows.get(view.sid) or {})
+        self.v = view
 
-    def get_build(self, sid, n):
-        return self.builds.get(int(n))
+    def __setitem__(self, n, row):
+        self.v.put(int(n), row)
+        super().__setitem__(n, self.v.l.rows[self.v.sid][int(n)])
+
+    def update(self, rows):
+        for n, row in dict(rows).items():
+            self[n] = row
 
 
 @pytest.fixture
-def client(monkeypatch):
-    led = _Ledger()
-    deps = types.ModuleType("meshpipeline.api.v1.workspace.deps")
+def client(fake_ledger, monkeypatch):
+    led = _Ledger(fake_ledger)
+    from meshpipeline.api.v1.workspace import deps
+    from meshpipeline.api.v1.workspace import surface as mod
 
-    async def part_session(sid: str):
+    async def part_session(sid: str):                          # the caller owns s1 only
         if sid != "s1":
-            raise HTTPException(404, "There is no such part.")
-        return sid
-    deps.part_session = part_session
-    import meshpipeline.application as app
-    monkeypatch.setitem(sys.modules, "meshpipeline.application.build_ledger", led)
-    monkeypatch.setattr(app, "build_ledger", led, raising=False)
-    monkeypatch.setitem(sys.modules, "meshpipeline.api.v1.workspace.deps", deps)
-    monkeypatch.delitem(sys.modules, MOD, raising=False)
-    mod = importlib.import_module(MOD)
+            raise HTTPException(404, deps.NOT_FOUND)
+        return deps.Part(session_id=sid, session=None, owner_id="u", organization_id="o")
     import meshpipeline.render.grid_payload as G
     store = {"j3": {"surface": {"kind": "polymesh", "mesh_units": "m", "place_index": {"secret": 1},
                                 "patches": [{"name": "inlet", "type": "inlet", "face_count": 1},
@@ -57,8 +91,8 @@ def client(monkeypatch):
     monkeypatch.setattr(mod, "_up_axis", lambda sid: _none())
     api = FastAPI()
     api.include_router(mod.router, prefix="/api/v1")
+    api.dependency_overrides[deps.part_session] = part_session
     yield types.SimpleNamespace(c=TestClient(api), led=led)
-    sys.modules.pop(MOD, None)
 
 
 async def _none():

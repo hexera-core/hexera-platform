@@ -6,78 +6,80 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib
-import sys
 import types
 
 import numpy as np
 import pytest
 
+from meshpipeline.contracts.workspace import Card
+
 MOD = "meshpipeline.engineer.ws_tools.checks_compare"
 
 
-class _Registry(types.ModuleType):
-    def __init__(self):
-        super().__init__("meshpipeline.engineer.ws_registry")
-        self.tools, self.hooks, self.prompts, self.cards = {}, {}, [], []
+class _Ledger:
+    """The seam's in-memory ledger (conftest.fake_ledger) as these tests write it: builds by number, the part's check
+    list, and each build's checks as they were written."""
 
-    def tool(self, spec, *, lists=("talk",), roles=("lead",)):
-        def deco(fn):
-            self.tools[spec["function"]["name"]] = (spec, lists, roles, fn)
-            return fn
-        return deco
+    def __init__(self, ledger, sid="s1"):
+        self.l, self.sid, self.written = ledger, sid, {}
+        put = ledger.set_checks
 
-    def hook(self, name):
-        def deco(fn):
-            self.hooks.setdefault(name, []).append(fn)
-            return fn
-        return deco
+        def record(session_id, number, checks):
+            put(session_id, number, checks)
+            self.written[int(number)] = ledger.rows[session_id][int(number)]["checks"]
+        ledger.set_checks = record
 
-    def prompt(self, text, *, roles=("lead",)):
-        self.prompts.append(text)
+    @property
+    def builds(self):
+        return _Rows(self)
 
-    def emit_card(self, sid, card):
-        self.cards.append((sid, card))
+    @builds.setter
+    def builds(self, rows):
+        self.l.rows.pop(self.sid, None)
+        self.l.top.pop(self.sid, None)
+        _Rows(self).update(rows)
+
+    @property
+    def part(self):
+        return self.l.part_checks(self.sid)
+
+    @part.setter
+    def part(self, checks):
+        self.l.set_part_checks(self.sid, checks)
+
+    def put(self, n, row):
+        while self.l.top.get(self.sid, 0) < n:       # the numbers between are reserved and left building
+            self.l.reserve_build(self.sid, parent=None, study_id=None, round=None, started_by="user",
+                                 worker_mode=None, engine=None)
+        self.l.finish_build(self.sid, n, **{k: ("" if k == "job_id" and v is None else v)
+                                            for k, v in row.items() if k != "number"})
 
 
-class _Ledger(types.ModuleType):
-    def __init__(self):
-        super().__init__("meshpipeline.application.build_ledger")
-        self.builds: dict[int, dict] = {}
-        self.part: list[dict] = []
-        self.written: dict[int, list] = {}
+class _Rows(dict):
+    def __init__(self, view):
+        super().__init__(view.l.rows.get(view.sid) or {})
+        self.v = view
 
-    def get_build(self, sid, n):
-        return self.builds.get(int(n))
+    def __setitem__(self, n, row):
+        self.v.put(int(n), row)
+        super().__setitem__(n, self.v.l.rows[self.v.sid][int(n)])
 
-    def list_builds(self, sid, *, study_id=None):
-        return list(self.builds.values())
-
-    def add_facts(self, sid, n, facts):
-        self.builds[int(n)]["facts"].update(facts)
-
-    def set_checks(self, sid, n, checks):
-        self.written[int(n)] = [c if isinstance(c, dict) else c.model_dump() for c in checks]
-
-    def part_checks(self, sid):
-        return list(self.part)
-
-    def set_part_checks(self, sid, checks):
-        self.part = list(checks)
+    def update(self, rows):
+        for n, row in dict(rows).items():
+            self[n] = row
 
 
 @pytest.fixture
-def env(monkeypatch):
-    reg, led = _Registry(), _Ledger()
-    import meshpipeline.application as app
-    import meshpipeline.engineer as eng
-    monkeypatch.setitem(sys.modules, "meshpipeline.engineer.ws_registry", reg)
-    monkeypatch.setattr(eng, "ws_registry", reg, raising=False)
-    monkeypatch.setitem(sys.modules, "meshpipeline.application.build_ledger", led)
-    monkeypatch.setattr(app, "build_ledger", led, raising=False)
-    monkeypatch.delitem(sys.modules, MOD, raising=False)
-    mod = importlib.import_module(MOD)
-    yield types.SimpleNamespace(reg=reg, led=led, mod=mod)
-    sys.modules.pop(MOD, None)
+def env(fake_ledger, registry_snapshot, monkeypatch):
+    R = registry_snapshot
+    mod = importlib.reload(importlib.import_module(MOD))     # registers itself in this test's registry
+    cards: list = []
+
+    def emit_card(sid, card):
+        Card.model_validate(card)                             # every card sent is the contract's shape
+        cards.append((sid, card))
+    monkeypatch.setattr(R, "emit_card", emit_card)
+    return types.SimpleNamespace(R=R, cards=cards, led=_Ledger(fake_ledger), mod=mod)
 
 
 def _session(sid="s1"):
@@ -98,12 +100,13 @@ def _square(z_shift=0.0, value=0.5):
 
 
 def test_the_tools_register_with_their_lists_and_the_hooks_are_there(env):
-    spec, lists, roles, _fn = env.reg.tools["set_checks"]
-    assert "running" in lists and roles == ("lead",)
-    spec, lists, roles, _fn = env.reg.tools["compare_builds"]
-    assert spec["function"]["parameters"]["required"] == ["numbers"]
-    assert set(env.reg.hooks) == {"job_end", "after_build"}
-    assert "y+ estimate" in env.reg.prompts[0]
+    got = env.R.registered("set_checks")
+    assert "running" in got.lists and got.roles == frozenset({"lead"})
+    got = env.R.registered("compare_builds")
+    assert got.spec["function"]["parameters"]["required"] == ["numbers"]
+    for point in ("job_end", "after_build"):
+        assert MOD in {fn.__module__ for fn in env.R._ordered(point)}
+    assert "y+ estimate" in env.R.prompt_text("lead")
 
 
 def test_compare_lists_exactly_the_settings_that_changed_and_the_card_reads_the_facts(env, monkeypatch):
@@ -118,7 +121,7 @@ def test_compare_lists_exactly_the_settings_that_changed_and_the_card_reads_the_
     assert got["settings"][0]["values"] == [5.0, 4.0]
     assert {n["field"] for n in got["numbers"]} == {"cells", "worst_shape", "y_plus_est_max"}
     assert next(n for n in got["numbers"] if n["field"] == "y_plus_est_max")["values"] == [None, 0.9]
-    sid, card = env.reg.cards[-1]
+    sid, card = env.cards[-1]
     assert sid == "s1" and card["kind"] == "compare" and card["ref"] == [2, 4]
     assert card["title"] == "Build #2 vs #4"
     rows = {r[0]: r[1:] for r in card["rows"]}
@@ -133,12 +136,7 @@ def test_compare_lists_exactly_the_settings_that_changed_and_the_card_reads_the_
 def test_the_card_is_the_contracts_compare_card(env):
     card = env.mod.card_of([12, 14], [{"field": "cells", "label": "Cells", "values": [2_900_000, 3_400_000]}], [],
                            [{"url": "/api/v1/parts/s/builds/12/compare/x.png", "caption": "Build #12"}])
-    try:
-        from meshpipeline.contracts.workspace import Card
-    except ImportError:   # the seam's models, when this branch has them
-        Card = None
-    if Card is not None and "pictures" in Card.model_fields:
-        Card.model_validate(card)
+    Card.model_validate(card)
     assert card["rows"] == [["Cells", "2.9 M", "3.4 M"]] and card["pictures"][0]["caption"] == "Build #12"
     three = env.mod.card_of([2, 4, 6], [], [])
     assert three["title"] == "Builds #2, #4 and #6" and three["rows"] == [["Settings and numbers"] + ["the same"] * 3]
@@ -150,7 +148,7 @@ def test_compare_refuses_plainly(env):
     assert got["refused"].startswith("compare takes 2 to 6")
     got = asyncio.run(env.mod.compare_builds(_session(), {"numbers": [1, 7]}))
     assert got == {"refused": "no build #7 on this part"}
-    assert env.reg.cards == []
+    assert env.cards == []
 
 
 def test_the_pictures_share_one_camera_and_one_range(env, monkeypatch):
@@ -165,13 +163,12 @@ def test_the_pictures_share_one_camera_and_one_range(env, monkeypatch):
     env.led.builds = {2: {"number": 2, "job_id": "j2", "facts": {"growth": 1.2}},
                       4: {"number": 4, "job_id": "j4", "facts": {"growth": 1.3}}}
     got = asyncio.run(env.mod.compare_builds(_session(), {"numbers": [2, 4], "measure": "size", "camera": "top"}))
-    result, urls, _flag = got
-    assert len(urls) == 2 and all(u.startswith("data:image/png;base64,") for u in urls)
+    result = got                                                # a registered tool's result is a dict
     assert result["pictures"] == ["#2, the top view", "#4, the top view"]
     assert "size from 0.5 to 2" in result["pictures_colour"]
     # the card links each stored picture, one per build, under one name
     assert sorted(stored) == [("j2", "n2_4-size-top"), ("j4", "n2_4-size-top")]
-    assert env.reg.cards[-1][1]["pictures"] == [
+    assert env.cards[-1][1]["pictures"] == [
         {"url": "/api/v1/parts/s1/builds/2/compare/n2_4-size-top.png", "caption": "Build #2"},
         {"url": "/api/v1/parts/s1/builds/4/compare/n2_4-size-top.png", "caption": "Build #4"}]
     assert G.PICTURE_NAME.match("n2_4-size-top") and not G.PICTURE_NAME.match("../x")
@@ -182,7 +179,7 @@ def test_the_pictures_share_one_camera_and_one_range(env, monkeypatch):
 def test_set_checks_stores_the_list_and_rechecks_every_build(env):
     env.led.builds = {1: {"number": 1, "engine": "hexcore", "status": "passed", "facts": {"cells": 3_000_000}},
                       2: {"number": 2, "engine": "hexcore", "status": "building", "facts": {}}}
-    _spec, _l, _r, fn = env.reg.tools["set_checks"]
+    fn = env.R.registered("set_checks").handler
     got = fn(_session(), {"checks": [{"name": "Cells", "field": "cells", "op": "<=", "limit": 2_000_000},
                                      {"field": "nonsense", "op": "<=", "limit": 1}]})
     assert env.led.part == [{"name": "Cells", "field": "cells", "op": "<=", "limit": 2_000_000.0, "measure": None}]
@@ -217,9 +214,9 @@ def test_the_build_end_hook_writes_the_measured_facts_and_the_checks(env, monkey
     assert [c["result"] for c in env.led.written[5]] == ["passed", "not_measured"]
     assert made == ["jj"]
     assert asyncio.run(env.mod.measure_build("s1", "other")) == {}
-    # the hook itself, from code with no loop running
+    # the hook through the registry, from code with no loop running: the async hook runs to its end
     env.led.written.clear()
-    env.reg.hooks["job_end"][0]("jj", "s1")
+    env.R.run_hooks("job_end", "jj", "s1")
     assert 5 in env.led.written
 
 
