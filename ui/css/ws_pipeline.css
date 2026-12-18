@@ -1,4 +1,4 @@
-/* Responsibility: The Pipeline view: step cards joined by wires (one row, or one column when a row does not fit), each with its name, engine, time, settings, checks, outputs and study progress; the soft pulse
+/* Responsibility: The Pipeline view: step cards in one column joined by straight wires, at every width, each with its name, engine, time, settings, checks, outputs and study progress; the soft pulse
    along the wires; the study line; the empty, loading and error states. */
 /* Boundaries: only .wpl* rules; every colour reads a theme token. Status colour only on the status word, a failed
    check and a failing step's port; a chosen setting wears the stone selection, never red. Motion is 150-200 ms
@@ -22,10 +22,9 @@
   color:var(--text-muted);font:500 var(--fs-sm) var(--sans);cursor:pointer}
 .wpl-retry:hover{background:var(--hover);color:var(--text);border-color:var(--border-strong)}
 
-/* ---------------------------------------------------------------- the flow: its two shapes */
-.wpl-flow{position:relative;display:grid;align-items:start;gap:16px 44px;padding:10px 12px 24px;margin-top:4px}
-.wpl-flow[data-shape="row"]{grid-template-columns:repeat(var(--n,5),minmax(0,1fr));column-gap:60px}
-.wpl-flow[data-shape="col"]{grid-template-columns:minmax(0,560px);justify-content:center;row-gap:34px}
+/* ---------------------------------------------------------------- the flow: one column, centred */
+.wpl-flow{position:relative;display:grid;grid-template-columns:minmax(0,560px);justify-content:center;align-items:start;
+  row-gap:34px;padding:10px 12px 24px;margin-top:4px}
 
 /* the wires, under the cards */
 .wpl-wires{position:absolute;left:0;top:0;z-index:0;overflow:visible;pointer-events:none}
