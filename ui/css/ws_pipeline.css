@@ -55,7 +55,7 @@
 .wpl-titles{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .wpl-name{align-self:flex-start;max-width:100%;padding:1px 5px;margin:-1px -5px;border:0;border-radius:var(--r-md);
   background:none;color:var(--text-bright);font:500 13.5px/1.35 var(--sans);text-align:left;cursor:pointer;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .16s ease-out}
+  overflow-wrap:anywhere;transition:background-color .16s ease-out}
 .wpl-name:hover{background:var(--hover)}
 .wpl-engine{margin:0;color:var(--text-faint);font:400 11px/1.4 var(--mono);white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis}
@@ -116,4 +116,39 @@
   .wpl-flow.is-enter .wpl-port{animation:none}
   .wpl-box,.wpl-set,.wpl-name,.wpl-wire-line,.wpl-port,.wpl-meter i{transition:none}
   .wpl-box:hover{transform:none}
+}
+
+/* ---------------------------------------------------------------- a build being made, and the CAD repair */
+.wpl-box.is-active{border-color:var(--border-bright);animation:wpl-busy 1.8s ease-in-out infinite}
+.wpl-box.is-todo{background:transparent;box-shadow:none;border-color:var(--divider)}
+.wpl-box.is-todo .wpl-name{color:var(--text-muted)}
+.wpl-wire.is-ahead .wpl-wire-line{stroke:var(--divider);stroke-dasharray:.03 .03}
+.wpl-wire.is-ahead .wpl-port{stroke:var(--divider);fill:var(--background)}
+.wpl-state{margin:0;color:var(--text-faint);font:400 var(--fs-xs)/1.4 var(--sans)}
+.wpl-state.is-warn,.wpl-state.is-waiting{color:var(--warn)}
+.wpl-state.is-bad{color:var(--danger)}
+.wpl-now{margin-top:auto;padding:2px 14px 12px}
+.wpl-now[hidden]{display:none}
+.wpl-now p{margin:7px 0 0;color:var(--text-muted);font-size:var(--fs-xs);line-height:1.45;font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere}
+.wpl-now .wpl-meter i{background:var(--text)}
+.wpl-now.is-moving .wpl-meter i{width:34%;animation:wpl-slide 1.5s ease-in-out infinite}
+@keyframes wpl-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+.wpl-fact{padding:3px 0;color:var(--text);font-size:var(--fs-sm);overflow-wrap:anywhere}
+.wpl-lines .wpl-row,.wpl-lines .wpl-prob{justify-content:space-between;gap:4px 10px;padding:3px 0;font-size:var(--fs-sm)}
+.wpl-lines .wpl-prob{flex-wrap:wrap}
+.wpl-prob .wpl-k{flex:1 1 0;color:var(--text)}
+.wpl-prob .wpl-v{color:var(--text-muted)}
+.wpl-prob .wpl-why{flex:1 0 100%;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.4;overflow-wrap:anywhere}
+.wpl-row.is-warn .wpl-v,.wpl-prob.is-warn .wpl-v{color:var(--warn);white-space:normal;text-align:right}
+.wpl-row.is-active .wpl-k,.wpl-row.is-active .wpl-v{color:var(--text-bright)}
+.wpl-row.is-bad .wpl-v{color:var(--danger)}
+.wpl-compare{align-self:flex-start;margin:2px 14px 12px}
+.wpl-both{flex:1;display:flex;flex-direction:column;gap:10px;min-height:420px}
+.wpl-both[hidden],.wpl-flow[hidden]{display:none}
+.wpl-both-bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.wpl-both-bar p{margin:0;color:var(--text-muted);font-size:var(--fs-sm)}
+.wpl-both-view{position:relative;flex:1;min-height:380px;border:1px solid var(--border);border-radius:12px;overflow:hidden}
+@media (prefers-reduced-motion:reduce){
+  .wpl-box.is-active,.wpl-now.is-moving .wpl-meter i{animation:none}
 }
