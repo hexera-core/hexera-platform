@@ -13,10 +13,14 @@ import { mountCanvas } from "./scene/canvas.js";
 import { aspectOf, fitBounds } from "./scene/fit.js";
 import { makeOverlay } from "./scene/overlay.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
-import { bindSeg, segHtml, setSeg } from "./toolbar.js";
+import { bindSeg, segHtml, setSeg, themeRgb } from "./toolbar.js";
 import { shield } from "./view_controls.js";
 
-const BACKGROUND = [0.02, 0.02, 0.02], BODY = [0.77, 0.76, 0.72];
+const BODY = [0.77, 0.76, 0.72];
+/* THE 3D VIEW'S OWN BACKDROP (viewer.js): the theme's viewport colours, drawn as the page's gradient under a clear scene -
+   never a flat black of its own (Areen, dev, 18 Dec) */
+const SCENE = () => ({ background: themeRgb("--viewer-canvas", [0.220, 0.200, 0.180]),
+  background2: themeRgb("--viewer-canvas-top", [0.078, 0.075, 0.067]) });
 /* the deviation ramp in the viewer's own inks, against the REVIEW threshold: calm stone where nothing moved, brighter
    stone as a move nears the threshold, and the review amber past it. There is no movement limit, so nothing on this
    ramp is a failure colour: a move past the threshold only waits for the person's review. */
@@ -66,8 +70,9 @@ export function repairViewChrome(job, repair, { parts = { after: "", before: "" 
       <div class="rpv-sw">${segHtml("colour", [["pins", esc(C.pins), ""], ["dev", esc(C.dev), ref("colour", noDeviation)]],
         "pins", esc(C.label), "rpv-switch")}${why("colour", noDeviation)}</div>
     </div>
-    <div class="rpv-legend" role="list" aria-label="Pin colours">${LEGEND.map((l) =>
+    <div class="rpv-foot"><div class="rpv-legend" role="list" aria-label="Pin colours">${LEGEND.map((l) =>
       `<span role="listitem"><i class="rpv-dot ${l.key}" aria-hidden="true"></i>${esc(l.label)}</span>`).join("")}</div>
+    <div class="v-hint rpv-hint">Drag to turn · scroll to zoom · click a pin to look at it</div></div>
     <div class="v-legend rpv-dev" hidden>
       <span class="lg-h"><b>${esc(dl.title)}</b></span>
       <span class="scale"><span class="ticks">
@@ -76,8 +81,7 @@ export function repairViewChrome(job, repair, { parts = { after: "", before: "" 
       <span class="bar" style="background:${GRADIENT}">${dl.allowed != null ? '<i style="bottom:80%"></i>' : ""}</span></span>
       ${dl.reviewText ? `<span class="rpv-review"><i aria-hidden="true"></i><span>${esc(dl.reviewText)}</span></span>` : ""}
       ${dl.maxText ? `<span class="mxv">${esc(dl.maxText)}</span>` : ""}
-    </div>
-    <div class="v-hint rpv-hint">Drag to turn · scroll to zoom · click a pin to look at it</div>`;
+    </div>`;
 }
 
 /** Where a problem is, in millimetres: its first point, else nothing (it is listed, not pinned). */
@@ -130,7 +134,7 @@ export async function mountRepairView(host, job, repair, surfaces) {
   // `host`, and the browser sent the click to `host` instead of the button - no switch ever answered a mouse
   // (owner, a prod repair-only run; reproduced on a personal slug). view_controls.shield stops that at the switch.
   shield(host.querySelector(".rpv-ctl"));
-  const canvas = mountCanvas(host, { background: BACKGROUND, ignore: ".rpv-ctl,.rpv-legend,.v-legend,.rp-pin" });
+  const canvas = mountCanvas(host, { ...SCENE(), ignore: ".rpv-ctl,.rpv-foot,.rpv-legend,.v-legend,.rp-pin" });
   const { ren, rw, cam } = canvas;
   const overlay = makeOverlay(canvas);
 
@@ -164,10 +168,36 @@ export async function mountRepairView(host, job, repair, surfaces) {
   const diag = Math.max(Math.hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]), 1e-9);
   // the whole part on screen with a margin, for the pane's real shape (scene/fit.js); the tab is
   // often mounted hidden, so the observer's first real size re-fits it
+  // THE GAP THE USER SEES, as the 3D view frames it (viewer.js frameCam): the canvas runs under the chat and the result
+  // panel, so the part is framed between them and a pin's spot lands in their middle - never under a panel
+  const box = host.closest(".rr-result");
+  function seenInset() {
+    const c = host.getBoundingClientRect();
+    if (!(c.width > 0 && c.height > 0)) return [0, 0];
+    const over = (el) => { if (!el || el.hidden) return null; const b = el.getBoundingClientRect();
+      return b.width > 0 && b.height > 0 && b.bottom > c.top + 1 && b.top < c.bottom - 1
+        && getComputedStyle(el).visibility !== "hidden" ? b : null; };
+    const chat = over(document.getElementById("stage")), bar = over(box && box.querySelector(":scope > .v-bar"));
+    let l = c.left, r = c.right;
+    if (chat && chat.left <= c.left + 1 && chat.right > l) l = Math.min(chat.right, c.right);
+    if (bar && bar.right >= c.right - 24 && bar.left < r) r = Math.max(bar.left, c.left);
+    return r - l < 0.25 * c.width ? [0, 0] : [l - c.left, c.right - r];
+  }
+  const centre = () => { const [il, ir] = seenInset(), W = host.clientWidth || 1;
+    cam.setWindowCenter((ir - il) / W, 0); return (W - il - ir) / W; };
   const fit = () => {
-    if (!fitBounds(cam, bounds, aspectOf(canvas.apiRW))) ren.resetCamera(bounds);
+    const share = centre();
+    if (!fitBounds(cam, bounds, aspectOf(canvas.apiRW) * share)) ren.resetCamera(bounds);
     ren.resetCameraClippingRange(); rw.render(); };
   canvas.fit = fit;
+  // the chat folded or shown, the panel folded: the gap moved, so the view follows it (a framing the user made stays
+  // where they put it, only re-centred)
+  const app = document.getElementById("app");
+  const gapWatch = app ? new MutationObserver(() => {
+    if (!host.isConnected) { gapWatch.disconnect(); return; }
+    if (canvas.touched) { centre(); rw.render(); overlay.tick(); } else fit();
+  }) : null;
+  if (gapWatch) gapWatch.observe(app, { attributes: true, attributeFilter: ["class"] });
 
   // THE SKIN'S OWN SCALE: problems are located in millimetres; the skin is in metres as the check read the file,
   // rescaled when the user confirmed another unit (the same correction the review view makes)
@@ -249,7 +279,7 @@ export async function mountRepairView(host, job, repair, surfaces) {
     // the camera as the browser tests project the part through it
     view: () => ({ focal: cam.getFocalPoint().slice(), position: cam.getPosition().slice(), up: cam.getViewUp().slice(),
       angle: cam.getViewAngle(), size: canvas.apiRW.getSize().slice(), bounds: bounds.slice() }),
-    stop() { overlay.stop(); canvas.dispose(); delete window._vdbg["repair:" + job]; } };
+    stop() { if (gapWatch) gapWatch.disconnect(); overlay.stop(); canvas.dispose(); delete window._vdbg["repair:" + job]; } };
   window._vdbg["repair:" + job] = api;
   return api;
 }
