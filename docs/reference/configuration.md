@@ -317,8 +317,8 @@ is deliberately independent of `DATA_COLLECTION_ENABLED`, which is a **retention
 
 | Key | Default | Notes |
 |---|---|---|
-| `PUBLIC_TRACE_MODE` | `raw` | `safe` publishes reasoning and tool activity without content |
-| `ALLOW_PUBLIC_RAW_TRACE` | `true` | a second acknowledgement, required before `raw` takes effect |
+| `PUBLIC_TRACE_MODE` | `safe` | `safe` publishes reasoning and tool activity without content |
+| `ALLOW_PUBLIC_RAW_TRACE` | `false` | a second acknowledgement, required before `raw` takes effect |
 
 `raw` additionally publishes provider reasoning, real tool names, arguments, results and the
 reviewer's inspection images. Secrets and model or provider identity are redacted in **both**

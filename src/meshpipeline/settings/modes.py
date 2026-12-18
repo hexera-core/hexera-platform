@@ -37,11 +37,12 @@ def _disclosure(raw: str) -> TraceDisclosure:
 
 
 def load_product_modes() -> ProductModes:
-    disclosure = _disclosure(optional_env("PUBLIC_TRACE_MODE", TraceDisclosure.RAW.value))
+    # D21: safe unless a deployment says raw.
+    disclosure = _disclosure(optional_env("PUBLIC_TRACE_MODE", TraceDisclosure.SAFE.value))
     # Raw takes TWO switches: naming the mode is not enough, so narrowing to 'safe' by changing one
     # variable cannot be undone by a typo in the other. The acknowledgement is consumed here and is
     # not carried on the object - once construction succeeds there is nothing left to re-decide.
-    if disclosure is TraceDisclosure.RAW and not bool_env("ALLOW_PUBLIC_RAW_TRACE", "true"):
+    if disclosure is TraceDisclosure.RAW and not bool_env("ALLOW_PUBLIC_RAW_TRACE", "false"):
         raise ConfigurationError(
             "PUBLIC_TRACE_MODE=raw requires ALLOW_PUBLIC_RAW_TRACE=true. Raw mode puts the "
             "agents' reasoning, their real tool names, arguments and results, and the reviewer's "
