@@ -57,7 +57,17 @@ export function bindToolbar(host, { onOpen, onClose } = {}) {
     if (!b || !o) return;
     const hr = host.getBoundingClientRect(), br = b.getBoundingClientRect();
     const w = o.offsetWidth || 300;
-    const left = Math.max(8, Math.min(br.left - hr.left, hr.width - w - 8));
+    // kept inside the part of the canvas no column covers (the chat on the left, the result panel on the right:
+    // --rf-l / --rf-r, css/refit.css), so a menu never runs under the panel
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;top:0;height:0;"
+      + "left:var(--rf-l,0px);right:var(--rf-r,0px)";
+    host.appendChild(probe);
+    const pr = probe.getBoundingClientRect();
+    probe.remove();
+    const lo = Math.max(0, pr.left - hr.left) + 8;
+    const hi = (pr.width > 0 ? pr.right - hr.left : hr.width) - w - 8;
+    const left = Math.max(lo, Math.min(br.left - hr.left, hi));
     o.style.left = left + "px";
     o.style.top = (br.bottom - hr.top + 8) + "px";
   }
