@@ -1,0 +1,23 @@
+{
+  "id": "st_41...",
+  "kind": "study",
+  "name": "Best shape under 20 M",
+  "status": "running",
+  "aim": {"field": "worst_shape", "better": "high", "tolerance": 0.01},
+  "limits": [{"field": "cells", "op": "<=", "value": 20000000},
+             {"field": "y_plus_est_max", "op": "<=", "value": 1.0},
+             {"field": "cells_across_min", "op": ">=", "value": 3}],
+  "vary": [{"field": "base_size_mm", "from": 2, "to": 8},
+           {"field": "growth", "from": 1.1, "to": 1.3}],
+  "worker_mode": "fix",
+  "plan": "A map of 8, then up to 16 more near the best.",
+  "budget": {"builds": 24, "used": 11},
+  "estimate": {"seconds": 4200, "at_once": 8},
+  "card_numbers": ["cells", "worst_shape", "y_plus_est_max"],
+  "best": {"build": 14, "value": 0.23, "why": "Highest worst shape that passes every limit."},
+  "rounds": [{"n": 2, "why": "Searching base 3-4.5 mm and growth 1.15-1.22 near #9 and #11.",
+              "workers": [{"build": 15, "state": "working", "doing": "Fixing 2 spots", "step": 4, "of": 5,
+                           "status": null, "numbers": {}, "since": "2026-12-17T14:05:02Z"}]}],
+  "started_at": "2026-12-17T13:50:00Z",
+  "ended_at": null
+}

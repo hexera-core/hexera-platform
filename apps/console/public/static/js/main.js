@@ -41,6 +41,7 @@ import { mountPartsView } from "./viewer/parts_view.js";
 import { keepMarks } from "./viewer/face_pick.js";
 import { savedUp } from "./viewer/view_controls.js";
 import { openViewer } from "./viewer/viewer.js";
+import { onPush } from "./workspace/registry.js";
 
 /* the HTTP layer's two shared failures, given a voice */
 setNotifier({
@@ -385,6 +386,10 @@ function bootLive() {
   mountComposer();
   mountSettings();
   refreshHealth();
+  // THE WORKSPACE (spec Part 5.2): a pushed card goes into the chat where the conversation is now, drawn by the package
+  // that registered its kind; then every package that has landed plugs in (workspace/plugins.js)
+  onPush("card", (msg) => { if (msg && msg.card) Stage.card(msg.card); });
+  import("./workspace/plugins.js").catch((e) => console.warn("workspace", e));
 
   /* Deep link: /ui?job=<id>[&user=<owner>]
    *
@@ -423,7 +428,11 @@ async function openSession(sessionId) {
 }
 
 /* what a stored turn carried, with the conversation its files belong to (their thumbnails are fetched from it) */
-function withSid(item, sid) { return item.extra ? { ...item.extra, sid } : null; }
+function withSid(item, sid) {
+  if (item.extra) return { ...item.extra, sid };
+  // an Opus message with the workspace's additions (steps, cards, answered): the chat draws them with it
+  return item.msg ? { msg: item.msg } : null;
+}
 
 /* A RUN OPENED BY LINK - a reload, or the run re-opened from the sidebar. It draws what the page showed live, in
    the same order: the conversation the run came from, up to the message that started it (an earlier run of the

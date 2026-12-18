@@ -29,6 +29,7 @@ from meshpipeline.engineer import picture_set as PS
 from meshpipeline.engineer import pictures as PIC
 from meshpipeline.engineer import prompts as PR
 from meshpipeline.engineer import tools as TL
+from meshpipeline.engineer import ws_registry as WS
 from meshpipeline.engineer.controls import QUALITY_LIMITS, Checker
 from meshpipeline.engineer.mesh_facts import MeshFacts
 from meshpipeline.engineer.ports import timed_checker
@@ -55,6 +56,8 @@ PICTURE_REF = "said:"
 #: THE EFFORT SPLIT: the tools that plan, build or judge. A turn starts at the talk effort (ENGINEER_TALK_EFFORT); the
 #: first of these that runs raises the rest of the turn to the route's own effort. Read-only looks and replies stay
 #: at the talk effort. (Every set_* tool counts too; report counts when it delivers a mesh.)
+#: where the workspace packages' prompt text begins in the system prompt (engineer/ws_registry.prompt)
+WS_PROMPT_MARK = "WORKSPACE TOOLS:"
 HEAVY_TOOLS = frozenset({"state_plan", "build", "decide", "look_bad_elements", "remove_commands"})
 #: the most pictures the user's one message hands the model (addendum 2; the newest kept, as user_pictures does)
 MAX_USER_PICTURES = 4
@@ -223,8 +226,14 @@ def _check_miss(misses: list[dict[str, Any]]) -> float:
 class EngineerSession:
     def __init__(self, run_dir: str | Path, *, purpose: str, routes: dict[str, Any], engineer, checker,
                  caps: Caps | None = None, clock: Callable[[], float] = time.monotonic,
-                 final_check: Callable[[dict[str, Any], dict[str, Any]], list[dict[str, Any]]] | None = None):
+                 final_check: Callable[[dict[str, Any], dict[str, Any]], list[dict[str, Any]]] | None = None,
+                 session_id: str = "", role: str = "lead", brief: dict[str, Any] | None = None):
         self.dir = Path(run_dir)
+        #: THE WORKSPACE (engineer/ws_registry): the part (chat session) this engineer works on, who it is ("lead" = the
+        #: user's chat, "worker" = a study worker) and a worker's brief - all a registered tool or hook may read, with t
+        self.session_id = str(session_id or "")
+        self.role = role if role in ("lead", "worker") else "lead"
+        self.brief = brief
         self.dir.mkdir(parents=True, exist_ok=True)
         self.purpose = purpose
         self.routes = routes
@@ -441,13 +450,16 @@ class EngineerSession:
 
     async def talk(self, words: str, *, picks: list[dict[str, Any]] | None = None,
                    camera: dict[str, Any] | None = None, images: list[dict[str, Any]] | None = None,
-                   running: bool = False, into: str = "") -> TurnOutcome:
+                   running: bool = False, into: str = "", context: dict[str, Any] | None = None) -> TurnOutcome:
         """A chat turn before Proceed (or between runs): the engineer looks, sets the commands it would build with,
         and answers in one reply from the record - never a build. `images`: the pictures the user pasted or
         attached with this message, [{name, mime, data}] (bytes) - the model sees them; the record keeps them.
         `running`: a run is going - the engineer only looks and answers from the record as it stands. `into`: where
-        that message, already kept, goes - "this" mesh or the "next" run (record.decide_midrun); "" = not known."""
-        return await self._turn(words, picks, camera, mode="talk", images=images, running=running, into=into)
+        that message, already kept, goes - "this" mesh or the "next" run (record.decide_midrun); "" = not known.
+        `context`: what the user has open in the workspace (contracts.workspace.Context, dumped without the unset
+        fields); kept as self.t["context"] for the turn ({} when none came)."""
+        return await self._turn(words, picks, camera, mode="talk", images=images, running=running, into=into,
+                                context=context)
 
     def _keep_pictures(self, picks: list[dict[str, Any]], images: list[dict[str, Any]] | None,
                        camera: dict[str, Any] | None, tag: str = "") -> tuple[list[str], list[str]]:
@@ -621,7 +633,8 @@ class EngineerSession:
 
     async def _turn(self, words: str, picks: list[dict[str, Any]] | None, camera: dict[str, Any] | None, *,
                     mode: str, images: list[dict[str, Any]] | None = None, running: bool = False,
-                    notes: list[dict[str, Any]] | None = None, into: str = "") -> TurnOutcome:
+                    notes: list[dict[str, Any]] | None = None, into: str = "",
+                    context: dict[str, Any] | None = None) -> TurnOutcome:
         sc = self._ensure_scene()
         self.s["said"].append(words)
         before = self._last_delivered()
@@ -636,7 +649,8 @@ class EngineerSession:
                   # ...and once a session has been raised it STAYS raised (live run 3, 15 Dec): the model's prompt cache
                   # is kept per effort, so every flip read only the system prompt and tools back (12k of 62k tokens,
                   # 15-27 s a reply); the first reply stays quick, and from the first build on the cache is kept warm
-                  "effort": "" if self.s.get("effort_raised") else _talk_effort(), "effort_raised_by": ""}
+                  "effort": "" if self.s.get("effort_raised") else _talk_effort(), "effort_raised_by": "",
+                  "context": dict(context or {})}
         running = bool(running and mode == "talk")
         self._chat_from = len(self.s["chat"])
         if notes:
@@ -657,9 +671,13 @@ class EngineerSession:
             if named:
                 header += (" Named in this run (the user's own names; the delivered case carries them as they are): "
                            + json.dumps(named))
-            self.live = [{"role": "system", "content": PR.ENGINEER}, {"role": "user", "content": header}]
+            self.live = [{"role": "system", "content": self._system_text(PR.ENGINEER)},
+                         {"role": "user", "content": header}]
         else:
             self.live = [self._loaded(m) for m in self.s["messages"]]
+            if self.live and self.live[0].get("role") == "system" and isinstance(self.live[0].get("content"), str):
+                # (the workspace packages' prompt text as it is now: the same text every turn, so the cache holds)
+                self.live[0] = {**self.live[0], "content": self._system_text(self.live[0]["content"])}
             if time.time() - float(self.s.get("last_model_at") or 0.0) > _cache_cold_s():
                 self._trim_pictures(cold=True)
         text = PR.turn_text(words, self.t["picks"], camera is not None, before)
@@ -695,6 +713,11 @@ class EngineerSession:
             urls = more + urls
             text += ("\nThis is the conversation about the plan (no build now): look, set the commands you would "
                      "build with, and answer with reply.")
+        if mode == "talk":
+            # THE WORKSPACE'S TURN CONTEXT (ws_registry hook turn_context): what each package adds to this turn's input
+            for extra in await WS.run_hooks_async("turn_context", self):
+                if isinstance(extra, str) and extra.strip():
+                    text += "\n" + extra.strip()
         if urls:
             told = ["the pictures they sent during the run"] if more else []
             if any(n.endswith("_picked.png") for n in shown):
@@ -732,6 +755,8 @@ class EngineerSession:
             self.s["turns"].append({k: v for k, v in self.t.items() if k not in ("started",)})
             self.save()
         out.record = self.s["turns"][-1]
+        if mode == "talk":
+            await WS.run_hooks_async("turn_end", self, out)
         return out
 
     async def _run(self, out: TurnOutcome) -> None:
@@ -749,7 +774,13 @@ class EngineerSession:
             # ONE TOOL LIST FOR EVERY TURN (live run 4): the tools are the front of the prompt the cache keeps, so a
             # list that changed between a talk, a build and a run's message rebuilt everything; what this moment does
             # not allow is refused by _call, with the reason (a must-report turn is held to report the same way)
-            tools = TL.EVERY
+            tools = TL.every(self.role)
+            if any(r is True for r in await WS.run_hooks_async("between_calls", self)):
+                # STOPPED BETWEEN CALLS (the chat's Stop, a study's stop): the turn ends cleanly, said in one word
+                self.t["stopped_by"] = "stop"
+                self._say(out, "Stopped.")
+                self.t["phase"] = "done"
+                break
             reply = await self._ask_engineer(tools)
             if reply is None:
                 await self._fallback_end(out, "the engineer could not be reached")
@@ -881,7 +912,10 @@ class EngineerSession:
     async def _call(self, name: str, a: dict[str, Any], out: TurnOutcome) -> tuple[dict[str, Any], list[str], bool]:
         handler = getattr(self, f"_t_{name}", None)
         if handler is None:
-            return {"refused": f"no tool {name}"}, [], False
+            entry = WS.registered(name)
+            if entry is None:
+                return {"refused": f"no tool {name}"}, [], False
+            return await self._call_registered(entry, a)
         if self.t["phase"] == "must_report" and name != "report":
             return {"refused": "write the report now (report)"}, [], False
         if self.t.get("running") and name not in TL.RUNNING_NAMES:
@@ -909,6 +943,46 @@ class EngineerSession:
         if isinstance(got, tuple):
             return got
         return got, [], False
+
+    # ------------------------------------------------------------------------------------------------- the workspace
+    def _system_text(self, base: str) -> str:
+        """The system prompt: the engineer's own, then the workspace packages' fragments for this role (ws_registry),
+        after one marker line - a stored prompt's old fragments are replaced by today's."""
+        base = str(base or "")
+        if WS_PROMPT_MARK in base:
+            base = base.split(f"\n\n{WS_PROMPT_MARK}", 1)[0]
+        WS.load_all()
+        extra = WS.prompt_text(self.role)
+        return base + (f"\n\n{WS_PROMPT_MARK}\n{extra}" if extra else "")
+
+    async def _call_registered(self, entry: Any, a: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+        """A workspace package's tool (ws_registry): refused when this moment does not allow it, else its handler with
+        this session; an error goes back to Opus as one line and never ends the turn."""
+        if self.t["phase"] == "must_report":
+            return {"refused": "write the report now (report)"}, [], False
+        why = WS.allowed(entry, role=self.role, mode=str(self.t.get("mode") or "build"),
+                         running=bool(self.t.get("running")))
+        if why:
+            return {"refused": why}, [], False
+        if self.on_tool is not None:
+            try:
+                said = self.on_tool(self.doing_words(entry.name))
+                if asyncio.iscoroutine(said):
+                    await said
+            except Exception:      # noqa: BLE001 - a status line never stops the work
+                logger.info("engineer: a status line was not said", exc_info=True)
+        try:
+            got = await WS.call(entry, self, a)
+        except Exception as exc:      # noqa: BLE001 - a tool error goes back to the model, never ends the run
+            logger.warning("engineer: the workspace tool %s failed", entry.name, exc_info=True)
+            return {"error": f"{type(exc).__name__}: {exc}"}, [], False
+        return (got if isinstance(got, dict) else {"result": got}), [], False
+
+    async def _after_build(self, bid: str) -> None:
+        """The workspace's after_build hook: this build's session.json entry, with its id and the job it ran in."""
+        rec = self.s["builds"].get(bid) or {}
+        await WS.run_hooks_async("after_build", self, {**rec, "id": bid,
+                                                       "job_id": str(getattr(self, "job_id", "") or "")})
 
     def _named(self) -> list[dict[str, Any]]:
         """The route's named walls and openings (a CFD route that has them), [] otherwise or when it cannot say."""
@@ -1681,6 +1755,7 @@ class EngineerSession:
         self.s["builds"][bid] = rec
         self.t["builds"].append(bid)
         self._track_complaints(bid)
+        await self._after_build(bid)
         lines = [{"id": ln["id"], "says": ln.get("says"), "measured": measured.get(ln["id"]),
                   "inside_its_bar": ACC.within(ln, measured.get(ln["id"])),
                   **({"before": before.get(ln["id"])} if ln["id"] in before else {})} for ln in self.t["lines"]]
@@ -2180,6 +2255,7 @@ class EngineerSession:
             self.t["safety_build"] = bid
         self.s["builds"][bid] = rec
         self.t["builds"].append(bid)
+        await self._after_build(bid)
 
     async def _force_report(self, out: TurnOutcome, why: str) -> None:
         self.t["phase"] = "must_report"

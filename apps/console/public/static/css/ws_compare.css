@@ -1,0 +1,100 @@
+/* Responsibility: The look of the Compare window (2-6 builds side by side, one key) and the comparison card. */
+/* Boundaries: only ws-cmp-* and ws-ccard-* classes. Tokens from tokens.css and the refit glass; no new colours. */
+
+/* ---------- the window ---------- */
+.ws-cmp{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;color:var(--text);font:var(--fs-md)/1.4 var(--sans)}
+.ws-cmp-h{flex:none;display:flex;align-items:center;gap:8px;min-height:48px;padding:10px 12px;flex-wrap:nowrap;min-width:0}
+.ws-cmp-t{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text-muted);
+  font:500 10.5px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;white-space:nowrap}
+.ws-cmp-note{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text-faint);font-size:var(--fs-sm);white-space:nowrap}
+.ws-cmp-h>.ws-cmp-colour,.ws-cmp-h>.ws-cmp-tg{flex:none}
+.ws-cmp-sp{flex:1}
+.ws-cmp-colour{display:inline-flex}
+.ws-cmp-colour .ws-menu-p{left:auto;right:0}
+.ws-cmp-tg{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px;border:0;border-radius:var(--r-md);
+  background:var(--rf-fill,rgba(255,255,255,.06));color:var(--text-muted);font:var(--fs-sm)/1 var(--sans);cursor:pointer;white-space:nowrap}
+.ws-cmp-tg:hover{background:var(--rf-fill-hover,rgba(255,255,255,.1));color:var(--text)}
+.ws-cmp-tg:focus-visible{outline:1px solid var(--focus);outline-offset:2px}
+.ws-cmp-tg i{position:relative;width:12px;height:12px;border-radius:3px;box-shadow:inset 0 0 0 1px var(--border-strong)}
+.ws-cmp-tg[aria-pressed="true"]{color:var(--text)}
+.ws-cmp-tg[aria-pressed="true"] i{background:var(--text);box-shadow:none}
+.ws-cmp-tg[aria-pressed="true"] i::after{content:"";position:absolute;left:4px;top:1.5px;width:3px;height:6px;
+  border:solid var(--canvas);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.ws-cmp-tg[hidden]{display:none}
+
+.ws-cmp-body{position:relative;flex:1;min-height:0}
+.ws-cmp-grid{position:absolute;inset:0;display:grid;gap:8px;padding:4px 12px 8px;
+  grid-template-columns:repeat(var(--cols,2),minmax(0,1fr));grid-template-rows:repeat(var(--rows,1),minmax(0,1fr))}
+.ws-cmp-gl{position:absolute;inset:0;z-index:1}
+.ws-cmp-gl canvas{display:block}
+.is-empty .ws-cmp-gl{display:none}
+/* each cell: the viewer's charcoal gradient behind its part; the canvas over the whole grid draws the meshes */
+.ws-cmp-cell{position:relative;min-width:0;min-height:0;border-radius:10px;overflow:hidden;
+  background:linear-gradient(180deg,var(--viewer-canvas-top,#141311),var(--viewer-canvas,#38332e));
+  box-shadow:inset 0 0 0 1px var(--rf-rim,rgba(255,255,255,.07));animation:ws-c-in .18s ease-out}
+.ws-cmp-view{position:absolute;inset:0}
+.ws-cmp-cap{position:absolute;inset:8px 10px;z-index:2;display:flex;flex-direction:column;justify-content:space-between;
+  align-items:flex-start;pointer-events:none;min-width:0}
+.ws-cmp-cap b{padding:3px 7px;border-radius:var(--r-sm);background:var(--rf-glass,rgba(6,6,6,.6));color:var(--text);
+  font:500 var(--fs-sm)/1.2 var(--mono);letter-spacing:.04em}
+.ws-cmp-facts{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 7px;border-radius:var(--r-sm);
+  background:var(--rf-glass,rgba(6,6,6,.6));color:var(--text-muted);font:var(--fs-sm)/1.3 var(--sans);font-variant-numeric:tabular-nums}
+.ws-cmp-cell.is-loading .ws-cmp-facts{color:var(--text-faint)}
+.ws-cmp-cell.is-error{background:var(--surface-1)}
+.ws-cmp-cell.is-error .ws-cmp-cap{justify-content:center;align-items:center;gap:10px}
+.ws-cmp-again{pointer-events:auto;height:28px;padding:0 12px;border:0;border-radius:var(--r-md);background:var(--rf-fill,rgba(255,255,255,.06));
+  color:var(--text);font:var(--fs-sm)/1 var(--sans);cursor:pointer}
+.ws-cmp-again:hover{background:var(--rf-fill-hover,rgba(255,255,255,.1))}
+.ws-cmp-ck{position:absolute;right:8px;bottom:8px;z-index:2;max-width:calc(100% - 16px)}
+.ws-cmp-ck:empty{display:none}
+.ws-mkey--cell{min-width:0;width:min(220px,100%);padding:6px 10px}
+.ws-mkey--cell .ws-mkey-h{display:none}
+.ws-mkey--cell .ws-mkey-scale{flex-basis:100%}
+.ws-mkey--fixed .ws-mkey-bar{cursor:default}
+.ws-cmp-empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;color:var(--text-faint);
+  font:var(--fs-md)/1.5 var(--sans);text-align:center}
+.ws-cmp-empty[hidden]{display:none}
+.ws-cmp-key{flex:none;display:flex;justify-content:center;padding:0 12px 12px;min-height:12px}
+.ws-cmp-key:empty{padding:0 0 8px}
+
+/* ---------- the comparison card in the chat ---------- */
+.ws-ccard{display:flex;flex-direction:column;gap:10px;min-width:0}
+.ws-ccard-t{color:var(--text);font:500 var(--fs-md)/1.35 var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-ccard-pics{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ws-ccard-pics figure{min-width:0;display:flex;flex-direction:column;gap:4px}
+.ws-ccard-pic{display:block;width:100%;aspect-ratio:4/3;padding:0;border:0;border-radius:var(--r-md);overflow:hidden;cursor:pointer;
+  background:linear-gradient(180deg,var(--viewer-canvas-top,#141311),var(--viewer-canvas,#38332e));
+  box-shadow:inset 0 0 0 1px var(--rf-rim,rgba(255,255,255,.07))}
+.ws-ccard-pic img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .18s ease-out}
+.ws-ccard-pic:hover img{transform:scale(1.02)}
+.ws-ccard-pic:focus-visible{outline:1px solid var(--focus);outline-offset:2px}
+.ws-ccard-nopic img{visibility:hidden}
+.ws-ccard-pics figcaption{color:var(--text-faint);font:var(--fs-xs)/1.3 var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-ccard-rows{display:flex;flex-direction:column;margin:0}
+.ws-ccard-rows>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:baseline;padding:5px 0;border-top:1px solid var(--divider)}
+.ws-ccard-rows>div:first-child{border-top:0}
+.ws-ccard-rows dt{color:var(--text-muted);font-size:var(--fs-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-ccard-rows dd{margin:0;color:var(--text);font-size:var(--fs-sm);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;max-width:22ch}
+.ws-ccard-arrow{color:var(--text-faint)}
+/* one column per build: label, then the builds' values; a value unlike the first build's reads in full text colour */
+.ws-ccard-grid{display:grid;grid-template-columns:minmax(0,1fr) repeat(var(--n,2),minmax(0,max-content));column-gap:14px;margin:0}
+.ws-ccard-grid>div{display:contents}
+.ws-ccard-grid span{padding:5px 0;border-top:1px solid var(--divider);font-size:var(--fs-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-ccard-grid .ws-ccard-h span{border-top:0;padding-top:0;color:var(--text-faint);font:var(--fs-xs)/1.3 var(--mono);text-align:right}
+.ws-ccard-grid span.k{color:var(--text-muted)}
+.ws-ccard-grid span[role=cell]{color:var(--text-muted);text-align:right;font-variant-numeric:tabular-nums}
+.ws-ccard-grid span[role=cell].chg{color:var(--text)}
+.ws-ccard-more{color:var(--text-faint);font-size:var(--fs-xs)}
+.ws-ccard-b{display:flex;gap:6px;flex-wrap:wrap}
+.ws-ccard-btn{height:30px;padding:0 12px;border:0;border-radius:var(--r-md);background:var(--rf-fill,rgba(255,255,255,.06));
+  color:var(--text);font:500 var(--fs-sm)/1 var(--sans);cursor:pointer}
+.ws-ccard-btn:hover{background:var(--rf-fill-hover,rgba(255,255,255,.1))}
+.ws-ccard-btn.primary{background:var(--rf-stone,var(--primary));color:var(--rf-stone-ink,var(--primary-ink))}
+.ws-ccard-btn:focus-visible{outline:1px solid var(--focus);outline-offset:2px}
+
+@keyframes ws-c-in{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){
+  .ws-cmp-cell{animation:none}
+  .ws-ccard-pic img{transition:none}
+}

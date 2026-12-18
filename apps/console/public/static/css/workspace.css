@@ -1,0 +1,207 @@
+/* Responsibility: The workspace frame (spec F1/F3/F4/F13, contract workspace-v1): the top row's breadcrumbs and window
+   icons, the work area's windows (one, or two stacked), the Builds list, the shown build's header and outputs in the
+   facts panel, the "About #7" chip above the chat box, a chat card no package has drawn yet, and the empty state's asks.
+   Boundaries: loaded by ui/js/workspace/frame/index.js through registry.css(), after every other sheet. Only classes the
+   workspace adds (.ws-*, .wsc-*, .bl-*, .bh-*, .ov-*, .box-about) and #workbench.ws-on states; with no builds served
+   the frame adds none of them and the page is as before. Each package styles its own screens in its own sheet.
+   Hexera's look only: tokens.css colours, Geist and Geist Mono, refit's glass. Status colour only on a build's status
+   word, its bar and a failed-check count. */
+
+/* ============================== the top row: crumbs left, window icons right ============================== */
+#workbench>.ws-top{position:absolute;z-index:9;top:0;left:calc(var(--chat-w,0px) + 10px);right:48px;height:44px;
+  display:flex;align-items:center;gap:12px;pointer-events:none}
+#workbench>.ws-top>*{pointer-events:auto}
+#app.wb.wb-collapsed #workbench>.ws-top{left:calc(var(--chat-w,0px) + 10px)}
+@media(max-width:900px){
+  #workbench>.ws-top{position:relative;left:auto;right:auto;height:40px;padding:0 10px;flex:none;order:-1}
+}
+.ws-crumbs-host{min-width:0;flex:1 1 auto;display:flex}
+.ws-crumbs{position:relative;display:flex;align-items:center;gap:6px;min-width:0;
+  font:500 11px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint)}
+.ws-cr{color:inherit;text-decoration:none;background:none;border:0;padding:4px 2px;font:inherit;letter-spacing:inherit;
+  text-transform:inherit;white-space:nowrap}
+a.ws-cr:hover{color:var(--text)}
+.ws-cr-sep{color:var(--text-faint);opacity:.6}
+.ws-cr-part{color:var(--text);cursor:pointer;border-radius:5px;padding:4px 6px;max-width:28ch;overflow:hidden;text-overflow:ellipsis}
+.ws-cr-part::after{content:"";display:inline-block;width:6px;height:6px;margin:0 0 2px 7px;border-right:1.4px solid currentColor;
+  border-bottom:1.4px solid currentColor;transform:rotate(45deg);opacity:.6}
+.ws-cr-part:hover,.ws-cr-part[aria-expanded="true"]{background:var(--rf-fill-hover,var(--hover))}
+.ws-cr-menu{position:absolute;top:calc(100% + 6px);left:58px;z-index:30;min-width:170px;padding:5px;border-radius:10px;
+  display:flex;flex-direction:column;background:var(--rf-glass-panel,var(--surface-raised));
+  backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 18px 40px -16px rgba(0,0,0,.85),0 0 0 1px rgba(0,0,0,.4)}
+.ws-cr-menu[hidden]{display:none}
+.ws-cr-menu button{all:unset;cursor:pointer;padding:8px 10px;border-radius:6px;font:400 13px/1.2 var(--sans);color:var(--text);
+  letter-spacing:0;text-transform:none}
+.ws-cr-menu button:hover,.ws-cr-menu button:focus-visible{background:var(--rf-fill-hover,var(--hover))}
+
+.ws-wins{display:flex;align-items:center;gap:2px;margin-left:auto;flex:none;padding:3px;border-radius:9px;
+  background:var(--rf-glass,rgba(6,6,6,.6));backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 0 0 1px rgba(0,0,0,.35)}
+.ws-win{display:grid;place-items:center;width:30px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;
+  color:var(--text-faint);cursor:pointer}
+.ws-win svg{width:16px;height:16px}
+.ws-win:hover{color:var(--text);background:var(--rf-fill-hover,var(--hover))}
+.ws-win[aria-pressed="true"]{color:var(--text-bright);background:var(--rf-fill,var(--selected))}
+.ws-win.is-second{box-shadow:inset 0 -2px 0 var(--border-bright)}
+.ws-win:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+
+/* ============================== the windows ============================== */
+#workbench>.ws-pane[hidden]{display:none}
+#workbench>.ws-pane{flex:1 1 0;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden;
+  background:var(--background)}
+#workbench[data-ws-show]:not([data-ws-show~="viewer"])>.viewer{display:none!important}
+#workbench[data-ws-show]:not([data-ws-show~="viewer"])>.rf-pfold{display:none!important}
+/* the chat floats over the work area as glass: a window starts where the chat ends */
+@media(min-width:901px){
+  #app.wb:not(.wb-collapsed):not(.intake) #workbench>.ws-pane{margin-left:var(--chat-w)}
+}
+.ws-pane-body{flex:1;min-height:0;overflow:auto;padding:14px 18px}
+#workbench.ws-stacked>.viewer:not([hidden]){flex:1 1 0;min-height:0}
+#workbench.ws-stacked>.ws-pane:not([hidden]){border-top:1px solid var(--border)}
+@media (prefers-reduced-motion:no-preference){
+  #workbench>.ws-pane:not([hidden]){animation:ws-in .16s ease-out}
+  @keyframes ws-in{from{opacity:0}to{opacity:1}}
+}
+.ws-pane-head{flex:none;display:flex;align-items:center;gap:12px;min-height:40px;padding:0 18px;border-bottom:1px solid var(--divider)}
+.ws-pane-title{margin:0;font:500 11px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)}
+.ws-pane-empty{margin:24px 0 0;color:var(--text-faint);font:400 13px/1.5 var(--sans)}
+.ws-pane[data-w="builds"] .bl-head{display:none}
+
+/* ============================== the facts panel: build head, outputs, the Builds list ============================== */
+.v-bar>.ws-bh{padding-right:44px}
+.bh-top{display:flex;align-items:baseline;gap:10px}
+.bh-title{flex:1;min-width:0;margin:0;font:500 13.5px/1.35 var(--sans);color:var(--text)}
+.bh-eng{color:var(--text-muted);font-weight:400}
+.bh-tag{flex:none;border:0;background:none;padding:2px 0;cursor:pointer;color:var(--text-faint);font:400 12.5px/1 var(--sans)}
+.bh-tag:hover{color:var(--text);text-decoration:underline;text-underline-offset:3px}
+.bh-h{margin:12px 0 6px;color:var(--text-faint);font:500 12.5px/1.3 var(--sans)}
+.bh-steps{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.bh-steps li{display:flex;justify-content:space-between;gap:12px;font:400 12.5px/1.35 var(--sans);color:var(--text-muted)}
+.bh-t{font-variant-numeric:tabular-nums;color:var(--text);white-space:nowrap}
+.bh-reused{color:var(--text-faint)}
+.bh-tries{margin-top:10px}
+.bh-tries>summary{cursor:pointer;list-style:none;color:var(--text-muted);font:400 12.5px/1.35 var(--sans)}
+.bh-tries>summary::-webkit-details-marker{display:none}
+.bh-tries>summary::after{content:" ›";color:var(--text-faint)}
+.bh-tries[open]>summary::after{content:" ‹"}
+.bh-tries ol{margin:6px 0 0;padding-left:18px;display:grid;gap:3px;font:400 12.5px/1.4 var(--sans);color:var(--text-muted)}
+.bh-tries li span{color:var(--text-faint)}
+.bh-tries li.bh-kept span{color:var(--text)}
+
+/* status colour: the word and the bar, nothing else */
+[data-role="ok"].bl-word,[data-role="ok"].bh-word{color:var(--ok)}
+[data-role="warn"].bl-word,[data-role="warn"].bh-word{color:var(--warn)}
+[data-role="bad"].bl-word,[data-role="bad"].bh-word{color:var(--danger)}
+[data-role="busy"].bl-word,[data-role="busy"].bh-word{color:var(--text-muted)}
+[data-role="idle"].bl-word,[data-role="idle"].bh-word{color:var(--text-faint)}
+
+.ov>summary{cursor:pointer;list-style:none;color:var(--text-faint);font:500 12.5px/1.3 var(--sans)}
+.ov>summary::-webkit-details-marker{display:none}
+.ov>summary::after{content:" ›"}
+.ov[open]>summary::after{content:" ‹"}
+.ov-rows,.ov-settings{margin:10px 0 0;display:grid;gap:7px}
+.ov-rows>div,.ov-settings>div{display:grid;grid-template-columns:84px minmax(0,1fr);gap:10px;align-items:baseline}
+.ov-rows dt,.ov-settings dt{color:var(--text-faint);font:400 12.5px/1.35 var(--sans)}
+.ov-rows dd,.ov-settings dd{margin:0;color:var(--text);font:400 12.5px/1.45 var(--sans)}
+.ov-settings{padding:8px 0 2px 94px;gap:4px}
+.ov-settings>div{grid-template-columns:110px auto}
+.ov-settings[hidden],.ov-pics[hidden]{display:none}
+.ov-a{color:var(--text);text-decoration:none;border-bottom:1px solid var(--border-strong)}
+.ov-a:hover{border-bottom-color:var(--text)}
+.ov-a small{color:var(--text-faint);font-size:inherit}
+.ov-a[aria-disabled="true"]{pointer-events:none;color:var(--text-muted);border-bottom-color:transparent}
+.ov-more{border:0;background:none;padding:0;cursor:pointer;color:var(--text);font:inherit}
+.ov-more:hover{text-decoration:underline;text-underline-offset:3px}
+.ov-pics{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 0 94px}
+.ov-pic{border:0;border-radius:6px;padding:6px 9px;background:var(--rf-fill,var(--hover));color:var(--text-muted);
+  font:400 12px/1.2 var(--sans);cursor:pointer}
+.ov-pic:hover{color:var(--text)}
+
+.v-bar>.ws-builds{padding-top:10px;padding-bottom:10px}
+.ws-builds>summary{cursor:pointer;list-style:none;color:var(--text-faint);font:500 12.5px/1.3 var(--sans);padding:2px 0}
+.ws-builds>summary::-webkit-details-marker{display:none}
+.ws-builds>summary::after{content:" ›"}
+.ws-builds[open]>summary::after{content:" ‹"}
+.ws-builds .bl-head{display:none}
+.ws-builds-list{margin-top:8px}
+
+/* the list */
+.bl-head{display:flex;align-items:baseline;gap:8px;margin-bottom:8px}
+.bl-title{font:500 11px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)}
+.bl-count{font:500 11px/1 var(--mono);color:var(--text-faint)}
+.bl-none{margin:4px 0;color:var(--text-faint);font:400 13px/1.4 var(--sans)}
+.bl-rows{display:flex;flex-direction:column}
+.bl-row{display:grid;grid-template-columns:18px 30px 116px 44px minmax(0,1fr) auto;align-items:center;gap:8px;
+  min-height:30px;padding:0 8px 0 6px;border-radius:6px;cursor:pointer;font:400 12.5px/1.2 var(--sans);color:var(--text-muted)}
+.bl-row:hover{background:var(--hover)}
+.bl-row.is-shown{background:var(--selected);box-shadow:inset 2px 0 0 var(--text-muted);color:var(--text)}
+.bl-row:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.bl-tick{width:13px;height:13px;border-radius:3px;box-shadow:inset 0 0 0 1.3px var(--border-bright);cursor:pointer;position:relative}
+.bl-tick[aria-checked="true"]{background:var(--text);box-shadow:none}
+.bl-tick[aria-checked="true"]::after{content:"";position:absolute;left:4px;top:1.5px;width:3.5px;height:7px;
+  border-right:1.6px solid var(--canvas);border-bottom:1.6px solid var(--canvas);transform:rotate(45deg)}
+.bl-tick:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.bl-n{font:500 12px/1 var(--mono);color:var(--text);font-variant-numeric:tabular-nums}
+.bl-word{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bl-bar{display:grid;grid-template-columns:repeat(5,1fr);gap:2px}
+.bl-bar i{height:3px;border-radius:2px;background:var(--stone-soft)}
+.bl-bar[data-role="ok"] i.on{background:var(--ok);opacity:.8}
+.bl-bar[data-role="warn"] i.on{background:var(--warn);opacity:.8}
+.bl-bar[data-role="bad"] i.on{background:var(--danger);opacity:.75}
+.bl-bar[data-role="busy"] i.on{background:var(--text-muted)}
+.bl-bar[data-role="busy"] i.now{background:var(--text-muted);opacity:.4}
+.bl-bar[data-role="idle"] i.on{background:var(--text-faint)}
+.bl-tag{display:flex;gap:6px;min-width:0;overflow:hidden;white-space:nowrap;justify-content:flex-end}
+.bl-ver{padding:1px 6px;border-radius:4px;box-shadow:inset 0 0 0 1px var(--border-strong);color:var(--text-muted);
+  font:500 11px/1.4 var(--mono)}
+.bl-fail{color:var(--danger);overflow:hidden;text-overflow:ellipsis}
+.bl-age{color:var(--text-faint);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.bl-study{margin:2px 0}
+.bl-study>summary{cursor:pointer;list-style:none;display:flex;gap:10px;align-items:baseline;padding:7px 6px;border-radius:6px;
+  font:400 12.5px/1.3 var(--sans);color:var(--text-muted)}
+.bl-study>summary::-webkit-details-marker{display:none}
+.bl-study>summary::before{content:"";flex:none;width:5px;height:5px;margin:0 2px 2px 3px;border-right:1.3px solid currentColor;
+  border-bottom:1.3px solid currentColor;transform:rotate(-45deg);transition:transform .15s}
+.bl-study[open]>summary::before{transform:rotate(45deg)}
+.bl-study>summary:hover{background:var(--hover)}
+.bl-sname{color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bl-sdone{color:var(--text-faint);white-space:nowrap;margin-left:auto}
+.bl-study>.bl-rows{padding-left:12px}
+/* a narrow facts panel (1280 px screens): the age goes to the row's hover words, the rest keeps its place */
+.bl{container:bl/inline-size}
+@container bl (max-width:300px){
+  .bl-row{grid-template-columns:18px 28px 96px 40px minmax(0,1fr);gap:6px}
+  .bl-age{display:none}
+}
+
+/* ============================== the viewer: a package's own colour key ============================== */
+.viewer .ws-key:empty{display:none!important}
+
+/* ============================== "About #7" above the chat box ============================== */
+.box-about{display:flex;gap:6px;margin:0 0 6px}
+.box-about[hidden]{display:none}
+.box-chip-about{height:26px;padding:0 3px 0 9px;font:500 11.5px/1 var(--mono);color:var(--text-muted);border-radius:6px;
+  background:var(--rf-fill,var(--hover));box-shadow:none}
+
+/* ============================== a card in the chat (the frame's own drawing) ============================== */
+.im-card.ws-card{max-width:440px;padding:12px 14px;border-radius:10px;background:var(--surface-1);
+  box-shadow:inset 0 0 0 1px var(--border)}
+.wsc-title{font:500 13.5px/1.35 var(--sans);color:var(--text)}
+.wsc-rows{margin:8px 0 0;display:grid;gap:4px;align-self:stretch}
+.wsc-foot,.wsc-title{align-self:stretch}
+.wsc-rows>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:baseline}
+.wsc-rows dt{color:var(--text-muted);font:400 12.5px/1.4 var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wsc-rows dd{margin:0;color:var(--text);font:400 12.5px/1.4 var(--sans);font-variant-numeric:tabular-nums;text-align:right}
+.wsc-foot{display:flex;align-items:center;gap:14px;margin-top:10px}
+.wsc-more{color:var(--text-faint);font:400 12.5px/1 var(--sans);margin-right:auto}
+.wsc-btn{border:0;background:none;padding:2px 0;cursor:pointer;color:var(--text);font:400 12.5px/1 var(--sans)}
+.wsc-btn:hover{text-decoration:underline;text-underline-offset:3px}
+.wsc-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* ============================== the empty state's asks ============================== */
+.ws-empty{max-width:520px;margin:28px auto 0;text-align:left}
+.ws-empty-title{margin:0 0 10px;font:500 20px/1.25 var(--sans);letter-spacing:-.01em;color:var(--text)}
+.ws-empty-lead{margin:0 0 8px;color:var(--text-muted);font:400 13.5px/1.5 var(--sans)}
+.ws-empty-asks{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.ws-empty-asks li{color:var(--text-faint);font:400 13.5px/1.5 var(--sans)}
