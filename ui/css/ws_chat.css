@@ -6,6 +6,9 @@
 /* ------------------------------------------------------------------ the card */
 .im-card .wsx-card{width:min(420px,100%);box-sizing:border-box;border:1px solid var(--border);border-radius:var(--r-md);
   background:var(--surface-1);padding:10px 12px 8px;animation:wsx-in .18s ease-out both}
+/* drawn by the workspace (registry.drawCard), the frame's own box is the card's box: no second frame inside it */
+.im-card.ws-card .wsx-card{width:100%;border:0;border-radius:0;background:none;padding:0}
+.im-card.ws-card:has(.wsx-card){width:min(440px,100%);box-sizing:border-box}
 .wsx-title{display:flex;align-items:baseline;gap:8px;min-width:0;margin-bottom:6px;
   font-family:var(--mono);font-size:var(--fs-xs);letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)}
 .wsx-head{color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
