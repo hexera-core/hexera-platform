@@ -28,7 +28,9 @@ def client(fake_ledger):
     async def mine(sid: uuid.UUID) -> Part:
         return Part(session_id=sid, session=None, owner_id="u1", organization_id="")
 
+    from meshpipeline.api.security import owner_dep
     app.dependency_overrides[part_session] = mine
+    app.dependency_overrides[owner_dep] = lambda: "u1"
     return TestClient(app)
 
 
