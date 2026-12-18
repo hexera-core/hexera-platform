@@ -274,6 +274,24 @@ def _dict(x: Any) -> dict[str, Any]:
     return PICK.as_dict(x)
 
 
+#: a study in these states holds the part's Proceed: the old mesh plan's Proceed is withdrawn while it is open
+OPEN_STATES = ("waiting_proceed", "running")
+
+
+def card_waits(session_id: str) -> str | None:
+    """THE STUDY THAT HOLDS THE PART'S PROCEED: the id of a study of this part waiting for the user's Proceed or
+    running, else None. While one is open, a "Proceed" (with the card's context or typed bare) is Opus's to read, never
+    the old mesh plan's approval (dev, 18 Dec: Proceed on the study card started a plain mesh job). An engine that
+    cannot be read is logged and taken as no open study."""
+    try:
+        rows = [_dict(s) for s in engine().list_studies(str(session_id)) or []]
+    except Exception:  # noqa: BLE001 - said in the log; the plan's own path then stands
+        logger.warning("study lead: the part's studies were not read - session=%s", session_id, exc_info=True)
+        return None
+    open_ = [s for s in rows if s.get("status") in OPEN_STATES]
+    return str(open_[-1].get("id")) if open_ else None
+
+
 def get_study(study_id: str) -> dict[str, Any]:
     try:
         got = engine().get_study(str(study_id))
@@ -894,6 +912,6 @@ def set_notifier(fn: Any) -> None:
     set_ports(notifier=fn)
 
 
-__all__ = ["MODES", "Refused", "WAKE_KIND", "current_study", "end", "get_study", "notice", "on_round_done",
+__all__ = ["MODES", "OPEN_STATES", "Refused", "WAKE_KIND", "card_waits", "current_study", "end", "get_study", "notice", "on_round_done",
            "on_study_ended", "on_turn_end", "proceeded", "propose", "round_facts", "start_round", "study_card",
            "study_meta", "turn_context"]

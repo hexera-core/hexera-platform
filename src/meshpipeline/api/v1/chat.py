@@ -36,6 +36,27 @@ def _fea(purpose) -> bool:
     return bool(purpose) and bool(fea_review.is_fea(purpose))
 
 
+async def _study_holds(session_id) -> str | None:
+    """THE STUDY THAT HOLDS THE PART'S PROCEED (application/study_lead.card_waits): while a study of this part waits for
+    the user's Proceed or runs, the old mesh plan's Proceed is withdrawn - no awaiting_confirmation and no "press
+    Proceed" from it - so neither the card's Proceed nor a typed one can start a stray mesh job (dev, 18 Dec)."""
+    import asyncio
+
+    from meshpipeline.application import study_lead as LEAD
+    try:
+        return await asyncio.to_thread(LEAD.card_waits, str(session_id))
+    except Exception:  # noqa: BLE001 - unknown: the plan's own path stands
+        logger.warning("chat: the part's open study was not read - session=%s", session_id, exc_info=True)
+        return None
+
+
+def _card_of(context) -> str:
+    """The card a message's context names ("study" or "version"), else ""."""
+    from meshpipeline.agents.intake.message import CARD_KEYS
+    ctx = context if isinstance(context, dict) else {}
+    return next((k for k in CARD_KEYS if str(ctx.get(k) or "").strip()), "")
+
+
 async def _brief(session, owner_id: str):
     """The request card, with the parts checklist read off the event loop (store reads only: drawing the card never
     starts a reading - Finalize notes does)."""
@@ -77,6 +98,8 @@ async def _brief(session, owner_id: str):
     if engineer:
         offered = bool(str(getattr(session, "request_txt", None) or "").strip()) or (
             await asyncio.to_thread(EC.proceed_offered, str(session.id)))
+        if offered and await _study_holds(session.id):
+            offered = False     # (a study holds the part's Proceed: the plan's is withdrawn while it is open)
     else:
         offered = getattr(session, "job_id", None) is None
     if brief is not None and offered \
@@ -157,7 +180,8 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
         "geometry_filename": str(getattr(getattr(session, "geometry_source", None), "original_filename", "") or ""),
         # Awaiting confirmation only when intake is complete AND no job has
         # been dispatched yet (request_txt is cleared on dispatch, but be explicit).
-        "awaiting_confirmation": bool(session.request_txt) and session.job_id is None,
+        "awaiting_confirmation": bool(session.request_txt) and session.job_id is None
+        and not await _study_holds(session.id),
         "job_id": str(session.job_id) if session.job_id else None,
     }
 
@@ -379,7 +403,9 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
         text = "\n".join(str(m.get("content") or "") for m in getattr(session, "messages", None) or []
                           if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip())
     running = job_id is not None
-    if not running:
+    # a card's message, or any while a study holds the part's Proceed: the old plan is not offered again
+    held_by = _card_of(context) or (await _study_holds(session_id) if not running else None)
+    if not running and not held_by:
         await EC.offer_plan_again(session_id, session_repo=session_repo, db_factory=get_db)
     from meshpipeline.application import chat_attachments as ca
     images = [r for r in ca.resolve(session, attachments or ()) if r.get("kind") == "image"]
@@ -402,10 +428,10 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
         return ChatResponse(session_id=session_id, reply="" if key else EC.NO_ANSWER, reply_later=bool(key),
                             engineer_reply=key or None, done=True, job_id=job_id)
     if not key:
-        return ChatResponse(session_id=session_id, reply=EC.NO_ANSWER, awaiting_confirmation=True,
+        return ChatResponse(session_id=session_id, reply=EC.NO_ANSWER, awaiting_confirmation=not held_by,
                             brief=await _brief(held, owner_id))
     return ChatResponse(session_id=session_id, reply="", reply_later=True, engineer_reply=key,
-                        awaiting_confirmation=True, brief=await _brief(held, owner_id))
+                        awaiting_confirmation=not held_by, brief=await _brief(held, owner_id))
 
 
 @router.post("/engineer/{session_id}/stop")
@@ -449,7 +475,8 @@ async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depend
         brief = await _brief(held, owner_id)
         got = {**got, "reply": without_tool_names(got.get("reply") or ""), "brief": brief,
                "awaiting_confirmation": bool(held is not None and (held.job_id is None
-                                                                  or (brief or {}).get("proceed_ask"))),
+                                                                  or (brief or {}).get("proceed_ask"))
+                                             and not await _study_holds(session_id)),
                "followup": await EC.followup(session_id, str(key), db_factory=get_db,
                                              messages=getattr(held, "messages", None) or [])}
     return got
@@ -638,7 +665,8 @@ async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(own
     inbound = msg.InboundMessage(session_id=session_id, owner_id=owner_id,
                                  content=body.content, organization_id=organization_id,
                                  attachments=tuple({"id": a} for a in getattr(body, "attachments", None) or ()),
-                                 faces=tuple(faces))
+                                 faces=tuple(faces),
+                                 context=getattr(body, "context", None) or None)
     outcome = await msg.accept(inbound, session_repo=session_repo, db_factory=get_db,
                                logger=logger)
 

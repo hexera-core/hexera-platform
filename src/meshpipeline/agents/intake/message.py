@@ -7,7 +7,7 @@ import enum
 import re
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,6 +32,9 @@ class InboundMessage:
     #: their stored rows, and the faces they picked on the model. Kept on the user's turn; empty for most messages.
     attachments: tuple[dict, ...] = ()
     faces: tuple[dict, ...] = ()
+    #: THE CARD THE MESSAGE ANSWERS (contract 8.3 context: {"study": id} or {"version": id} from the card's Proceed).
+    #: None for a message typed with no card.
+    context: Mapping | None = None
 
     def carried(self) -> dict:
         from meshpipeline.contracts.user_notes import carried
@@ -363,7 +366,10 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
                             "another run", run.job_id, run.status or "record gone",
                             inbound.session_id)
 
-        nothing = yes_with_nothing_pending(inbound.content, gate, run, messages)
+        # A CARD'S MESSAGE (the study's or a version's Proceed, or any word while a study holds the part's Proceed) is
+        # Opus's to read: never the mesh plan's approval, never the "nothing is waiting" reply (dev, 18 Dec)
+        card = await card_turn(inbound, locked)
+        nothing = None if card else yes_with_nothing_pending(inbound.content, gate, run, messages)
         if nothing is not None:
             # A BARE YES WITH NO PLAN AWAITING IT never reaches the model: after a run refused at dispatch it wrote
             # "The run is submitted. The application handles mesh generation..." and no run was (m483 round 10)
@@ -379,7 +385,7 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
                                   transition=GateTransition(revision=revision), previous_run=previous)
 
         outcome = await _settle(inbound, db, gate=gate, locked=locked, messages=messages,
-                                revision=revision, session_repo=session_repo, logger=logger)
+                                revision=revision, session_repo=session_repo, logger=logger, card=card)
         try:
             await db.commit()
         except Exception:
@@ -418,6 +424,32 @@ def _engineer_session(locked) -> bool:
         return False
 
 
+#: the context keys that name a card waiting for the user's Proceed (contract 8.3)
+CARD_KEYS = ("study", "version")
+
+
+async def card_turn(inbound: InboundMessage, locked) -> str:
+    """WHY THIS MESSAGE IS A CARD'S AND NOT THE MESH PLAN'S, in a few words for the log; "" when it is not.
+    - It carries a card's context ({"study": id} or {"version": id}): the Proceed on that card.
+    - Or, on the engineer's session, a study of the part waits for Proceed or runs: the old plan's Proceed is withdrawn
+      while it is open, so a bare "Proceed" or "go" is Opus's to read (application/study_lead.card_waits).
+    Dev, 18 Dec: Proceed on the study card was taken as the plan's approval and started a plain mesh job; the study
+    stayed waiting and Opus never saw the turn."""
+    ctx = inbound.context or {}
+    for k in CARD_KEYS:
+        if str(ctx.get(k) or "").strip():
+            return f"context.{k}"
+    if not _engineer_session(locked):
+        return ""
+    import asyncio
+    try:
+        from meshpipeline.application import study_lead as LEAD
+        held = await asyncio.to_thread(LEAD.card_waits, str(inbound.session_id))
+    except Exception:  # noqa: BLE001 - unknown: the plan's own path stands
+        return ""
+    return f"study {held} open" if held else ""
+
+
 def _to_engineer(revision: str) -> MessageOutcome:
     """The plan stands, nothing starts, nothing is said here: the engineer answers the message."""
     return MessageOutcome(status=MessageStatus.plan_question, awaiting_confirmation=True,
@@ -426,7 +458,7 @@ def _to_engineer(revision: str) -> MessageOutcome:
 
 
 async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: list,
-                  revision: str, session_repo, logger) -> MessageOutcome:
+                  revision: str, session_repo, logger, card: str = "") -> MessageOutcome:
     changed = await _settle_unit_change(inbound, db, locked=locked, messages=messages,
                                         revision=revision, session_repo=session_repo, logger=logger,
                                         gate=gate)
@@ -442,6 +474,12 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
     if remarked is not None:
         return remarked
     approval = gate.get("approval")
+    if ap.is_live(approval) and card:
+        # A CARD'S PROCEED IS NOT THE PLAN'S: the plan stands untouched, nothing starts, Opus reads the message (and,
+        # for a study's Proceed, records it and starts the round itself)
+        logger.info("intake message: a card's message (%s) - the plan's approval is not taken - session=%s", card,
+                    inbound.session_id)
+        return _to_engineer(revision)
     if ap.is_live(approval):
         # the summary's own engine, named in the answer, is part of the yes, not a change
         engine = str(((approval or {}).get("payload") or {}).get("mesh_engine") or "")
