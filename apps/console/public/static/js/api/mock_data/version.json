@@ -1,0 +1,5 @@
+{"id": "v_9c...", "name": "Wing", "number": "1.2", "latest": true, "build": 14,
+ "follows": "v_77...", "note": "Study best: base 4 mm, growth 1.2.",
+ "key_numbers": {"cells": 3400000, "worst_shape": 0.23},
+ "bundle": {"files": ["Fluent .msh", "Mesh report", "Settings", "6 pictures"], "bytes": 212000000},
+ "family": null, "created_by": "Areen", "created_at": "2026-12-17T15:01:00Z"}

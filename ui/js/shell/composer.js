@@ -22,6 +22,8 @@ import * as chips from "./chips.js";
 import { idle, mountAttach, onPartFiles, say as sayUnder, sentRows } from "./attach.js";
 import { sayDoing } from "../render/thinking.js";
 import { hasLiveText, settleLive, showLive } from "../render/live_reply.js";
+import * as wsReg from "../workspace/registry.js";
+import { stopTurn as stopTalk } from "../api/workspace.js";
 
 
 const MAX_INPUT_HEIGHT = 140;
@@ -294,6 +296,9 @@ async function pushFor(sessionId, key, handler) {
     ws.onmessage = (ev) => {
       let d = null;
       try { d = JSON.parse(ev.data); } catch { return; }
+      // THE WORKSPACE'S PUSHES (contract 8.7: view, card, study, worker) belong to no one reply: they go to the
+      // packages that listen (workspace/registry.onPush)
+      if (d && !d.key && wsReg.emitPush(d)) return;
       const h = d && mine.keys.get(d.key);
       if (h) h(d);
     };
@@ -306,11 +311,32 @@ function pushDone(sessionId, key) {
   _push.keys.delete(key);
   if (!_push.keys.size) { try { _push.ws && _push.ws.close(); } catch { /* gone */ } _push = null; }
 }
+/** The workspace keeps the chat's push open while a study runs (its study and worker pushes), and lets it go after. */
+export function holdPush(sessionId, on) {
+  if (!sessionId) return;
+  if (on) pushFor(sessionId, "__workspace__", () => {});
+  else pushDone(sessionId, "__workspace__");
+}
+/* THE TALK TURN'S STATE for the workspace (registry.chat.turnRunning / onTurnState): running from a send until its
+   answer is in - the reply itself, or the engineer's reply it promised. Each open turn closes once. */
+let _turnsOpen = 0;
+function openTurn() {
+  let open = true;
+  _turnsOpen += 1;
+  wsReg.setTurnState("running");
+  return () => {
+    if (!open) return;
+    open = false;
+    _turnsOpen = Math.max(0, _turnsOpen - 1);
+    if (!_turnsOpen) wsReg.setTurnState("idle");
+  };
+}
 function engineerLater(sessionId, key, waiting) {
   const t0 = Date.now();
   let said = false, timer = null, live = false, asking = false;
   const drop = () => { if (waiting && waiting.remove) waiting.remove(); };
-  const end = () => { clearTimeout(timer); pushDone(sessionId, key); };
+  const closeTurn = openTurn();
+  const end = () => { clearTimeout(timer); pushDone(sessionId, key); closeTurn(); };
   // with the push open the poll is only the fallback (10 s); without it, the quick poll carries the reply
   const again = (ms) => { clearTimeout(timer); timer = setTimeout(ask, ms ?? (live ? FOLLOW_UP_POLL_MS : ENGINEER_POLL_MS)); };
   const ask = async () => {
@@ -770,8 +796,11 @@ async function send() {
   const inp = $("chat-input");
   // a file still uploading: the send waits for it (its chip shows it going)
   if (chips.busy("chat")) await idle("chat");
+  // a workspace package may take typed words itself (registry.chat.interceptSend): then nothing is sent
+  const typed = inp.value.trim();
+  if (typed && wsReg.interceptSend(typed)) { inp.value = ""; autoResize(inp); syncSend(); return; }
   // THE ONE SEND: the words, the faces picked and the pictures attached - all of it to the AI mesh engineer
-  await sendText(inp.value.trim(), { extra: chips.payload("chat") });
+  await sendText(typed, { extra: chips.payload("chat") });
 }
 
 /* THE ONE SEND is ready when there are words, a picked face or an attached picture. */
@@ -785,10 +814,20 @@ export function syncSend() {
 /* `extra`: what the message carries beside its words - the files attached and faces picked under the box
    (shell/chips.js payload); with either, the words may be empty. A button's own words carry nothing. */
 async function sendText(txt, { again = false, extra = null } = {}) {
-  const inp = $("chat-input");
   const sessionId = getState.sessionId();
-  const carries = !!(extra && (extra.attachments.length || extra.faces.length));
+  // "About #7" goes with every message while it is set, a button's words too (data for Opus, never words); a card's
+  // own context (registry.chat.send(text, {context})) goes instead when it names one
+  const context = extra && extra.context && Object.keys(extra.context).length ? extra.context : wsReg.getContext();
+  if (Object.keys(context).length) extra = { attachments: [], faces: [], ...(extra || {}), context };
+  else if (extra && extra.context) { extra = { ...extra }; delete extra.context; }
+  const carries = !!(extra && ((extra.attachments || []).length || (extra.faces || []).length));
   if ((!txt && !carries) || !sessionId) return;
+  const closeTurn = openTurn();
+  try { await sendTurn(txt, sessionId, extra, carries, again); } finally { closeTurn(); }
+}
+
+async function sendTurn(txt, sessionId, extra, carries, again) {
+  const inp = $("chat-input");
   // the chips this message carries (chips.payload's own rule): only they go once it is in
   const carried = carries ? chips.items("chat").filter((i) => !i.pending && i.value != null).map((i) => i.key) : [];
   clearNewRunOffer();
@@ -898,6 +937,20 @@ export function continueSession(sessionId) {
   const inp = $("step-file-input"); if (inp) inp.disabled = true;
 }
 
+/* Where the chat's own controls sit (Stop / Send now / Send, package 02): a box right before Send, laid out as if its
+   children were the row's own (display: contents), so an empty one changes nothing. */
+function controlsHost() {
+  let host = $("chat-controls");
+  const btn = $("send-btn");
+  if (!host && btn) {
+    host = document.createElement("div");
+    host.id = "chat-controls";
+    host.style.display = "contents";
+    btn.insertAdjacentElement("beforebegin", host);
+  }
+  return host || null;
+}
+
 /** Say something in the chat for the user, as if typed (a note that chooses the engine). */
 export function say(text) { return sendText(String(text || "").trim()); }
 
@@ -933,6 +986,14 @@ export function mountComposer() {
   $("send-btn").addEventListener("click", send);
   // THE CHIP ROW under the chat box: files attached and faces picked, empty and hidden until there is one
   chips.mount("chat", $("input-inner"), { input: $("chat-input") });
+  // the "About #7" chip sits above the box (empty and hidden until a build, a point or an input is clicked)
+  chips.mountAbout($("input-inner"));
+  // THE CHAT FOR THE WORKSPACE PACKAGES (workspace/registry.chat): their sends go the one way a typed message goes
+  wsReg._bindChat({
+    send: (text, { context } = {}) => sendText(String(text || "").trim(), { extra: context ? { context } : null }),
+    stopTurn: () => { const sid = getState.sessionId(); return sid ? stopTalk(sid) : Promise.resolve(null); },
+    controlsHost,
+  });
   // the one Send follows the words and the chips
   $("chat-input").addEventListener("input", syncSend);
   chips.listen((name) => { if (name === "chat") syncSend(); });
