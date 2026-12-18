@@ -56,6 +56,9 @@ a.ws-cr:hover{color:var(--text)}
 @media(min-width:901px){
   #app.wb:not(.wb-collapsed):not(.intake) #workbench>.ws-pane{margin-left:var(--chat-w)}
 }
+/* with the chat folded its file-name bar and status chip stay over the work area's top left (to 88 px): a pane's
+   head row starts below them */
+#app.wb.wb-collapsed #workbench>.ws-pane{padding-top:44px}
 .ws-pane-body{flex:1;min-height:0;overflow:auto;padding:14px 18px}
 #workbench.ws-stacked>.viewer:not([hidden]){flex:1 1 0;min-height:0}
 #workbench.ws-stacked>.ws-pane:not([hidden]){border-top:1px solid var(--border)}

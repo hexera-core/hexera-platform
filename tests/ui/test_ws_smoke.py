@@ -35,8 +35,10 @@ def test_every_registered_window_opens_on_mock_with_no_console_errors(page, base
         }})()""")
     missing = [w for w, s in seen.items() if not s or not s["filled"] or s["w"] < 100]
     assert not missing, f"windows that did not open with something in them: {missing} ({seen})"
-    # each package window stacked under the Viewer
-    for wid in [i for i in ids if i not in ("viewer", "builds")]:
+    # each package window with an icon in the top row stacked under the Viewer (a window without one, such as
+    # Checks, opens from its cards and links only: it was opened above)
+    icons = page.evaluate("[...document.querySelectorAll('.ws-win')].map((b) => b.dataset.w)")
+    for wid in [i for i in ids if i not in ("viewer", "builds") and i in icons]:
         page.evaluate("(async () => (await import('/static/js/workspace/registry.js')).openWindow('viewer', {}))()")
         page.evaluate(f"document.querySelector('.ws-win[data-w=\"{wid}\"]') && document.querySelector('.ws-win[data-w=\"{wid}\"]')"
                       ".dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}))")

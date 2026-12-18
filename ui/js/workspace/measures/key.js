@@ -34,8 +34,10 @@ export function barBackground(bands, dir = "to top") {
 export function mountKey(host, opts = {}) {
   const horizontal = !!opts.horizontal;
   const el = document.createElement("div");
-  // the viewer's keyHost is already the built-in key's box (.v-legend.v-key): then only the inside is drawn here
-  const bare = !!(host.classList && host.classList.contains("v-legend"));
+  // the viewer's keyHost is the built-in key's box (.v-legend.v-key, worn only while it holds a key, so it may not
+  // wear it yet when this mounts; .ws-key / data-ws="key" says it is that box): then only the inside is drawn here
+  const bare = !!(host.classList && (host.classList.contains("v-legend") || host.classList.contains("ws-key")
+    || (host.dataset && host.dataset.ws === "key")));
   el.className = "ws-mkey" + (horizontal ? " ws-mkey--h" : "") + (opts.fixed ? " ws-mkey--fixed" : "")
     + (bare ? " ws-mkey--bare" : "") + (opts.cls ? " " + opts.cls : "");
   el.setAttribute("role", "group");

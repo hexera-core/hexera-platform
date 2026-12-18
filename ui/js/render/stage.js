@@ -130,6 +130,9 @@ export function attHtml(rows,faces,sid){
   const f=(faces||[]).filter(x=>x&&(x.label||x.id)).map(x=>`<span class="box-chip box-chip-face att-face" title="${esc(x.label||x.id)}"><span class="box-chip-label">${esc(x.label||x.id)}</span></span>`);
   return a.length+f.length?`<div class="att-list">${a.join('')}${f.join('')}</div>`:'';}
 
+/* cards drawn live from their push this page, by kind|ref|round: the reply that lists them does not draw them twice */
+const _livePushed=new Set();
+const cardKey=(c)=>`${c&&c.kind}|${c&&c.ref}|${c&&c.round!=null?c.round:''}`;
 export const Stage = {
   // The empty state names no formats. It used to say "(STL or STEP)" while the server accepted
   // four, so a user holding a .vtp or .iges read that their file was unsupported and never tried
@@ -222,15 +225,19 @@ export const Stage = {
   _wsMessage(msg,g){
     wsReg.emitHistoryMessage(msg,g);
     let at=g;
-    for(const card of (Array.isArray(msg.cards)?msg.cards:[])){const c=this._cardEl(card);at.after(c);at=c;}
+    // a card already drawn live from its push (the same kind, ref and round) is not drawn again with the reply
+    for(const card of (Array.isArray(msg.cards)?msg.cards:[])){const k=cardKey(card);
+      if(_livePushed.has(k)){_livePushed.delete(k);continue;}
+      const c=this._cardEl(card);at.after(c);at=c;}
     if(msg.answered&&typeof msg.answered==='object')wsReg.emitChoice({question:msg.answered.question||'',
       choices:Array.isArray(msg.answered.choices)?msg.answered.choices:[],answer:msg.answered.answer??null},g);},
   /* A WORKSPACE CARD in the chat (contract 8.7 `card`): drawn by the package that registered its kind
      (workspace/registry.registerCard); a pushed one goes where the conversation is now and stays there */
   _cardEl(card){const c=document.createElement('div');c.className='im assistant im-card';
     c.dataset.cardKind=String(card&&card.kind||'');if(card&&card.ref!=null)c.dataset.cardRef=String(card.ref);
+    if(card&&card.round!=null)c.dataset.cardRound=String(card.round);
     wsReg.drawCard(c,card);return c;},
-  card(card){if(!card)return null;this.clearEmpty();const c=this._cardEl(card);this.col().appendChild(c);this.scrollBottom();return c;},
+  card(card){if(!card)return null;this.clearEmpty();_livePushed.add(cardKey(card));const c=this._cardEl(card);this.col().appendChild(c);this.scrollBottom();return c;},
   // A REPLY ON ITS WAY (NOTE-18): the working mark where it will be (render/thinking.js); the composer removes it
   // when the reply comes
   pending(){this.clearEmpty();const g=document.createElement('div');g.className='im assistant im-pending';
