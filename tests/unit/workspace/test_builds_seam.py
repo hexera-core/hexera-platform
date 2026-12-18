@@ -178,7 +178,9 @@ def test_prompt_fragments_join_the_system_prompt_in_module_order(tmp_path, regis
     s = _session(tmp_path, eng, session_id="sid-4")
     asyncio.run(s.talk("hi"))
     system = s.live[0]["content"]
-    assert system.endswith(f"\n\n{WS_PROMPT_MARK}\nSay build numbers as #N.") and "Worker only." not in system
+    # other packages' fragments may sit between the marker and this one; this module's name sorts after theirs
+    assert f"\n\n{WS_PROMPT_MARK}\n" in system and "Worker only." not in system
+    assert system.split(f"\n\n{WS_PROMPT_MARK}\n", 1)[1].endswith("Say build numbers as #N.")
     # read back from disk next turn: the same text, the marker once
     asyncio.run(s.talk("hi again"))
     assert s.live[0]["content"] == system and system.count(WS_PROMPT_MARK) == 1
