@@ -202,6 +202,20 @@ def _norm(text: Any) -> str:
     return " ".join(t.split()).strip(".!?,;:\"' ")
 
 
+#: why words sent before the card was up start nothing, for Opus
+BEFORE_CARD = ("the user sent this before your card was up, so they have not seen what would run: it approves nothing. "
+               "Say the card is ready and that Proceed starts it")
+
+
+def _before_card(session: Any) -> bool:
+    """Whether the message of this turn was sent before the card in front was up (engineer_chat.sent_before_card)."""
+    try:
+        from meshpipeline.application import engineer_chat as EC
+        return EC.sent_before_card(str(getattr(session, "session_id", "") or ""))
+    except Exception:  # noqa: BLE001 - unknown: the other checks decide
+        return False
+
+
 def approved(session: Any, kind: str, ref: Any, said: Any = None) -> str:
     """"" WHEN THIS TURN APPROVES THE CARD, else the refusal in words for Opus. Approved: the card's own Proceed (its
     context names it), the typed word "Proceed", or `said` - the user's words Opus judged a clear yes - found in the
@@ -220,6 +234,8 @@ def approved(session: Any, kind: str, ref: Any, said: Any = None) -> str:
         return "this message answers another card"
     if NOT_TYPED in str(text) or not _norm(text):
         return "this turn was not typed by the user: wait for their Proceed or their words"
+    if _before_card(session):
+        return BEFORE_CARD
     if _norm(text) == "proceed":
         return ""
     s = _norm(said)

@@ -767,6 +767,28 @@ def on_turn_end(session: Any, outcome: Any = None) -> None:
     _wake_now(str(session.session_id))
 
 
+def _this_message(sid: str, session: Any) -> list[str]:
+    """The true facts of this message for Opus: how long it has waited, and whether it was sent before any card of
+    Opus's was up (it then approves nothing)."""
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.application import engineer_chat as EC
+    try:
+        row = EC.owed(sid) or {}
+        if row.get("status") != "thinking" or CR.NOT_TYPED in turn_words(session)[0]:
+            return []
+        waited = EC.waited_for_answer(sid, str(row.get("key") or ""))
+        # (one that waited for your answer before it was sent when it was kept, not when it was handed over)
+        sent = (EC.waiting(sid) or {}).get("at") if waited else row.get("since")
+        out = [f"This message reached you {max(0, round(time.time() - float(sent)))} s after the user sent it."] if sent else []
+        if row.get("early") and waited:
+            out.append("The user sent this message while you were still writing your last answer, before its card was up. "
+                       "They had not seen what would run, so it approves nothing: answer it, and if it was a go, say the "
+                       "card is ready and that Proceed starts it.")
+        return out
+    except Exception:  # noqa: BLE001 - the turn goes on without it
+        return []
+
+
 def turn_context(session: Any) -> str | None:
     """Hook turn_context: the results of every round that ended since the lead last read one (taken once), and the
     open study waiting for this Proceed."""
@@ -790,6 +812,7 @@ def turn_context(session: Any) -> str | None:
                            + round_facts(study))
             else:
                 out.append(round_facts(study, p.get("round")))
+    out += _this_message(sid, session)
     text, ctx = turn_words(session)
     if ctx.get("study") and text.strip().strip(".!").lower() == "proceed":
         out.append(f"The user pressed Proceed on study {ctx['study']}: start its first round with study_round.")

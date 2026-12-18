@@ -260,8 +260,12 @@ def chat_fact(facts: dict | None, messages=None, *, live: bool = True) -> dict |
             return None
         r = reading_of(facts)
         kind = str((r or {}).get("kind") or "")
-        if kind == "closed":
-            return None                    # faces that close are a solid's mesh: nothing to tell
+        from meshpipeline.application.fea_check import has_solid
+        if kind == "closed" or (kind != SURFACE and has_solid(facts)):
+            # faces that close are a solid's mesh: nothing to tell - by the surface reading, or, before it is made (no
+            # analysis chosen yet), by the clean check the FEA stage itself goes by (dev, 18 Dec: one IGES was told
+            # "not one closed solid, re-export a STEP" before a route and planned as a solid mesh after it)
+            return None
         out: dict = {"rule": CHAT_RULE, "no_closed_solid": True, "what_that_means": CHAT_MEANS}
         if kind in _CHAT_READING:
             out["surface_reading"] = _CHAT_READING[kind]
@@ -284,7 +288,49 @@ def chat_fact(facts: dict | None, messages=None, *, live: bool = True) -> dict |
         return None
 
 
-__all__ = ["CLEAN_SHORT", "DECLARED_CLEAN", "GAP", "GAP_WAY_OUT", "GAP_WORDS", "KEY", "PENDING_KIND", "PENDING_SHORT",
+#: where a file goes on as a solid FEA mesh, in the chat's facts
+AS_SOLID = "solid"
+
+
+def routes_for_chat(facts: dict | None, messages=None, *, live: bool = True) -> dict:
+    """WHAT EACH ANALYSIS WILL REALLY DO WITH THIS FILE, for a reply before one is chosen (dev, 18 Dec, session
+    f6682737): read from the functions the FEA stage itself goes by (fea_check.blocker, clean_line), so the chat can
+    never turn away a file the stage then takes. {} before the part is measured. Never raises."""
+    try:
+        from meshpipeline.application import fea_check
+
+        f = facts or {}
+        if not f.get("source_format") and not f.get("validity"):
+            return {}
+        stop, kind, way_out = fea_check.blocker(f, messages, live=live)
+        if is_surface(f, messages) or kind == PENDING_KIND:
+            fea = {"goes_ahead": True, "meshed_as": "shell", "how": "the file is a surface: FEA meshes it as a shell"}
+        elif stop:
+            fea = {"goes_ahead": False, "why": stop, "way_on": way_out}
+        else:
+            clean = (f.get("validity") or {}).get("clean")
+            loose = cad_without_solid(f)
+            fea = {"goes_ahead": True, "meshed_as": AS_SOLID,
+                   "how": ("the file is loose faces, which are sewn into a solid first; then the solid is meshed"
+                           if loose else "the solid is meshed as it is"),
+                   "the_part_panel_will_say": fea_check.clean_line(f, clean if isinstance(clean, bool) else None, "")}
+        from meshpipeline.application.geometry_confirmation import flow_question
+
+        # (the stage's own question about flow through a part on which fewer than two openings are found or marked)
+        asks = flow_question(f.get("inside"), (), f.get("surface"))
+        return {"FEA": fea,
+                "CFD, flow around the part": {"goes_ahead": True, "how": "the flow mesh is made from the file's surface"},
+                "CFD, flow through the part": (
+                    {"goes_ahead": False, "why": asks, "unless": "an inlet and an outlet are marked on the part"} if asks
+                    else {"goes_ahead": True, "how": "the flow mesh is made from the file's surface, between its openings"}),
+                "say": ("where goes_ahead is true the file is taken as it is: never say it cannot be meshed that way, and "
+                        "never ask for a repair, a re-export or another file for it")}
+    except Exception:  # noqa: BLE001 - no fact: the chat goes on without it
+        logger.info("surface check: what each route does was not read", exc_info=True)
+        return {}
+
+
+__all__ = ["AS_SOLID", "routes_for_chat", "CLEAN_SHORT", "DECLARED_CLEAN", "GAP", "GAP_WAY_OUT", "GAP_WORDS", "KEY", "PENDING_KIND", "PENDING_SHORT",
            "PENDING_WORDS", "READING_RULE", "CHAT_MEANS", "CHAT_RULE", "chat_fact", "SURFACE", "UNREAD_KIND", "UNREAD_WAY_OUT", "UNREAD_WORDS",
            "cad_without_solid", "clean_view", "confirmed_thickness", "is_gap", "is_surface", "measure", "reading_of",
            "reading_pending", "said_shell", "summarise", "thickness_of", "unread_why", "view"]

@@ -3,6 +3,7 @@
 # Boundaries: the message and its gate consequence are committed together.
 from __future__ import annotations
 
+import asyncio
 import enum
 import re
 import time
@@ -185,6 +186,8 @@ class MessageOutcome:
 STAGE_CHECKING = "checking"
 #: CHAT-llm12: the part is on screen and no route is chosen (MessageOutcome.write_reply)
 STAGE_BEFORE_ROUTE = "before_route"
+#: the part check waits for nothing but the file's unit: their words answered, the unit question after them
+STAGE_UNIT = "unit"
 
 
 def _words_owed_an_answer(text: str) -> bool:
@@ -498,12 +501,24 @@ async def opus_reads(inbound: InboundMessage, locked, *, gate: dict, messages: l
     when the word rules read it."""
     if not _engineer_session(locked):
         return ""
+    import asyncio
+    if ap.is_live(gate.get("approval")) and await asyncio.to_thread(_no_card_yet, str(inbound.session_id)):
+        # NOTHING STARTS THAT NOBODY HAS SEEN (dev, 18 Dec, session 518ad6c4: "Proceed" typed while Opus was still on
+        # its first answer was read as a plain go, by code): no button and no word rule before a card of Opus's is up
+        return "engineer session: no card is up yet"
     if _proceed_armed(inbound, gate, messages) or _ours(inbound.content, messages):
         return ""
-    import asyncio
     if not await asyncio.to_thread(_opus_reachable, str(inbound.session_id)):
         return ""
     return "engineer session: Opus reads every typed message"
+
+
+def _no_card_yet(session_id: str) -> bool:
+    try:
+        from meshpipeline.application import engineer_chat as EC
+        return EC.no_card_yet(session_id)
+    except Exception:  # noqa: BLE001 - unknown: the plan's own path stands
+        return False
 
 
 def _to_engineer(revision: str) -> MessageOutcome:
@@ -771,6 +786,10 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
     # never held for the check: the model asked again in its own words ("the STEP coordinates" of
     # an STL), then the engine and the analysis while the part was still being drawn (Areen's
     # Camaro STL, 2026-10-23). A unit the user names unasked is still recorded.
+    held = await _settle_unit_that_holds(inbound, db, gate=gate, locked=locked, revision=revision,
+                                         session_repo=session_repo, logger=logger)
+    if held is not None:
+        return held
     fea_unit_on_stage = (fea_words(messages) and not uc.already_asked(gate)
                          and uc.stated_unit(inbound.content) is None)
     # THE UNIT LEFT TO US BEFORE THE PART IS MEASURED goes to the stage too. "Not sure - use your
@@ -1546,6 +1565,83 @@ async def _settle_unit_change(inbound: InboundMessage, db, *, locked, messages: 
             revision=revision,
             approval_status=ap.INVALIDATED if change.approval_withdrawn else "",
             reason="the file's unit changed" if change.approval_withdrawn else ""))
+
+
+async def take_waiting_message(session_id, *, session_repo, db_factory) -> dict | None:
+    """The message that waited for Opus's first answer, taken once under the session's row lock: two polls at the same
+    moment hand it over once (engineer_chat.take_waiting). None when there is nothing to hand over."""
+    from meshpipeline.application import engineer_chat as EC
+    async with db_factory() as db:
+        if await session_repo.get_for_update(db, session_id) is None:
+            return None
+        return await asyncio.to_thread(EC.take_waiting, str(session_id))
+
+
+def _unit_that_holds(session_id: str, messages) -> tuple[str, Any]:
+    """(the question, the unit it proposes) when the unit is all the part check waits for."""
+    from meshpipeline.application import geometry_hold as gh
+
+    size = gh.measured_size_mm(session_id)
+    words = gh.purpose_from(messages)
+    inference = gh.measured_unit_inference(session_id, words) if size else None
+    proposal = uc.proposal_for(size, words, inference) if size else None
+    return uc.holding(size, proposal, inference), proposal
+
+
+async def ask_unit_that_holds(session_id, owner_id: str, *, session_repo, db_factory, logger) -> str:
+    """THE CONFIRM WAS REFUSED BECAUSE NOBODY NAMED THE FILE'S UNIT (session f7da0adf, a BREP, which states none): the
+    question goes into the conversation, once, under the session's row lock - the refusal's own words were shown on the
+    page at most, and "Proceed" after them was answered "I'm still drawing your part". Returns the question."""
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None or locked.owner_id != owner_id:
+            return ""
+        messages = list(getattr(locked, "messages", None) or [])
+        question, proposal = _unit_that_holds(str(session_id), messages)
+        gate = getattr(locked, "intake_gate", None)
+        if not uc.holds_check(gate):
+            await session_repo.set_intake_gate(db, session_id, uc.asked(gate, proposal, holds=True))
+            await session_repo.append_message(db, session_id, "assistant", question)
+            await db.commit()
+            logger.info("intake: the part check waits for the file's unit - asked in the chat - session=%s", session_id)
+    return question
+
+
+async def _settle_unit_that_holds(inbound: InboundMessage, db, *, gate: dict, locked, revision: str, session_repo,
+                                  logger) -> MessageOutcome | None:
+    """A MESSAGE WHILE THE PART CHECK WAITS FOR NOTHING BUT THE FILE'S UNIT: a unit (or an ok to the one proposed) is
+    recorded and said; a go is answered with the question, never with "still drawing"; other words are answered by the
+    reply writer, the question after them. None when the unit is not what holds things up."""
+    from meshpipeline.application import geometry_hold as gh
+
+    sid = str(inbound.session_id)
+    if not uc.needs_confirmation(locked):
+        return None
+    go = inbound.content.strip() == PROCEED_BUTTON or ap.classify(inbound.content) == ap.APPROVE_INTENT
+    waiting = uc.holds_check(gate)
+    if not waiting and not (go and gh.check_ready(sid)):
+        return None
+    if waiting:
+        got = await _settle_unit(inbound, db, gate=gate, locked=locked, revision=revision, session_repo=session_repo,
+                                 logger=logger)
+        if got is not None:
+            unit = uc.classify(inbound.content, uc.proposed(gate))
+            if unit is None or not (uc.only_states_unit(inbound.content) or go):
+                return got          # (more was said with the unit: the turn goes on with the rest)
+            reply = f"{uc.noted(unit)} That was the only thing I was waiting for, so the part check can go on."
+            await session_repo.append_message(db, inbound.session_id, "assistant", reply)
+            return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply, transition=got.transition)
+    question, proposal = _unit_that_holds(sid, getattr(locked, "messages", None))
+    if not waiting:
+        await session_repo.set_intake_gate(db, inbound.session_id, uc.asked(gate, proposal, holds=True))
+    logger.info("intake message: the file's unit is what the part check waits for - asked - session=%s",
+                inbound.session_id)
+    if not go and waiting and not inbound.attachments:
+        return MessageOutcome(status=MessageStatus.before_route_talk, reply=question, write_reply=STAGE_UNIT,
+                              transition=GateTransition(revision=revision))
+    await session_repo.append_message(db, inbound.session_id, "assistant", question)
+    return MessageOutcome(status=MessageStatus.unit_question, reply=question,
+                          transition=GateTransition(change=GateChange.unit_asked, revision=revision))
 
 
 async def _settle_unit(inbound: InboundMessage, db, *, gate: dict, locked, revision: str,

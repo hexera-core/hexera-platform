@@ -360,7 +360,10 @@ function openStartedRun(id) {
   return true;
 }
 
+/* each reply is waited for once: a message that waited for an answer (pkg 05, 518ad6c4) is named again by that answer */
+const _awaited = new Set();
 function engineerLater(sessionId, key, waiting) {
+  _awaited.add(String(key));
   const t0 = Date.now();
   let said = false, timer = null, live = false, asking = false;
   const drop = () => { if (waiting && waiting.remove) waiting.remove(); };
@@ -390,6 +393,8 @@ function engineerLater(sessionId, key, waiting) {
       }
       // WHAT THE REPLY SET GOING, in our own line under it (the part check's, or why it could not open)
       if (got.then && got.then.reply) deps.chat("assistant", got.then.reply);
+      // A MESSAGE THAT WAITED FOR THIS ANSWER is with Opus now (after a reload nothing on the page waits for it yet)
+      if (got.next_reply && !_awaited.has(String(got.next_reply))) engineerLater(sessionId, got.next_reply, deps.pending());
       // OPUS OPENED THE PART CHECK AGAIN (the analysis changed, or the openings are marked again): its stage opens
       if (got.restage) { end(); reopenStage(sessionId); return; }
       if (got.done && got.job_id) openStartedRun(got.job_id);

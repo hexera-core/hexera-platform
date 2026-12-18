@@ -194,6 +194,24 @@ def before_run(size_mm, proposal: LengthUnit | None, inference: dict | None = No
     return "One thing before I start the run. " + body
 
 
+def holding(size_mm, proposal: LengthUnit | None = None, inference: dict | None = None) -> str:
+    """The question when the unit is the ONE thing the part check waits for (session f7da0adf: "Proceed" was answered
+    "I'm still drawing your part"): what is holding things up, then the question with the part's sizes."""
+    if not size_mm:
+        return ("Your part is measured. I only need one thing before I go on: what unit is the file in - millimetres, "
+                "centimetres, metres, or inches?")
+    take = proposal or PROPOSED
+    reading = f"{inference['words']} " if inference and str(inference.get("unit")) == take.value \
+        and inference.get("words") else ""
+    return ("Your part is measured. I only need one thing before I go on: what unit the file is in, because it does not "
+            f"say. {reading}{size_hint(size_mm)} Say ok for {_UNIT_WORDS[take]}, or name the unit.")
+
+
+def holds_check(intake_gate) -> bool:
+    """Whether the question was asked because the part check waits for nothing but the unit."""
+    return bool(((intake_gate or {}).get("unit_question") or {}).get("holds"))
+
+
 def noted(unit: LengthUnit) -> str:
     return f"The file is in {_UNIT_WORDS[unit]}."  # CHAT-new2: the fact, no filler
 
@@ -355,9 +373,10 @@ def only_states_unit(message: str) -> bool:
     return not rest and bool(_UNIT_ANYWHERE.search(low))
 
 
-def asked(intake_gate, proposal: LengthUnit | None = None) -> dict:
+def asked(intake_gate, proposal: LengthUnit | None = None, *, holds: bool = False) -> dict:
     gate = dict(intake_gate or {})
-    gate["unit_question"] = {"asked": True, **({"proposed": proposal.value} if proposal else {})}
+    gate["unit_question"] = {"asked": True, **({"proposed": proposal.value} if proposal else {}),
+                             **({"holds": True} if holds else {})}
     return gate
 
 

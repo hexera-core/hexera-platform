@@ -305,6 +305,9 @@ class World:
 
         class _NoStore:
             def get_bytes(self, *, object_key):
+                if object_key.endswith("/owed.json"):
+                    # (no Opus in this world: whether it put a plan up cannot be read, and the word rules stand)
+                    raise object_storage.StorageError("no record of Opus's here")
                 raise object_storage.ObjectNotFound(object_key)
         monkeypatch.setattr(object_storage, "get_object_store", lambda: _NoStore())
 
@@ -404,10 +407,22 @@ class OpusChat:
                 objects.pop(object_key, None)
         store = _Store()
         monkeypatch.setattr(object_storage, "get_object_store", lambda: store)
+        #: False: a turn stays "thinking" until finish() - the worker has not answered yet
+        self.at_once, self.proceed, self.open = True, True, []
+        if ap.is_live((world.session.intake_gate or {}).get("approval")):
+            # (the plan step was reached before Opus was put on this chat: its first answer, with its plan, stands)
+            EC._write_owed(str(SID), {"key": "first", "status": "done", "reply": "The plan.", "plan": "2 mm tets",
+                                      "proceed": True, "since": _time.time()})
 
         def enqueue(**kw):
             self.asked.append(kw)
             self.key = kw["key"]
+            self.open.append(kw)
+            if self.at_once:
+                self.finish()
+
+        def finish():
+            kw = self.open.pop(0)
             lead = SimpleNamespace(session_id=str(SID), role="lead", brief=None, s={"plan_to_build": True},
                                    t={"mode": "talk", "running": False, "words": kw["text"], "context": {}})
             CX.begin_turn(str(SID), kw["key"])
@@ -416,8 +431,10 @@ class OpusChat:
             finally:
                 CX.end_turn(str(SID), kw["key"])
             # (as after a plan turn whose plan still stands: the record's flag says a plan waits to be built)
-            EC._write_owed(str(SID), {"key": kw["key"], "status": "done", "reply": self.reply, "plan": "",
-                                      "proceed": True, "since": _time.time()})
+            if (EC.owed(str(SID)) or {}).get("key") == kw["key"]:
+                EC._write_owed(str(SID), {"key": kw["key"], "status": "done", "reply": self.reply, "plan": "",
+                                          "proceed": self.proceed, "since": _time.time()})
+        self.finish = finish
         monkeypatch.setattr(seam, "_engineer_talk_enqueuer", enqueue)
 
     async def poll(self, key=None):

@@ -319,5 +319,12 @@ If they type changes instead, answer and put up a NEW card with the changes. Cod
 one card waits at a time, and only the newest can start.
 Questions and general talk get a plain answer and no card. Nothing builds without the user's approval.""")
 
+REG.prompt("""QUESTIONS ABOUT YOURSELF ("why does a reply take so long", "what are you doing"). These are the true
+facts, and the only ones you have: the part is read once in a chat, at your first turn, and what was read is kept; a later
+message does not read it again. A reply takes as long as you think and your own tool calls run, after any wait for a free
+worker (how long this message waited is in the turn's facts when it is known). Say which tools you ran this turn if that
+answers it. Anything else you do not know: say plainly that you don't know. Never invent steps, checks or how the app
+works.""")
+
 
 __all__ = ["end_study", "look_sample_points", "look_study", "propose_study", "reopen_part_check", "start_plan", "study_round"]

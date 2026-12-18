@@ -640,7 +640,7 @@ def in_confirmed_unit(body: ConfirmIn, scale_to_metres: float | None) -> Confirm
     return ConfirmIn(**rescaled_lengths(plain, k), scale_to_m=float(scale_to_metres))
 
 
-UNIT_FIRST = ("Say what unit the file is in first - in the box beside the sizes, or in the chat: "
+UNIT_FIRST = ("Say what unit the file is in first, in the chat: "
               "millimetres, centimetres, metres or inches. The sizes cannot be confirmed in a unit "
               "nobody has named.")
 
@@ -1260,7 +1260,16 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     if corrected is None and interpretation is None:
         # the numbers on the form are the file's own, read as millimetres until somebody says
         # otherwise; a declaration in a unit nobody named would bind the ports at the wrong scale
-        raise HTTPException(409, UNIT_FIRST)
+        # - and the chat asks for it, once, in the conversation itself: words typed next are read as its answer
+        from meshpipeline.agents.intake import message as _msg
+        try:
+            _asked = await _msg.ask_unit_that_holds(session_id, owner_id, session_repo=SessionRepository(),
+                                                    db_factory=get_db, logger=logger)
+        except Exception:  # noqa: BLE001 - refused all the same, in the plain words
+            logger.warning("geometry check: the unit question was not put in the chat - session=%s", session_id,
+                           exc_info=True)
+            _asked = ""
+        raise HTTPException(409, _asked or UNIT_FIRST)
     scale = scale_to_metres(LengthUnit(corrected)) if corrected else float(interpretation["scale_to_metres"])  # type: ignore[index]
     body = in_confirmed_unit(body, scale)
     # the declaration says which unit the file is in, so the intake is told the scale in words

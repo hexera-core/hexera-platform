@@ -51,6 +51,71 @@ async def _study_holds(session_id) -> str | None:
         return None
 
 
+async def _no_card_yet(session) -> bool:
+    """NO PROCEED BEFORE A CARD IS UP (dev, 18 Dec, session 518ad6c4): the plan was made from the part check, Opus is
+    still on its first answer, and nothing it would build has been shown. Only on the engineer's session, only for a
+    plan not yet run. Never raises: unknown keeps the plan's own path."""
+    import asyncio
+
+    from meshpipeline.application import engineer_chat as EC
+    try:
+        if session is None or not ap.is_live((getattr(session, "intake_gate", None) or {}).get("approval")) \
+                or not await asyncio.to_thread(EC.applies, session):
+            return False
+        return await asyncio.to_thread(EC.no_card_yet, str(session.id))
+    except Exception:  # noqa: BLE001
+        logger.warning("chat: whether a card is up was not read", exc_info=True)
+        return False
+
+
+def _users_words(session) -> str:
+    """Every word the user said so far, verbatim, for the engineer's first turn (a turn the app sent in their name is
+    none of them)."""
+    from meshpipeline.contracts.user_notes import system_written
+    return "\n".join(str(m.get("content") or "") for m in getattr(session, "messages", None) or []
+                     if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip()
+                     and not system_written(m.get("content")))
+
+
+async def _send_waiting(session_id, repo, owner_id: str, organization_id: str = "") -> None:
+    """A MESSAGE SENT WHILE OPUS WAS STILL ON ITS FIRST ANSWER goes to Opus now that the answer is in: the answer is
+    kept in the conversation and its plan put up first, so Opus reads the message with the card it wrote. Once, whoever
+    asks (the page's poll of either message, a reload, the next message). Never raises: it waits for the next read."""
+    import asyncio
+
+    from meshpipeline.application import engineer_chat as EC
+    sid = str(session_id)
+    try:
+        ready = await asyncio.to_thread(EC.waiting_ready, sid)
+        if ready is None:
+            return
+        after = str(ready.get("after") or "")
+        got = await EC.collect(session_id, after, session_repo=repo, db_factory=get_db)
+        done = await _after_reply(session_id, after, repo, owner_id, organization_id) \
+            if got.get("status") == "done" else {}
+        row = await msg.take_waiting_message(session_id, session_repo=repo, db_factory=get_db)
+        if row is None:
+            return
+        async with get_db() as db:
+            held = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        if done.get("restage") or held is None or not await asyncio.to_thread(EC.applies, held):
+            await asyncio.to_thread(EC.drop_waiting, sid)      # (the part check is open again: that comes first)
+            return
+        rows = list(row.get("rows") or [])
+        job = str(getattr(held, "job_id", None) or "")
+        # the first turn failed: Opus has read nothing yet, so it gets every word said so far
+        text = _users_words(held) if got.get("status") == "failed" else "\n".join(str(r.get("text") or "") for r in rows)
+        context = next((r["context"] for r in reversed(rows) if r.get("context")), None)
+        await asyncio.to_thread(EC.ask, held, owner_id=owner_id, text=text, key=str(row["key"]),
+                                early=bool(row.get("early")) or got.get("status") == "failed",
+                                faces=[f for r in rows for f in r.get("faces") or []],
+                                images=[i for r in rows for i in r.get("images") or []],
+                                **({"context": context} if context else {}),
+                                **({"running": True, "job_id": job} if job else {}))
+    except Exception:  # noqa: BLE001
+        logger.warning("chat: the message that waited was not sent on - session=%s", session_id, exc_info=True)
+
+
 async def _plan_put_up(session_id, repo) -> None:
     """PROCEED BUILDS WHAT OPUS LAST OFFERED (clean-out F18, 18 Dec): the plan is offered again for the user's next
     message only when Opus's answered reply left a plan to build (engineer_chat.proceed_offered) - never re-armed
@@ -240,8 +305,10 @@ async def _brief(session, owner_id: str):
     if engineer:
         offered = bool(str(getattr(session, "request_txt", None) or "").strip()) or (
             await asyncio.to_thread(EC.proceed_offered, str(session.id)))
-        if offered and await _study_holds(session.id):
-            offered = False     # (a study holds the part's Proceed: the plan's is withdrawn while it is open)
+        if offered and (await _study_holds(session.id) or await _no_card_yet(session)):
+            # (a study holds the part's Proceed: the plan's is withdrawn while it is open. And no Proceed before Opus
+            # has put its plan up: there is nothing the user could have seen to say yes to)
+            offered = False
     else:
         offered = getattr(session, "job_id", None) is None
     if brief is not None and offered \
@@ -333,7 +400,7 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
         # Awaiting confirmation only when intake is complete AND no job has
         # been dispatched yet (request_txt is cleared on dispatch, but be explicit).
         "awaiting_confirmation": bool(session.request_txt) and session.job_id is None
-        and not await _study_holds(session.id),
+        and not await _study_holds(session.id) and not await _no_card_yet(session),
         "job_id": str(session.job_id) if session.job_id else None,
         # THE CONVERSATION'S LATEST RUN, linked or not: job_id is released at the first message after a run ends (the
         # session moves on), so a page that asks "is this run the conversation's latest?" reads this one (dev, 18 Dec)
@@ -368,6 +435,8 @@ async def _keep_owed(session_id, session_repo, owner_id: str = "",
 
     from meshpipeline.application import engineer_chat as EC
     try:
+        if owner_id:
+            await _send_waiting(session_id, session_repo, owner_id, organization_id)
         got = await asyncio.to_thread(EC.owed, str(session_id)) or {}
         key = str(got.get("key") or "")
         if not key:
@@ -601,20 +670,38 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
             if not await asyncio.to_thread(CR.part_reopened, str(session_id), str(spoken.get("key") or "")):
                 return None
         # the engineer's first turn reads every word the user said while the job was set up, verbatim
-        text = "\n".join(str(m.get("content") or "") for m in getattr(session, "messages", None) or []
-                          if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip())
+        text = _users_words(session)
     running = job_id is not None
     # a card's message, or any while a study holds the part's Proceed: the old plan is not offered again
     held_by = _card_of(context) or (await _study_holds(session_id) if not running else None)
+    early, wait = False, False
+    if not first and not running:
+        await _send_waiting(session_id, session_repo, owner_id, organization_id)
+        if await _no_card_yet(session):
+            # NOTHING OF OPUS'S HAS BEEN SEEN YET (session 518ad6c4): while it is on its first answer the message waits
+            # for it; after a first turn that failed (or never started) this message is the first turn again
+            state = await asyncio.to_thread(EC.card_state, str(session_id))
+            wait = state == EC.THINKING
+            if state in (EC.FAILED, EC.NOT_ASKED):
+                text = _users_words(session) or text
+            # (its words come before any card, so they approve none - unless another kind of card is up: that one is
+            # theirs to approve)
+            early = not held_by
     from meshpipeline.application import chat_attachments as ca
     images = [r for r in ca.resolve(session, attachments or ()) if r.get("kind") == "image"]
-    key = await asyncio.to_thread(EC.ask, session, owner_id=owner_id, text=text, faces=list(faces or ()),
+    if wait:
+        key = await asyncio.to_thread(EC.hold, str(session_id), text=text, faces=list(faces or ()), images=images,
+                                      context=context)
+    else:
+        key = await asyncio.to_thread(EC.ask, session, owner_id=owner_id, text=text, faces=list(faces or ()),
                                   images=images, running=running,
+                                  **({"first": True} if first else {}), **({"early": True} if early else {}),
                                   **({"context": context} if context and not first else {}),
                                   **({"job_id": str(job_id)} if running else {}))
     async with get_db() as db:
+        failed = EC.NO_PLAN_YET if not running and await _no_card_yet(session) else EC.NO_ANSWER
         if not key:
-            await session_repo.append_message(db, session_id, "assistant", EC.NO_ANSWER)
+            await session_repo.append_message(db, session_id, "assistant", failed)
             await db.commit()
         held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     if context and not first and held is not None:
@@ -622,15 +709,26 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
         from meshpipeline.application import chat_extras as CX
         users = sum(1 for m in getattr(held, "messages", None) or [] if isinstance(m, dict) and m.get("role") == "user")
         await asyncio.to_thread(CX.keep_context, str(session_id), users, context)
+    # (no Proceed until Opus has put a card up)
+    offered = not held_by and not await _no_card_yet(held)
     if running:
         # a run is going: the engineer answers from the record as it stands; the run's own box is untouched
         return ChatResponse(session_id=session_id, reply="" if key else EC.NO_ANSWER, reply_later=bool(key),
                             engineer_reply=key or None, done=True, job_id=job_id)
     if not key:
-        return ChatResponse(session_id=session_id, reply=EC.NO_ANSWER, awaiting_confirmation=not held_by,
+        return ChatResponse(session_id=session_id, reply=failed, awaiting_confirmation=offered,
                             brief=await _brief(held, owner_id))
     return ChatResponse(session_id=session_id, reply="", reply_later=True, engineer_reply=key,
-                        awaiting_confirmation=not held_by, brief=await _brief(held, owner_id))
+                        awaiting_confirmation=offered, brief=await _brief(held, owner_id))
+
+
+async def _next_reply(session_id, key: str) -> str | None:
+    """The key of the message that waited for the reply `key` and is being answered now, else None."""
+    import asyncio
+
+    from meshpipeline.application import engineer_chat as EC
+    got = await asyncio.to_thread(EC.waiting, str(session_id)) or {}
+    return str(got["key"]) if got.get("after") == key and got.get("sent") and not got.get("dropped") else None
 
 
 @router.post("/engineer/{session_id}/stop")
@@ -666,6 +764,7 @@ async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depend
         owned = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     if owned is None:
         raise HTTPException(404, "Session not found")
+    await _send_waiting(session_id, repo, owner_id, organization_id)
     got = await EC.collect(session_id, str(key), session_repo=repo, db_factory=get_db)
     if got.get("status") == "done":
         got = {**got, **await _after_reply(session_id, str(key), repo, owner_id, organization_id)}
@@ -677,7 +776,9 @@ async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depend
         got = {**got, "reply": without_tool_names(got.get("reply") or ""), "brief": brief,
                "awaiting_confirmation": bool(held is not None and not got.get("restage") and (held.job_id is None
                                                                   or (brief or {}).get("proceed_ask"))
-                                             and not await _study_holds(session_id)),
+                                             and not await _study_holds(session_id) and not await _no_card_yet(held)),
+               # (a message that waited for this answer is with Opus now: a reloaded page waits for its reply too)
+               "next_reply": await _next_reply(session_id, str(key)),
                "followup": await EC.followup(session_id, str(key), db_factory=get_db,
                                              messages=getattr(held, "messages", None) or [])}
     return got
@@ -772,8 +873,9 @@ async def _after_the_check(session_repo, owner_id: str, session_id, organization
 
 
 async def _before_route_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
-                             faces=()) -> str:
-    """CHAT-llm12: words before any route, answered by the reply writer and kept in the conversation."""
+                             faces=(), unit: str = "") -> str:
+    """CHAT-llm12: words before any route, answered by the reply writer and kept in the conversation. `unit`: the unit
+    question, when the part check waits for nothing but its answer."""
     from meshpipeline.agents.intake import reply_writer as RW
     messages: list = []
     try:
@@ -782,7 +884,8 @@ async def _before_route_reply(session_repo, owner_id: str, session_id, organizat
         messages = list(getattr(held, "messages", None) or [])
     except Exception:  # noqa: BLE001 - answered without the conversation
         pass
-    reply = await RW.before_route(messages, text, session_id=str(session_id), user_id=owner_id, faces=faces)
+    reply = await RW.unit_holds(messages, text, question=unit, session_id=str(session_id), user_id=owner_id) if unit \
+        else await RW.before_route(messages, text, session_id=str(session_id), user_id=owner_id, faces=faces)
     try:
         async with get_db() as db:
             await session_repo.append_message(db, session_id, "assistant", reply)
@@ -860,6 +963,10 @@ async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(own
 
     session_repo = SessionRepository()
     session_id = body.session_id
+    import time
+
+    from meshpipeline.agents.intake import reply_writer as RW
+    RW.MESSAGE_AT.set(time.time())       # (how long it has waited is then a fact the reply can give)
     # (a reply of a turn nobody typed that ended goes in before these words: the conversation stays in time order)
     await _keep_unasked_before(session_id, session_repo, owner_id, organization_id)
     faces = await _picked_faces(session_id, getattr(body, "faces", None), owner_id, organization_id)
@@ -911,6 +1018,11 @@ async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(own
         return ChatResponse(session_id=session_id, awaiting_confirmation=outcome.awaiting_confirmation,
                             reply=await _while_checking_reply(session_repo, owner_id, session_id, organization_id,
                                                               text=body.content, fallback=outcome.reply))
+    if getattr(outcome, "write_reply", "") == msg.STAGE_UNIT:
+        # the part check waits for the file's unit: their words answered, then the question itself
+        return ChatResponse(session_id=session_id, awaiting_confirmation=False,
+                            reply=await _before_route_reply(session_repo, owner_id, session_id, organization_id,
+                                                            text=body.content, faces=faces, unit=outcome.reply))
     if getattr(outcome, "write_reply", "") == msg.STAGE_BEFORE_ROUTE:
         # CHAT-llm12: words before any route that choose none: the writer answers them as a person would
         return ChatResponse(session_id=session_id, awaiting_confirmation=outcome.awaiting_confirmation,
@@ -992,7 +1104,8 @@ async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(own
             await msg.take_back_turn_reply(session_id, (_reply, result.get("then_ask")), session_repo=session_repo,
                                            db_factory=get_db)
             return ChatResponse(session_id=session_id, reply="", reply_later=True,
-                                engineer_reply=first.engineer_reply, awaiting_confirmation=True, brief=first.brief,
+                                engineer_reply=first.engineer_reply,
+                                awaiting_confirmation=first.awaiting_confirmation, brief=first.brief,
                                 trace=project_all(result.get("_public_trace", [])))
     return ChatResponse(
         session_id=session_id,

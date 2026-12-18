@@ -136,6 +136,7 @@ def route(fake_ledger, fake_session, monkeypatch):
     monkeypatch.setattr(EC, "offer_plan_again", _offer)
     monkeypatch.setattr(msg, "offer_plan_again", _offer)
     monkeypatch.setattr(EC, "owed", lambda sid: None)
+    monkeypatch.setattr(EC, "card_state", lambda sid: EC.UP)       # (Opus's plan has been shown)
     monkeypatch.setattr(EC, "plan_of", lambda sid: {"lines": []})
     monkeypatch.setattr(EC, "proceed_offered", lambda sid: True)
     monkeypatch.setattr(CX, "keep_context", lambda *a, **k: None)
