@@ -1172,6 +1172,36 @@ function initViewer(job,surf,uiCfg){
       const stops=pts.map(([v,c])=>[(v-lo)/((hi-lo)||1),c]);
       return {color,hi,lo,open,css,stops,limitPct:pc(lim),limitFrac:(lim-lo)/((hi-lo)||1)};}
     function fmt(m,v){const u=M[m].unit||'';v=flip(m,v);return (u==='°'?v.toFixed(1):three(v))+u;}
+    /* THE COLOUR KEY'S ENDS ARE THE PANEL'S SPREAD'S OWN (Areen, dev, 18 Dec: an angle key read -14.7 deg at its top - a
+       third past the limit, counted from a perfect element - beside a spread drawn 5-70 deg). The key reads the numbers the
+       spread under the card draws (histHtml): the field's own lowest and highest, widened only to take in the limit, and
+       0 to 1 for a 0-1 measure where 1 is ideal, in the same words. Only the key changes: its bar shows the ramp's own
+       colours over that range, so every face keeps exactly the colour it had. A size field (no limit, the mesh's own
+       range) keeps its ends, and a measure whose limit sits far above the whole mesh (rp.open: aspect ratio's 1000) is
+       coloured over the mesh's own range, so its key is the field's own lowest to highest, with no limit on it.
+       Returns the ends in the ramp's terms with the bar, the stops a snapshot draws and the words. */
+    function keySpec(m,rp){const md=M[m],u=md.unit||'';
+      const nat=x=>(u==='°'?x.toFixed(0):String(Number(x.toPrecision(3))))+u;
+      let lo=rp.lo,hi=rp.hi;
+      if(!md.sizeOnly){const s=SPREAD(m),E=(s&&s.edges)||[],nb=s&&Array.isArray(s.counts)?s.counts.length:0;
+        const limN=flipNat(m,md.limit),raw=qf.metrics[m]||{};
+        let mn=null,mx=null;
+        if(nb>=2&&E.length===nb+1){mn=Math.min(E[0],E[nb]);mx=Math.max(E[0],E[nb]);}
+        else if(isFinite(raw.min)&&isFinite(raw.max)){mn=Math.min(raw.min,raw.max);mx=Math.max(raw.min,raw.max);}
+        if(mn!=null){const unit01=!rp.open&&!!md.low&&md.best===1&&mn>=0&&mx<=1;
+          const a=unit01?0:rp.open?mn:Math.min(mn,limN),b=unit01?1:rp.open?mx:Math.max(mx,limN);
+          lo=Math.min(flip(m,a),flip(m,b));hi=Math.max(flip(m,a),flip(m,b));}}
+      const span=(hi-lo)||1,at=v=>{const o=[0,0,0];rp.color(v,o,0);return o.map(Math.round);};
+      // the ramp's own stops inside the key's range, and its colours at the two ends
+      const inner=rp.stops.map(([f,c])=>[rp.lo+f*(rp.hi-rp.lo),c]).filter(([v])=>v>lo&&v<hi);
+      const list=[[lo,at(lo)],...inner,[hi,at(hi)]];
+      const stops=list.map(([v,c])=>[(v-lo)/span,c]);
+      const limIn=!md.sizeOnly&&!rp.open&&isFinite(md.limit)&&md.limit>=lo-1e-9&&md.limit<=hi+1e-9;
+      const limFrac=(md.limit-lo)/span;
+      const word=v=>md.sizeOnly?fmt(m,v):nat(flipNat(m,v));
+      return {lo,hi,stops,limIn,limFrac,limPct:(100*limFrac).toFixed(1)+'%',
+        css:'linear-gradient(0deg,'+stops.map(([f,c])=>`rgb(${c}) ${(100*f).toFixed(1)}%`).join(',')+')',
+        top:word(hi),foot:word(lo),lim:md.sizeOnly?'':fmtValue(flipNat(m,md.limit),u.trim())};}
     // a measure where lower is worse is past its limit UNDER it: the words follow the measure
     const pastWord=m=>M[m].low?'under':'over',insideWord=m=>M[m].low?'over':'under';
 
@@ -1882,26 +1912,27 @@ function initViewer(job,surf,uiCfg){
       edgeCol=rp?_EDGE_HEAT:_EDGE;
       if(repaintParts)repaintParts();
       else entries.forEach(en=>{en.actor.getProperty().setEdgeColor(edgeCol[0],edgeCol[1],edgeCol[2]);});
+      const ks=rp?keySpec(m,rp):null;
       if(rp){const md=M[m];
-        // the colour key: an instrument scale upright on the canvas, the limit a tick with its value, the top a third
-        // past the limit; its name and numbers are the panel's card
+        // the colour key: an instrument scale upright on the canvas, the limit a tick with its value; its ends are the
+        // panel's spread's own (keySpec), its name and numbers the panel's card
         keyEl=document.createElement('div');keyEl.className='v-legend v-key';
         keyEl.setAttribute('aria-label',`Colour key: ${md.label}`);
         keyEl.innerHTML=`<span class="scale"><span class="ticks">`
-            +`<span style="bottom:100%">${esc(fmt(m,rp.hi))}</span>`
-            +(rp.open?'':`<span class="lim" style="bottom:${rp.limitPct}">${esc(fmt(m,md.limit))}</span>`)
-            // (the foot's figure gives way to a limit sitting on it)
-            +(rp.open||rp.limitFrac>0.1?`<span style="bottom:0">${rp.lo||M[m].low?esc(fmt(m,rp.lo)):'0'}</span>`:'')+`</span>`
-          +`<span class="bar" style="background:${rp.css}">${rp.open?'':`<i style="bottom:${rp.limitPct}"></i>`}</span></span>`;
+            // (an end gives way to a limit sitting on it: the limit's words say that number)
+            +(ks.limIn&&ks.limFrac>0.9?'':`<span style="bottom:100%">${esc(ks.top)}</span>`)
+            +(ks.limIn?`<span class="lim" style="bottom:${ks.limPct}">${esc(ks.lim)}</span>`:'')
+            +(ks.limIn&&ks.limFrac<0.1?'':`<span style="bottom:0">${esc(ks.foot)}</span>`)+`</span>`
+          +`<span class="bar" style="background:${ks.css}">${ks.limIn?`<i style="bottom:${ks.limPct}"></i>`:''}</span></span>`;
         // a press or a scroll on the scale is not the start of an orbit or a zoom
         shield(keyEl);
         host.appendChild(keyEl);}
       drawCard(cm);
       if(!pointing()&&!measuring)hintEl.textContent=rp?HEAT_HINT:MOUSE_HINT;
       // the colour bar a snapshot can carry: the same name, stops and limit as the one on screen
-      barSpec=rp?{label:M[m].label.replace(/^./,c=>c.toUpperCase()),stops:rp.stops,
-        ticks:[[1,fmt(m,rp.hi)]].concat(rp.open?[]:[[rp.limitFrac,fmt(m,M[m].limit)+' limit',true]])
-          .concat([[0,rp.lo?fmt(m,rp.lo):'0']])}:null;
+      barSpec=rp?{label:M[m].label.replace(/^./,c=>c.toUpperCase()),stops:ks.stops,
+        ticks:[[1,ks.top]].concat(ks.limIn?[[ks.limFrac,ks.lim+' limit',true]]:[])
+          .concat([[0,ks.foot]])}:null;
       if(onMetric)onMetric(m);
       document.querySelectorAll(`#v-heatctl-${job} a`).forEach(c=>{
         const on=c.dataset.metric===m;c.classList.toggle('on',on);c.setAttribute('aria-pressed',String(on));});

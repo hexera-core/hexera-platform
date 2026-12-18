@@ -125,7 +125,8 @@ def test_a_typed_limit_on_a_flow_mesh_draws_its_own_line_while_chosen(live, tmp_
     sp = a["spread"]
     assert on["active"] == "non_ortho" and on["sel"]["points"] == n and on["limit"], on
     # the scale is graded at the user's limit while the row is chosen: one limit on the scale, the line and the red
-    assert live.evaluate(f"document.querySelector('#viewer-{job} .v-legend .lim').textContent") == "5.0°"
+    # (the key writes the limit as the spread under the card does: "5°", the axis's "limit 5°")
+    assert live.evaluate(f"document.querySelector('#viewer-{job} .v-legend .lim').textContent") == "5°"
     # the histogram's line and words are the user's 5 degrees while the row is chosen (the map's own bar is the mesher's, 70)
     assert "limit 5°" in on["axis"] and on["over"].replace(" under ", " past ").replace(" over ", " past ") == cnt, on
     assert live.evaluate(f"{heat}.spread('non_ortho').past") == n

@@ -141,7 +141,8 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
                calm: h.colorOf('inlet', 0), edges: h.edges(), areas: h.areas()}};
     }})()""")
     assert after["active"] == "non_ortho" and after["legend"] is True
-    assert "70.0°" in after["legendText"] and "1 face over the limit" in after["legendText"]
+    # (the key writes its limit as the spread under the card does: "70°")
+    assert "70°" in after["legendText"] and "1 face over the limit" in after["legendText"]
     assert "Click a face" in after["hint"] and after["onCells"] == 1
     # the colour is the surface's own: nothing is drawn on top of the mesh. The card's controls are "Only bad
     # cells" and the one problem area the sheared cells make (the measure's own word turns the colour off)
@@ -456,7 +457,7 @@ def test_an_fea_solid_is_coloured_by_its_own_measures_with_the_same_control(live
     assert r > 120 and g < 60, after
     assert after["good"] != after["bad"]
     # the panel's card: Element shape, the worst against the limit, the count; the key's tick is the limit
-    assert "Element shape" in after["legend"] and "limit 0.10" in after["legend"] and after["tick"] == "0.1", after   # (the card writes a limit as every screen does: measures/ramp.fmtValue)
+    assert "Element shape" in after["legend"] and "limit 0.10" in after["legend"] and after["tick"] == "0.10", after   # (the card writes a limit as every screen does: measures/ramp.fmtValue)
     assert f"{sj['n_over']} element" in after["legend"] and ("under" in after["legend"] or "past" in after["legend"]), after["legend"]
     # the probe says the element's own number, turned back the right way up, and that it is under the limit
     assert after["probe"]["values"]["scaled_jacobian"] == pytest.approx(sj["min"], abs=1e-4)
