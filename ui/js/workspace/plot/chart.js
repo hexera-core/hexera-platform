@@ -78,7 +78,8 @@ function frame(svg, o, dx, dy, ttlX, ttlY, top) {
 
 function limitLine(svg, f, l, dir) {
   const g = svgEl("g", { class: "pl-limit", "data-field": l.field, "data-value": l.value }, svg);
-  const label = l.label || `limit ${num(l.value)}`;
+  // our own words and number format on every plot (a label the record carries may hold the raw number)
+  const label = `limit ${num(l.value)}`;
   if (dir === "h") {
     const y = f.sy(l.value);
     svgEl("line", { x1: f.L, x2: f.R, y1: f1(y), y2: f1(y) }, g);
@@ -90,17 +91,20 @@ function limitLine(svg, f, l, dir) {
   }
 }
 
-function mark(o, g, info) {
+/* pointer: false when the chart itself finds the mark under the pointer (points can sit on top of each other) */
+function mark(o, g, info, { pointer = true } = {}) {
   g.setAttribute("tabindex", "0");
   g.setAttribute("role", "button");
   g.setAttribute("aria-label", info.words);
   const on = () => o.onHover && o.onHover(info, g);
   const off = () => o.onLeave && o.onLeave();
-  g.addEventListener("pointerenter", on);
-  g.addEventListener("pointerleave", off);
+  if (pointer) {
+    g.addEventListener("pointerenter", on);
+    g.addEventListener("pointerleave", off);
+    g.addEventListener("click", () => o.onPick && o.onPick(info.build));
+  }
   g.addEventListener("focus", on);
   g.addEventListener("blur", off);
-  g.addEventListener("click", () => o.onPick && o.onPick(info.build));
   g.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); o.onPick && o.onPick(info.build); }
   });
@@ -219,7 +223,7 @@ function drawXY(svg, host, o) {
 
   const showLabels = pts.length <= 12;
   const pg = svgEl("g", { class: "pl-points" }, svg);
-  const out = [];
+  const out = [], near = [];
   pts.forEach((p) => {
     const px = f.sx(p.x), py = f.sy(p.y);
     const fails = checks && Array.isArray(p.fails) && p.fails.length > 0;
@@ -235,13 +239,47 @@ function drawXY(svg, host, o) {
     if (fl && p.line !== null && p.line !== undefined && spec.lines_by !== spec.colour_by)
       bits.push(`${lowerLabel(fl)} ${withUnit(p.line, fl)}`);
     const info = { build: p.build, words: bits.join(" · "), fails: fails ? p.fails : [], x: px, y: py };
-    mark(o, g, info);
+    mark(o, g, info, { pointer: false });
+    near.push({ px, py, g, info });
     out.push({ build: p.build, x: p.x, y: p.y, px, py, failing: fails });
   });
+  nearestPoint(svg, o, near);
   declutter([...svg.querySelectorAll(".pl-glabel"), ...svg.querySelectorAll(".pl-lab")],
             [...svg.querySelectorAll(".pl-limlab, .pl-key text")]);
   svg.setAttribute("aria-label", `${fy.label} against ${fx.label}, ${pts.length} build${pts.length === 1 ? "" : "s"}`);
   return { points: out, frame: f };
+}
+
+/* The point nearest the pointer (within HIT px) is the one hovered and clicked: two builds a few pixels apart each
+   stay reachable, which overlapping hit circles alone would not give. */
+const HIT = 14;
+function nearestPoint(svg, o, near) {
+  let cur = null;
+  const at = (e) => {
+    const r = svg.getBoundingClientRect();
+    let x = e.clientX - r.left, y = e.clientY - r.top;
+    const m = svg.getScreenCTM && svg.getScreenCTM();
+    if (m && svg.createSVGPoint) {
+      const q = svg.createSVGPoint(); q.x = e.clientX; q.y = e.clientY;
+      const t = q.matrixTransform(m.inverse()); x = t.x; y = t.y;
+    }
+    let best = null, bd = HIT * HIT;
+    near.forEach((n) => { const d = (n.px - x) ** 2 + (n.py - y) ** 2; if (d <= bd) { bd = d; best = n; } });
+    return best;
+  };
+  svg.addEventListener("pointermove", (e) => {
+    const n = at(e);
+    if (n === cur) return;
+    cur = n;
+    svg.style.cursor = n ? "pointer" : "";
+    if (n) { if (o.onHover) o.onHover(n.info, n.g); } else if (o.onLeave) o.onLeave();
+  });
+  svg.addEventListener("pointerleave", () => {
+    if (cur && o.onLeave) o.onLeave();
+    cur = null;
+    svg.style.cursor = "";
+  });
+  svg.addEventListener("click", (e) => { const n = at(e); if (n && o.onPick) o.onPick(n.info.build); });
 }
 
 /* ---------------------------------------------------------------- bar -------------------------------------------- */

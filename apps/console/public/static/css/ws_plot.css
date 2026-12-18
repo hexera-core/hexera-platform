@@ -20,7 +20,7 @@
 .wsp-empty{margin:24px 0 0;color:var(--text-faint);font-size:var(--fs-md);max-width:60ch}
 
 /* the list: one column, two side by side when there is room; an expanded plot takes the whole row */
-.wsp-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,560px),1fr));gap:14px;align-items:start}
+.wsp-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,560px),1fr));gap:14px;align-items:start}
 .wsp-plot{min-width:0;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-1);
   padding:10px 12px 8px}
 .wsp-plot.is-wide{grid-column:1/-1}

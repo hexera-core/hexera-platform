@@ -11,6 +11,12 @@ export const KINDS = [["scatter", "Scatter"], ["line", "Line"], ["histogram", "H
 export const HIST_MAX = 4;
 export const HEIGHT = 300;
 export const HEIGHT_WIDE = 480;
+/* charts get a little taller as they get wider, so a lone plot on a 2560 screen does not look flat */
+export function chartHeight(width, wide) {
+  const w = Number(width) || 600;
+  return wide ? Math.round(Math.max(HEIGHT_WIDE, Math.min(600, w * 0.3)))
+              : Math.round(Math.max(HEIGHT, Math.min(420, w * 0.28)));
+}
 const storeKey = (sid) => `hexera.plots.${sid}`;
 
 const ICON = {
@@ -70,7 +76,7 @@ export function createPlotWindow(deps) {
     builds: api.listBuilds,
   };
   const S = { el: null, sid: null, builds: [], plots: [], fields: null, recs: null, seq: 0, list: null, head: null,
-              sub: null, add: null, empty: null, tip: null, ro: null, refreshTimer: 0, widths: new Map() };
+              sub: null, add: null, empty: null, tip: null, ro: null, refreshTimer: 0 };
 
   /* ------------------------------------------------------------------ persistence ------------------------------ */
   function save() {
@@ -124,7 +130,7 @@ export function createPlotWindow(deps) {
     if (typeof ResizeObserver === "function") {
       S.ro = new ResizeObserver(() => {
         cancelAnimationFrame(S.raf);
-        S.raf = requestAnimationFrame(() => S.plots.forEach((p) => { if (p.data) draw(p); }));
+        S.raf = requestAnimationFrame(() => S.plots.forEach((p) => { if (p.data && p.chart && p.chart.clientWidth !== p.drawnW) draw(p); }));
       });
       S.ro.observe(S.list);
     }
@@ -259,7 +265,7 @@ export function createPlotWindow(deps) {
 
   function sizeChart(p) {
     p.el.classList.toggle("is-wide", !!p.wide);
-    p.chart.style.height = `${p.wide ? HEIGHT_WIDE : HEIGHT}px`;
+    p.chart.style.height = `${chartHeight(p.chart.clientWidth || p.el.clientWidth, p.wide)}px`;
   }
 
   function fieldOptions(sel, value, { none = false } = {}) {
@@ -425,7 +431,9 @@ export function createPlotWindow(deps) {
   function draw(p) {
     if (!p.el || !p.data) return;
     const width = p.chart.clientWidth || p.el.clientWidth || 600;
-    const height = p.wide ? HEIGHT_WIDE : HEIGHT;
+    const height = chartHeight(width, p.wide);
+    p.drawnW = p.chart.clientWidth;
+    p.chart.style.height = `${height}px`;
     p.chart.classList.remove("is-loading");
     p.result = drawChart(p.chart, {
       kind: p.spec.kind, spec: p.spec, series: p.data.series, hists: p.data.hists, noun: p.data.noun,
@@ -437,8 +445,9 @@ export function createPlotWindow(deps) {
   /* ------------------------------------------------------------------ hover and click ------------------------- */
   function showTip(info, node) {
     if (!S.el || !S.tip) return;
-    S.tip.replaceChildren(h("div", {}, info.words),
-      info.fails && info.fails.length ? h("div", { class: "wsp-tip-fail" }, `Fails: ${info.fails.join(", ")}`) : null);
+    const kids = [h("div", {}, info.words)];
+    if (info.fails && info.fails.length) kids.push(h("div", { class: "wsp-tip-fail" }, `Fails: ${info.fails.join(", ")}`));
+    S.tip.replaceChildren(...kids);
     S.tip.hidden = false;
     const r = node.getBoundingClientRect(), base = S.el.getBoundingClientRect();
     const tw = S.tip.offsetWidth, half = tw / 2;
