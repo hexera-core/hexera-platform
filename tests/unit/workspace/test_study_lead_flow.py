@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import pytest
-from test_study_lead_fakes import Lead, Session, check
+from test_study_lead_fakes import Lead, check, says
 
 from meshpipeline.engineer.ws_tools import study_lead as T
 
@@ -14,8 +14,8 @@ AIM = {"field": "worst_shape", "better": "high", "tolerance": 0.01}
 
 
 @pytest.fixture
-def lead():
-    got = Lead()
+def lead(fake_ledger, fake_session, monkeypatch):
+    got = Lead(fake_ledger, fake_session(), monkeypatch)
     yield got
     got.close()
 
@@ -34,20 +34,20 @@ def _points(k):
 
 def _finish(lead, number, cells, shape, status="passed", pictures=None):
     if status == "not_delivered":
-        lead.ledger.finish(number, status="not_delivered", summary="Layers collapsed at the trailing edge.")
+        lead.finish(number, status="not_delivered", summary="Layers collapsed at the trailing edge.")
         return
-    lead.ledger.finish(number, status=status, facts={"cells": cells, "worst_shape": shape},
+    lead.finish(number, status=status, facts={"cells": cells, "worst_shape": shape},
                        checks=[check("Cells", "cells", "<=", 20_000_000, cells),
                                check("Worst shape", "worst_shape", ">=", 0.1, shape)],
                        summary=f"Passed at {cells / 1e6:.1f} M cells.", pictures=pictures or [])
 
 
 def test_the_card_budget_is_the_one_passed_to_create_study(lead):
-    s = Session()
+    s = lead.s
     got = _propose(s, budget=12)
     assert lead.engine.calls[0] == ("create_study", 12)
-    (sid, card), = lead.registry.cards
-    assert sid == "s1" and card["kind"] == "study" and card["buttons"] == ["proceed"]
+    (card,) = lead.cards
+    assert lead.pushed[0][0] == lead.sid and card["kind"] == "study" and card["buttons"] == ["proceed"]
     rows = dict(card["rows"])
     assert rows["Budget"] == "12 builds · about 10 min (8 at once)"
     assert rows["Aim"] == "Worst shape, as high as possible (within 0.01)"
@@ -60,17 +60,17 @@ def test_the_card_budget_is_the_one_passed_to_create_study(lead):
 
 
 def test_nothing_runs_before_proceed_and_the_budget_is_never_passed(lead):
-    s = Session()
+    s = lead.s
     study = _propose(s, budget=8)["study"]
-    refused = T.study_round(s.says("go on then"), {"why": "map", "points": _points(4)})
+    refused = T.study_round(says(s, "go on then"), {"why": "map", "points": _points(4)})
     assert "Proceed" in refused["refused"]
     assert lead.engine.briefs[study] == []
-    too_many = T.study_round(s.says("Proceed", {"study": study}), {"why": "map", "points": _points(9)})
+    too_many = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(9)})
     assert "budget" in too_many["refused"] and "8 of 8 left" in too_many["refused"]
     got = T.study_round(s, {"why": "map", "points": _points(6)})
     assert got["round"] == 1 and len(got["builds"]) == 6
     assert got["budget"] == {"builds": 8, "used": 6}
-    s.says("next")
+    says(s, "next")
     over = T.study_round(s, {"why": "search", "points": _points(3)})
     assert "2 of 8 left" in over["refused"]
     assert len(lead.engine.briefs[study]) == 1
@@ -78,9 +78,9 @@ def test_nothing_runs_before_proceed_and_the_budget_is_never_passed(lead):
 
 def test_the_lead_wakes_once_per_round_with_the_results_and_pictures(lead):
     from meshpipeline.application import study_lead as LEAD
-    s = Session()
+    s = lead.s
     study = _propose(s)["study"]
-    got = T.study_round(s.says("Proceed", {"study": study}), {"why": "map", "points": _points(3)})
+    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(3)})
     a, b, c = got["builds"]
     _finish(lead, a, 3_400_000, 0.23, pictures=[{"url": "u/1.png", "caption": "Flap root, coloured by shape"},
                                                  {"url": "u/2.png", "caption": "Trailing edge"},
@@ -90,23 +90,23 @@ def test_the_lead_wakes_once_per_round_with_the_results_and_pictures(lead):
     LEAD.on_round_done(study, 1)
     LEAD.on_round_done(study, 1)          # (a second call for the same round wakes nobody)
     assert len(lead.woken) == 1 and "round 1" in lead.woken[0][1]
-    ctx = LEAD.turn_context(s.says(lead.woken[0][1]))
+    ctx = LEAD.turn_context(says(s, lead.woken[0][1]))
     assert f"#{a} Passed · cells 3.4 M · worst shape 0.23 · passes every check" in ctx
     assert "Flap root, coloured by shape (u/1.png)" in ctx and "Trailing edge" in ctx and "third" not in ctx
     assert f"#{c} Not delivered" in ctx and "Layers collapsed" in ctx
     assert f"Best so far by worst shape, among builds that pass every check: #{a} 0.23, #{b} 0.19." in ctx
     assert "Budget: 3 of 12 builds used." in ctx
-    assert LEAD.turn_context(s.says("thanks")) is None
+    assert LEAD.turn_context(says(s, "thanks")) is None
     # a failed build never ends the study: the next round starts
-    nxt = T.study_round(s.says("study round"), {"why": f"near #{a}", "points": _points(2)})
+    nxt = T.study_round(says(s, "study round"), {"why": f"near #{a}", "points": _points(2)})
     assert nxt["round"] == 2
 
 
 def test_a_wake_during_a_running_turn_waits_for_its_end(lead):
     from meshpipeline.application import study_lead as LEAD
-    s = Session()
+    s = lead.s
     study = _propose(s)["study"]
-    got = T.study_round(s.says("Proceed", {"study": study}), {"why": "map", "points": _points(1)})
+    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(1)})
     _finish(lead, got["builds"][0], 1_000_000, 0.3)
     lead.busy = True
     LEAD.on_round_done(study, 1)
@@ -119,13 +119,13 @@ def test_a_wake_during_a_running_turn_waits_for_its_end(lead):
 
 
 def test_the_best_offered_passes_every_check_and_the_closing_facts(lead):
-    s = Session()
+    s = lead.s
     study = _propose(s)["study"]
-    a, b, c = T.study_round(s.says("Proceed", {"study": study}), {"why": "map", "points": _points(3)})["builds"]
+    a, b, c = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(3)})["builds"]
     _finish(lead, a, 25_000_000, 0.40)       # best shape, but fails Cells
     _finish(lead, b, 3_400_000, 0.23)
     _finish(lead, c, 2_900_000, 0.19)
-    s.says("study round")
+    says(s, "study round")
     wrong = T.end_study(s, {"best": a, "why": "highest shape"})
     assert "does not pass every check" in wrong["refused"] and f"#{b}, #{c}" in wrong["refused"]
     looked = T.look_study(s, {})
@@ -140,12 +140,12 @@ def test_the_best_offered_passes_every_check_and_the_closing_facts(lead):
 
 
 def test_a_study_with_no_passing_build_ends_saying_so_with_the_closest(lead):
-    s = Session()
+    s = lead.s
     study = _propose(s)["study"]
-    a, b = T.study_round(s.says("Proceed", {"study": study}), {"why": "map", "points": _points(2)})["builds"]
+    a, b = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(2)})["builds"]
     _finish(lead, a, 30_000_000, 0.05)       # fails both
     _finish(lead, b, 21_000_000, 0.20)       # fails cells by 5 %
-    s.says("study round")
+    says(s, "study round")
     assert f"closest is #{b}" in T.end_study(s, {"best": a, "why": "x"})["refused"]
     got = T.end_study(s, {"why": "nothing passed"})
     assert got["none_passed"] is True and got["closest"]["build"] == b and got["closest"]["failed"] == ["Cells"]
@@ -155,45 +155,59 @@ def test_a_study_with_no_passing_build_ends_saying_so_with_the_closest(lead):
 
 def test_the_users_stop_wakes_the_lead_once_and_sends_the_notice(lead):
     from meshpipeline.application import study_lead as LEAD
-    s = Session()
+    s = lead.s
     study = _propose(s)["study"]
-    got = T.study_round(s.says("Proceed", {"study": study}), {"why": "map", "points": _points(1)})
+    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(1)})
     _finish(lead, got["builds"][0], 1_000_000, 0.3)
     lead.engine.stop_study(study)
     LEAD.on_study_ended(study)
     LEAD.on_study_ended(study)
     assert len(lead.woken) == 1 and "stopped" in lead.woken[0][1]
-    ctx = LEAD.turn_context(s.says(lead.woken[0][1]))
+    ctx = LEAD.turn_context(says(s, lead.woken[0][1]))
     assert "WAS STOPPED" in ctx and "end_study" in ctx
     assert lead.notices and "has ended" in lead.notices[0][1]
 
 
 def test_the_lead_ending_itself_is_not_woken_again(lead):
     from meshpipeline.application import study_lead as LEAD
-    s = Session()
+    s = lead.s
     study = _propose(s)["study"]
-    got = T.study_round(s.says("Proceed", {"study": study}), {"why": "map", "points": _points(1)})
+    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(1)})
     _finish(lead, got["builds"][0], 1_000_000, 0.3)
-    T.end_study(s.says("study round"), {"best": got["builds"][0], "why": "only one"})
+    T.end_study(says(s, "study round"), {"best": got["builds"][0], "why": "only one"})
     LEAD.on_study_ended(study)
     assert lead.woken == []
-    assert lead.notices == [("s1", f"Study “Best shape under 20 M” has ended. Best: #{got['builds'][0]}.")]
+    assert lead.notices == [(lead.sid, f"Study “Best shape under 20 M” has ended. Best: #{got['builds'][0]}.")]
 
 
 def test_sample_points_are_spread_repeatable_and_inside_the_ranges():
     vary = [{"field": "base_size_mm", "from": 2, "to": 8}, {"field": "layers", "from": 4, "to": 12, "step": 1}]
-    one = T.look_sample_points(None, {"n": 8, "vary": vary})["points"]
-    assert one == T.look_sample_points(None, {"n": 8, "vary": vary})["points"]
+    one = T.look_sample_points(object(), {"n": 8, "vary": vary})["points"]
+    assert one == T.look_sample_points(object(), {"n": 8, "vary": vary})["points"]
     assert len(one) == 8
     bins = sorted(int((p["base_size_mm"] - 2) / 6 * 8) for p in one)
     assert bins == list(range(8))                   # one point in each eighth of the range
     assert all(2 <= p["base_size_mm"] <= 8 and float(p["layers"]).is_integer() and 4 <= p["layers"] <= 12
                for p in one)
-    assert "refused" in T.look_sample_points(None, {"n": 0, "vary": vary})
+    assert "refused" in T.look_sample_points(object(), {"n": 0, "vary": vary})
 
 
 def test_a_card_with_a_bad_mode_or_budget_is_refused(lead):
-    s = Session()
+    s = lead.s
     assert "worker_mode" in _propose(s, worker_mode="maybe")["refused"]
     assert "at least 1" in _propose(s, budget=0)["refused"]
-    assert lead.registry.cards == []
+    assert lead.cards == []
+
+
+def test_the_real_registry_loads_the_lead_tools_hooks_and_prompt():
+    from meshpipeline.engineer import ws_registry as R
+    R.load_all()
+    names = {s["function"]["name"] for s in R.tools("lead")}
+    assert {"look_sample_points", "propose_study", "study_round", "look_study", "end_study", "plan_region_swarm",
+            "join_reworks"} <= names
+    assert not names & {s["function"]["name"] for s in R.tools("worker")} & {"propose_study", "end_study"}
+    assert R.registered("look_study").lists == frozenset({"talk", "running"})
+    for point in ("turn_context", "turn_end", "study_round_done", "study_ended"):
+        assert any(fn.__module__.endswith("ws_tools.study_lead") for fn in R._ordered(point))
+    assert "STUDIES: A GOAL SEARCHED WITH MANY BUILDS AT ONCE." in R.prompt_text("lead")
+    assert "STUDIES" not in R.prompt_text("worker")

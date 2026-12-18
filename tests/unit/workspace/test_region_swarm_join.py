@@ -10,7 +10,7 @@ import json
 import tarfile
 
 import pytest
-from test_study_lead_fakes import Lead, Session, check
+from test_study_lead_fakes import Lead, check, says
 
 from meshpipeline.artifact_keys import engineer_chat_key
 from meshpipeline.engineer.ws_tools import region_swarm as RT
@@ -22,17 +22,17 @@ FACES = [{"id": "F1", "box_mm": [0, 0, 0, 10, 10, 0], "neighbours": ["F2"]},
 
 
 @pytest.fixture
-def lead():
-    got = Lead()
+def lead(fake_ledger, fake_session, monkeypatch):
+    got = Lead(fake_ledger, fake_session(), monkeypatch)
     buf = io.BytesIO()
     data = json.dumps({"faces": FACES}).encode()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         info = tarfile.TarInfo("scene/scene.json")
         info.size = len(data)
         tar.addfile(info, io.BytesIO(data))
-    got.store.data[engineer_chat_key("s1", "preread.tar.gz")] = buf.getvalue()
-    got.base = got.ledger.add(facts={"cells": 3_000_000, "worst_shape": 0.05, "size_median_mm": 2.0},
-                              checks=[check("Worst shape", "worst_shape", ">=", 0.1, 0.05)], engine="gmsh")
+    got.store.data[engineer_chat_key(got.sid, "preread.tar.gz")] = buf.getvalue()
+    got.base = got.add(facts={"cells": 3_000_000, "worst_shape": 0.05, "size_median_mm": 2.0},
+                       checks=[check("Worst shape", "worst_shape", ">=", 0.1, 0.05)])
     yield got
     got.close()
 
@@ -43,34 +43,34 @@ REGIONS = [{"name": "Flap root", "where": {"faces": ["F1"]}, "note": "slivers at
 
 
 def _clean(lead, n, shape):
-    lead.ledger.finish(n, facts={"cells": 3_000_000, "worst_shape": shape},
+    lead.finish(n, facts={"cells": 3_000_000, "worst_shape": shape},
                        checks=[check("Worst shape", "worst_shape", ">=", 0.1, shape),
                                check("Mesh check errors", "check_errors", "<=", 0, 0)])
 
 
 def test_far_apart_areas_are_tried_at_once_and_joined_by_one_build(lead):
-    s = Session()
+    s = lead.s
     plan = RT.plan_region_swarm(s, {"base": lead.base, "regions": REGIONS, "card_numbers": ["worst_shape"]})
     assert plan["overlaps"] == [] and plan["joining_builds_needed"] == 1
     assert plan["margin_mm"] == 2.0 and plan["margin_from"] == "the base build's median element size"
     sid = plan["study"]
     st = lead.engine.get_study(sid)
     assert st["kind"] == "region_swarm" and st["budget"]["builds"] == 3 and st["status"] == "waiting_proceed"
-    assert lead.registry.cards[-1][1]["title"] == "Start a study?"
+    assert lead.cards[-1]["title"] == "Start a study?"
     # nothing runs before Proceed
-    assert "Proceed" in T.study_round(s.says("ok"), {"why": "trials"})["refused"]
-    trials = T.study_round(s.says("Proceed", {"study": sid}), {"why": "Trying both areas at once"})
+    assert "Proceed" in T.study_round(says(s, "ok"), {"why": "trials"})["refused"]
+    trials = T.study_round(says(s, "Proceed", {"study": sid}), {"why": "Trying both areas at once"})
     assert len(trials["builds"]) == 2
     briefs = lead.engine.briefs[sid][0]
     assert briefs[0]["commands"] == [{"op": "rework", "base": f"#{lead.base}", "tool": "improve_quality",
                                       "where": {"faces": ["F1"]}}]
     assert briefs[1]["commands"] == [] and "Tip" in briefs[1]["note"]
     assert all(b["rework_of"] == lead.base and b["parent"] == lead.base and b["mode"] == "fix" for b in briefs)
-    assert "refused" in T.study_round(s.says("again"), {"why": "trials"})     # (the trials run once)
+    assert "refused" in T.study_round(says(s, "again"), {"why": "trials"})     # (the trials run once)
     t1, t2 = trials["builds"]
     _clean(lead, t1, 0.21)
     _clean(lead, t2, 0.18)
-    joined = RT.join_reworks(s.says("study round"), {
+    joined = RT.join_reworks(says(s, "study round"), {
         "base": lead.base,
         "reworks": [{"region": "Flap root", "build": t1, "tool": "improve_quality", "where": {"faces": ["F1"]}},
                     {"region": "Tip", "build": t2, "tool": "remesh_size", "where": {"faces": ["F9"]},
@@ -89,18 +89,18 @@ def test_far_apart_areas_are_tried_at_once_and_joined_by_one_build(lead):
 
 
 def test_overlapping_areas_are_refused_for_one_build_and_joined_in_order(lead):
-    s = Session()
+    s = lead.s
     regions = [{"name": "Root", "where": {"faces": ["F1"]}}, {"name": "Fillet", "where": {"faces": ["F2"]}}]
     plan = RT.plan_region_swarm(s, {"base": lead.base, "regions": regions, "card_numbers": ["worst_shape"]})
     assert plan["joining_builds_needed"] == 2 and plan["overlaps"][0]["areas"] == ["Root", "Fillet"]
     sid = plan["study"]
     assert lead.engine.get_study(sid)["budget"]["builds"] == 4
-    t1, t2 = T.study_round(s.says("Proceed", {"study": sid}), {"why": "trials"})["builds"]
+    t1, t2 = T.study_round(says(s, "Proceed", {"study": sid}), {"why": "trials"})["builds"]
     _clean(lead, t1, 0.2)
     _clean(lead, t2, 0.2)
     reworks = [{"region": "Root", "build": t1, "tool": "improve_quality", "where": {"faces": ["F1"]}},
                {"region": "Fillet", "build": t2, "tool": "move_nodes", "where": {"faces": ["F2"]}}]
-    s.says("study round")
+    says(s, "study round")
     refused = RT.join_reworks(s, {"base": lead.base, "reworks": reworks})
     assert "cannot go into one joining build" in refused["refused"]
     assert refused["overlaps"][0]["why"].endswith("are faces that share an edge")
@@ -117,12 +117,12 @@ def test_overlapping_areas_are_refused_for_one_build_and_joined_in_order(lead):
 
 
 def test_a_swarm_on_a_build_with_no_mesh_or_no_size_is_refused(lead):
-    s = Session()
-    bad = lead.ledger.add(status="not_delivered")
+    s = lead.s
+    bad = lead.add(status="not_delivered")
     assert "no mesh" in RT.plan_region_swarm(s, {"base": bad, "regions": REGIONS, "card_numbers": []})["refused"]
     assert "no build #999" in RT.plan_region_swarm(s, {"base": 999, "regions": REGIONS,
                                                        "card_numbers": []})["refused"]
-    bare = lead.ledger.add(facts={})
+    bare = lead.add(facts={})
     got = RT.plan_region_swarm(s, {"base": bare, "regions": REGIONS, "card_numbers": []})
     assert "element_mm" in got["refused"]
     got = RT.plan_region_swarm(s, {"base": bare, "regions": [{"name": "a", "where": {}}], "card_numbers": []})

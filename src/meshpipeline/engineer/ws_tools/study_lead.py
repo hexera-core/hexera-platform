@@ -46,7 +46,7 @@ def _run(fn, *args: Any, **kw: Any) -> dict[str, Any]:
     "look_sample_points",
     "A spread-out set of n points over the ranges you would vary (a Latin hypercube, the most spread of many draws). "
     "A fact to choose from, nothing more: use it, change it or ignore it. The same question gives the same points.",
-    {"n": {"type": "integer"}, "vary": {"type": "array", "items": _VARY}}, ["n", "vary"]))
+    {"n": {"type": "integer"}, "vary": {"type": "array", "items": _VARY}}, ["n", "vary"]), lists=("talk", "running"))
 def look_sample_points(session, args: dict[str, Any]) -> dict[str, Any]:
     return _run(lambda: {"points": LEAD.sample_points(args.get("n"), list(args.get("vary") or []))})
 
@@ -114,7 +114,7 @@ def study_round(session, args: dict[str, Any]) -> dict[str, Any]:
     "A study as it stands: its record (aim, limits, vary, budget used, rounds), a round's builds with their numbers, "
     "checks, summaries and pictures (the last round when round is left out), and, as facts, the builds that pass "
     "every check ranked by the aim - or, when none passes, the closest build and what it misses.",
-    {"study": _STUDY, "round": {"type": "integer"}}, []))
+    {"study": _STUDY, "round": {"type": "integer"}}, []), lists=("talk", "running"))
 def look_study(session, args: dict[str, Any]) -> dict[str, Any]:
     def go() -> dict[str, Any]:
         study = LEAD.current_study(str(session.session_id), args.get("study") or None) if args.get("study") \

@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import pytest
-from test_study_lead_fakes import Lead, Session, check
+from test_study_lead_fakes import Lead, check, says
 
 from meshpipeline.application import study_lead as LEAD
 from meshpipeline.application.study_pick import best_by_aim
@@ -27,21 +27,21 @@ def mesher(base, growth):
 
 
 @pytest.fixture
-def lead():
-    got = Lead()
+def lead(fake_ledger, fake_session, monkeypatch):
+    got = Lead(fake_ledger, fake_session(), monkeypatch)
     yield got
     got.close()
 
 
 def _build_round(lead, numbers):
     for n in numbers:
-        brief = lead.ledger.builds[n]["_brief"]
+        brief = lead.engine.brief_of[n]
         cmd = brief["commands"][0]
         if cmd["base_mm"] < 2.2:
-            lead.ledger.finish(n, status="not_delivered", summary="The volume fill ran out of memory.")
+            lead.finish(n, status="not_delivered", summary="The volume fill ran out of memory.")
             continue
         cells, shape, across = mesher(cmd["base_mm"], cmd["growth"])
-        lead.ledger.finish(n, facts={"base_size_mm": cmd["base_mm"], "growth": cmd["growth"], "cells": cells,
+        lead.finish(n, facts={"base_size_mm": cmd["base_mm"], "growth": cmd["growth"], "cells": cells,
                                      "worst_shape": shape, "cells_across_min": across},
                            checks=[check("Cells", "cells", "<=", 20_000_000, cells),
                                    check("Cells across thin walls", "cells_across_min", ">=", 3, across)],
@@ -55,12 +55,12 @@ def _point(base, growth):
 
 
 def test_the_demo_goal_ends_inside_the_budget_on_the_best_passing_build(lead):
-    s = Session()
+    s = lead.s
     study = T.propose_study(s, {"name": "Best shape under 20 M", "aim": AIM, "limits": LIMITS, "vary": VARY,
                                 "worker_mode": "fix", "plan": "A map of 8, then up to 16 more near the best.",
                                 "budget": 24, "card_numbers": ["cells", "worst_shape"]})["study"]
     sample = T.look_sample_points(s, {"n": 8, "vary": VARY})["points"]
-    got = T.study_round(s.says("Proceed", {"study": study}),
+    got = T.study_round(says(s, "Proceed", {"study": study}),
                         {"why": "A map of 8.", "points": [_point(p["base_size_mm"], p["growth"]) for p in sample]})
     step = (1.0, 0.04)
     best_seen, still = None, 0
@@ -69,7 +69,7 @@ def test_the_demo_goal_ends_inside_the_budget_on_the_best_passing_build(lead):
         _build_round(lead, got["builds"])
         LEAD.on_round_done(study, got["round"])
         assert len(lead.woken) == rounds                     # woken once per round
-        ctx = LEAD.turn_context(s.says(lead.woken[-1][1]))
+        ctx = LEAD.turn_context(says(s, lead.woken[-1][1]))
         assert f"round {got['round']}" in ctx
         # the scripted lead reads the same facts the turn input carries
         st = lead.engine.get_study(study)
@@ -83,11 +83,11 @@ def test_the_demo_goal_ends_inside_the_budget_on_the_best_passing_build(lead):
         left = st["budget"]["builds"] - st["budget"]["used"]
         if still >= 2 or left == 0:
             break
-        b = lead.ledger.builds[top["build"]]["facts"]
+        b = lead.facts(top["build"])
         pts = [_point(b["base_size_mm"] + db * step[0], b["growth"] + dg * step[1])
                for db, dg in ((-1, 0), (1, 0), (0, -1), (0, 1), (-0.5, -0.5), (0.5, 0.5))][:min(6, left)]
         step = (step[0] / 2, step[1] / 2)
-        got = T.study_round(s.says("study round"), {"why": f"Searching near #{top['build']}.", "points": pts})
+        got = T.study_round(says(s, "study round"), {"why": f"Searching near #{top['build']}.", "points": pts})
         assert "refused" not in got, got
         rounds += 1
     st = lead.engine.get_study(study)
@@ -95,9 +95,9 @@ def test_the_demo_goal_ends_inside_the_budget_on_the_best_passing_build(lead):
     winner = facts["ranked"][0]["build"]
     end = T.end_study(s, {"best": winner, "why": "Highest worst shape that passes every limit."})
     assert end["best"]["build"] == winner and end["best"]["passes_every_check"]
-    every = [lead.ledger.builds[n] for n in lead.ledger.builds if lead.ledger.builds[n].get("study_id") == study]
-    passing = [b for b in every if b["status"] == "passed" and b["facts"]["cells"] <= 20e6
-               and b["facts"]["cells_across_min"] >= 3]
-    assert winner == max(passing, key=lambda b: b["facts"]["worst_shape"])["number"]
+    every = lead.ledger.list_builds(lead.sid, study_id=study)
+    passing = [b for b in every if b.status == "passed" and b.facts["cells"] <= 20e6
+               and b.facts["cells_across_min"] >= 3]
+    assert winner == max(passing, key=lambda b: b.facts["worst_shape"]).number
     assert lead.engine.get_study(study)["best"]["build"] == winner
     assert end["compare"][0] == winner and len(end["compare"]) == 2
