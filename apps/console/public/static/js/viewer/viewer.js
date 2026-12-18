@@ -14,6 +14,8 @@
 import { esc, fmtBytes } from "../core/format.js";
 import { getSurface } from "../api/endpoints.js";
 import { attachWorkspace } from "./ws_viewer.js";
+// a limit as every screen writes it ("limit 0.10", "limit 70°"): 07's shared rule
+import { fmtValue } from "../workspace/measures/ramp.js";
 import { headers } from "../api/client.js";
 import { acceptMesh } from "./dispute.js";
 import { bindMeshPick } from "./mesh_pick.js";
@@ -1821,12 +1823,11 @@ function initViewer(job,surf,uiCfg){
       return `<div class="v-hist rc-hist" role="group" aria-label="How the ${esc(md.label)} is spread">`
         +`<div class="rc-bars"><div class="hbars${e0>e1?' rev':''}" style="left:${pc(mn).toFixed(2)}%;width:${(pc(mxE)-pc(mn)).toFixed(2)}%">${bars}</div>`
         +`<span class="hl" style="left:${pc(limN).toFixed(2)}%" aria-hidden="true"></span></div>`
-        +`<div class="rc-axis"><span>${esc(nat(lo))}</span><span>limit ${esc(nat(limN))}</span><span>${esc(nat(hi))}${unit01?' ideal':''}</span></div>`
+        +`<div class="rc-axis"><span>${esc(nat(lo))}</span><span>limit ${esc(fmtValue(limN,(md.unit||'').trim()))}</span><span>${esc(nat(hi))}${unit01?' ideal':''}</span></div>`
         // a pressed bar says what it holds here
         +`<p class="hw" aria-live="polite"></p></div>`;}
     // a number to three figures, as the card says its worst ("0.153", "4.2", "171°")
     const three3=(m,v)=>{const u=M[m].unit||'',x=flip(m,v);return (u==='°'?x.toFixed(1):x.toPrecision(3))+u;};
-    const plain=(m,v)=>{const u=M[m].unit||'',x=flip(m,v);return (u==='°'?x.toFixed(0):String(Number(x.toPrecision(3))))+u;};
     function drawCard(m){const sh=document.getElementById('v-shape-'+job);
       if(legend){legend.remove();legend=null;}
       if(!sh)return;
@@ -1835,7 +1836,7 @@ function initViewer(job,surf,uiCfg){
       const n=SPD?SPD.past:(md.n_over||0),noun=String((SPD&&SPD.noun)||NOUN);
       legend=document.createElement('div');legend.className='rp-card';
       legend.innerHTML=`<h3 class="rp-h">${m===SHAPE&&NOUN==='element'?'Element shape':esc(md.label.charAt(0).toUpperCase()+md.label.slice(1))}</h3>`
-        +(md.sizeOnly?'':`<div class="rc-big"><b>${esc(three3(m,md.max||0))}</b><span>${md.low?'worst':'max'} · limit ${esc(plain(m,md.limit))}</span></div>`)
+        +(md.sizeOnly?'':`<div class="rc-big"><b>${esc(three3(m,md.max||0))}</b><span>${md.low?'worst':'max'} · limit ${esc(fmtValue(flip(m,md.limit),(M[m].unit||'').trim()))}</span></div>`)
         +histHtml(m)
         // the count in the mock's words ("18 elements under the limit"); the same number as the Notes row and the hint
         +(md.sizeOnly?'':`<div class="rc-count">`

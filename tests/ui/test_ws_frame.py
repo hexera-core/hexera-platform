@@ -595,3 +595,60 @@ def test_round1_colour_by_is_said_once_and_the_parts_menu_stays_clear_of_the_pan
     finally:
         _unsized(page)
 
+
+
+# ---------------------------------------------------------------- limits, the stand-in card's words, a part with no file
+
+def test_limits_read_as_every_screen_writes_them(page, base_url):
+    """07's rule (measures/ramp.fmtValue): two decimals below 1, "limit 0.10"; the degree sign on the number."""
+    _demo(page, base_url)
+    got = page.evaluate("""(async () => {
+      const rp = await import('/static/js/viewer/result_panel.js');
+      const fea = rp.keyNumbers({ fea: { elements: 1200, check: { rows: [
+        { key: 'fea_min_scaled_jacobian', measured: 0.42, limit: 0.1, ok: true }] }, through_wall: { ok: true, min: 3 } } });
+      const cfd = rp.keyNumbers({ cell_count: 5, quality: { max_non_ortho: 65.4 }, quality_fields: { metrics: {
+        non_ortho: { limit: 70 }, skewness: { max: 2.95, limit: 4, boundary_limit: 20 } } } });
+      const eng = rp.keyNumbers({ fea: { panel: { elements: 10, worst_shape: 0.31, under_floor: 0, floor: 0.1 } } });
+      const sub = (list, k) => (list.find((r) => r.k === k) || {}).sub;
+      const page = document.body.innerText;
+      return { sj: sub(fea, 'Worst scaled Jacobian'), no: sub(cfd, 'Worst non-ortho'), sk: sub(cfd, 'Worst skewness'),
+               floor: sub(eng, 'Worst element'), card: [...document.querySelectorAll('.rc-big span, .rc-axis span')].map((s) => s.textContent),
+               oneDecimal: (page.match(/limit 0\\.\\d(?!\\d)/g) || []) };
+    })()""")
+    assert got["sj"] == "limit 0.10", got
+    assert got["no"] == "limit 70°" and got["sk"] == "limit 4 · 20 at walls", got
+    assert got["floor"].endswith("under 0.10"), got
+    assert got["oneDecimal"] == [], got
+
+
+def test_the_stand_in_card_says_show_in_viewer_as_the_chat_cards_do(page, base_url):
+    _demo(page, base_url)
+    page.evaluate("""(async () => { const r = await import('/static/js/workspace/registry.js');
+      r.emitPush({ status: 'card', card: { kind: 'zz_nobody', ref: 14, title: 'Build #14 · Passed', rows: [],
+                   buttons: ['open_outputs', 'show_in_viewer'] } }); })()""")
+    page.wait_for("!!document.querySelector('.im-card[data-card-kind=\"zz_nobody\"]')", what="the stand-in card")
+    words = page.evaluate("[...document.querySelector('.im-card[data-card-kind=\"zz_nobody\"]').querySelectorAll('button')]"
+                          ".map((b) => b.textContent.trim())")
+    assert "Show in Viewer" in words and "Show in viewer" not in words, words
+
+
+@pytest.mark.parametrize("w,h", [(1440, 900), (1920, 1080)])
+def test_a_part_with_no_file_keeps_the_top_row_and_its_crumbs(page, base_url, w, h):
+    """A run reopened from a part with no CAD file: no file name and no upload button in the bar (composer.js removes
+    it). The bar used to vanish (theme.css) and the conversation ran up over the crumbs (pkg 10's real-data walk)."""
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        page.evaluate("""(() => { const b = document.getElementById('upload-btn'); if (b) b.remove();
+          const l = document.getElementById('file-label'); l.className = ''; l.textContent = ''; return true; })()""")
+        page.settle(0.4)
+        got = page.evaluate("""(() => {
+          const r = (e) => e.getBoundingClientRect();
+          const onTop = (e) => { const b = r(e); const t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            return !!t && (t === e || e.contains(t)); };
+          return { part: onTop(document.querySelector('.ws-top .ws-cr-part')), toggle: onTop(document.getElementById('wb-toggle')),
+                   stageTop: r(document.getElementById('stage')).top };
+        })()""")
+        assert got["part"] and got["toggle"] and got["stageTop"] >= 44, (w, got)
+    finally:
+        _unsized(page)

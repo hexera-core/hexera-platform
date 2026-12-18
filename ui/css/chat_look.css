@@ -102,7 +102,9 @@
 
 /* nothing above the messages: the file name is in the top row's crumbs, the bar keeps only the fold, quiet, at the
    top left; the crumbs follow it */
-#app.wb.ws-app>#upload-bar{border-bottom:0;pointer-events:none}
+/* the bar stays even with no file name and no upload button in it (a run reopened from a part with no CAD file): it is
+   the top row's room and it holds the fold; without it the conversation ran up over the crumbs */
+#app.wb.ws-app>#upload-bar{display:flex!important;min-height:44px;border-bottom:0;pointer-events:none}
 #app.wb.ws-app>#upload-bar>#file-label,#app.wb.ws-app>#upload-bar>#upload-btn{display:none!important}
 #app.wb.ws-app>#upload-bar>#wb-toggle{order:-1;margin:0 0 0 -4px;pointer-events:auto;color:var(--text-faint);
   background:transparent}

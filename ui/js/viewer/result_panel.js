@@ -4,6 +4,8 @@
 import { esc, fmtBytes, sigHalfUp } from "../core/format.js";
 import { downloadAttrs } from "../render/download.js";
 import { roundNumbers, asksWords } from "../render/outcome.js";
+// a limit as every screen writes it (two decimals below 1, "limit 0.10"; a degree sign on the number): 07's rule
+import { fmtValue } from "../workspace/measures/ramp.js";
 
 /* an attribute value: esc() leaves quotes alone */
 const attr = (s) => esc(s).replace(/"/g, "&quot;");
@@ -134,7 +136,7 @@ export function keyNumbers(surf = {}, opts = {}) {
     // the figure and the limit the check holds it to (an engineer knows a perfect element is 1)
     if (sj && typeof sj.measured === "number")
       out.push({ k: WORST_ELEMENT[sj.key], v: three(sj.measured),
-                 sub: `limit ${three(sj.limit)}`, title: "1 is a perfect element", bad: sj.ok === false });
+                 sub: `limit ${fmtValue(sj.limit)}`, title: "1 is a perfect element", bad: sj.ok === false });
     const tw = fea.through_wall || {};
     // the thinnest wall in elements across it, two figures ("2.6", "0.86" elements across, never "All 2.56+ across")
     if (tw.ok) out.push({ k: "Thinnest wall", v: tw.min != null ? wallCount(tw.min) : "OK",
@@ -147,7 +149,7 @@ export function keyNumbers(surf = {}, opts = {}) {
     const over = typeof lim === "number" && q.max_non_ortho > lim;
     // just over its limit reads as over: "65.01°", never "65°" beside "limit 65°"
     const v = over && three(q.max_non_ortho) === three(lim) ? Number(q.max_non_ortho.toFixed(2)) : three(q.max_non_ortho);
-    out.push({ k: "Worst non-ortho", v: `${v}°`, sub: typeof lim === "number" ? `limit ${three(lim)}°` : "", bad: over });
+    out.push({ k: "Worst non-ortho", v: `${v}°`, sub: typeof lim === "number" ? `limit ${fmtValue(lim, "°")}` : "", bad: over });
     const sk = skewOf(surf);
     if (sk) out.push({ k: "Worst skewness", v: three(sk.max), sub: sk.limitWords, bad: sk.over > 0 });
   }
@@ -168,7 +170,7 @@ function engineerNumbers(p = {}, opts = {}) {
   // the node count, beside the elements (the approved mock, 16 Dec)
   if (Number(p.nodes) > 0) out.push({ k: "Nodes", v: Number(p.nodes).toLocaleString("en-US") });
   if (typeof p.worst_shape === "number") {
-    const under = Number(p.under_floor || 0), floor = three(p.floor || 0.1);
+    const under = Number(p.under_floor || 0), floor = fmtValue(p.floor || 0.1);
     out.push({ k: "Worst element", v: three(p.worst_shape), title: "gmsh minSICN: 1 is a perfect element",
                sub: `1 is perfect · ${under ? under.toLocaleString("en-US") : "none"} under ${floor}`,
                bad: under > 0 });
@@ -192,7 +194,7 @@ function skewOf(surf = {}) {
   const max = typeof s.max === "number" ? s.max : q.max_skewness;
   if (typeof max !== "number") return null;
   const lim = typeof s.limit === "number" ? s.limit : null, wall = typeof s.boundary_limit === "number" ? s.boundary_limit : null;
-  const limitWords = lim == null ? "" : wall != null && wall !== lim ? `limit ${three(lim)} · ${three(wall)} at walls` : `limit ${three(lim)}`;
+  const limitWords = lim == null ? "" : wall != null && wall !== lim ? `limit ${fmtValue(lim)} · ${fmtValue(wall)} at walls` : `limit ${fmtValue(lim)}`;
   return { max, lim, wall, over: Number(s.n_over) || 0, limitWords };
 }
 
