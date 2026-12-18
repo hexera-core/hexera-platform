@@ -372,6 +372,27 @@ def cfd_export_plan(job_id: uuid.UUID, workspace: Path) -> list[_Planned]:
     return out
 
 
+def plan_artifacts(job_id: uuid.UUID, workspace: Path, scratch: list[Path], engine: str) -> list[_Planned]:
+    """The delivery plan of a finished workspace - what upload_job_artifacts uploads - for a delivery that registers
+    no job rows (a study build, application/study_workers.keep_outputs). `scratch` collects the files it wrote."""
+    return _build_plan(job_id, Path(workspace), scratch, engine)
+
+
+def upload_planned(store, p: _Planned, *, scratch_dir: Path):
+    """One planned artifact uploaded and checked as upload_job_artifacts does it (a streamed one from the exchange
+    bucket, RUN-7); an object that fails the check is deleted and the upload raises."""
+    stored = (_upload_streamed(store, p, scratch_dir=scratch_dir) if p.chunks is not None
+              else store.upload_file(local_path=p.local_path, object_key=p.object_key, content_type=p.content_type))
+    bad = _verify_streamed(store, stored, p) if p.chunks is not None else _verify_integrity(stored, p.local_path)
+    if bad:
+        try:
+            store.delete_object(object_key=stored.object_key)
+        except Exception:  # noqa: BLE001 - a stray object is the store's to sweep
+            logger.warning("artifact_uploader: %s not deleted after a failed check", stored.object_key)
+        raise RequiredArtifactDeliveryError(f"{p.artifact_type.value} failed its integrity check: {bad}")
+    return stored
+
+
 def _build_plan(job_id: uuid.UUID, workspace: Path, scratch: list[Path],
                 engine: str) -> list[_Planned]:
     plan: list[_Planned] = []
