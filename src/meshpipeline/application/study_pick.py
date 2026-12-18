@@ -105,6 +105,13 @@ def _aim_value(b: dict[str, Any], aim: dict[str, Any]) -> float | None:
     return _num((b.get("facts") or {}).get(str(aim.get("field") or "")))
 
 
+def tie_order(value: float, cells: float | None, build: int | None, better_high: bool = True) -> tuple:
+    """THE ORDER OF PASSING BUILDS, the one rule every view of a study's best uses (the lead's facts, the study's best,
+    the plot card's "Best" point): the better aim value first; on an EQUAL aim value, fewer cells first (a build with
+    no cell count measured after those with one); then the newer build (the higher build number) first."""
+    return (-value if better_high else value, cells if cells is not None else float("inf"), -(build or 0))
+
+
 def best_by_aim(builds: list[Any], aim: Any, limits: list[Any] | None = None,
                 numbers: list[str] | None = None) -> dict[str, Any]:
     """THE FACTS THE LEAD PICKS FROM. Of `builds`:
@@ -141,13 +148,15 @@ def best_by_aim(builds: list[Any], aim: Any, limits: list[Any] | None = None,
                 no_aim.append(b.get("number"))
                 continue
             ranked.append({"build": b.get("number"), **({"value": value} if value is not None else {}),
-                           "numbers": shown})
+                           "numbers": shown, "_cells": _num(facts.get("cells"))})
         else:
             failing.append((b, {"build": b.get("number"), "failed": j["failed"], "not_measured": j["not_measured"],
                                 **({"value": value} if value is not None else {}), "numbers": shown,
                                 "_miss": j["miss"]}))
     if a:
-        ranked.sort(key=lambda r: (-r["value"] if better_high else r["value"], r["build"] or 0))
+        ranked.sort(key=lambda r: tie_order(r["value"], r["_cells"], r["build"], better_high))
+    for r in ranked:
+        r.pop("_cells", None)
     out: dict[str, Any] = {"ranked": ranked, "near_best": [], "closest": None, "aim_not_measured": no_aim,
                            "not_delivered": not_delivered, "building": building}
     tol = _num(a.get("tolerance")) if a else None
@@ -166,4 +175,4 @@ def best_by_aim(builds: list[Any], aim: Any, limits: list[Any] | None = None,
     return out
 
 
-__all__ = ["DELIVERED", "as_dict", "best_by_aim", "judge", "meets", "miss"]
+__all__ = ["DELIVERED", "as_dict", "best_by_aim", "judge", "meets", "miss", "tie_order"]
