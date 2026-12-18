@@ -46,9 +46,11 @@ const said = (n) => n.toLocaleString("en-US");
  *  bar counted without that says only how many faces stand out. */
 function litWords({ count, seen, noun }, faces) {
   if (typeof seen === "number" && (faces > 0) === (seen > 0)) {
+    // "128 elements · 96 are inside the part, not on the surface": how many the bar holds, then the ones that cannot be shown
     const all = `${said(count)} ${noun}${count === 1 ? "" : "s"}`;
-    if (!seen) return count === 1 ? `the ${noun} is inside, so it cannot be shown` : `all ${said(count)} are inside, so none can be shown`;
-    return seen >= count ? all : `${said(count - seen)} of ${said(count)} are inside`;
+    if (!seen) return `${all} · ${count === 1 ? "it is" : "all are"} inside the part, none on the surface`;
+    const hid = count - seen;
+    return seen >= count ? all : `${all} · ${said(hid)} ${hid === 1 ? "is" : "are"} inside the part, not on the surface`;
   }
   return faces ? `${said(faces)} face${faces === 1 ? "" : "s"} on the surface` : "none on the surface, so none can be shown";
 }

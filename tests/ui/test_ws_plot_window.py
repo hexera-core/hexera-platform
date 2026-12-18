@@ -469,8 +469,9 @@ def test_a_bar_lights_its_faces_on_the_viewer_and_the_cross_puts_the_mesh_back(l
     })()""".replace("__PRELUDE__", PRELUDE))
     assert got["early"] == 0
     # the elements inside the part are said: they cannot be shown
-    assert got["inside"] == ["Element shape 0.10 to 0.20: 12 of 40 are inside", "Element shape 0.10 to 0.20: 40 elements",
-                             "Element shape 0.50 to 0.60: all 40 are inside, so none can be shown"], got
+    assert got["inside"] == ["Element shape 0.10 to 0.20: 40 elements \u00b7 12 are inside the part, not on the surface",
+                             "Element shape 0.10 to 0.20: 40 elements",
+                             "Element shape 0.50 to 0.60: 40 elements \u00b7 all are inside the part, none on the surface"], got
     assert got["first"] == "Element shape 0.10 to 0.20: 2 faces on the surface", got
     assert got["sel"] == [[1, 2], [0, 1, 2], [1], None, None, [1, 2], None], got
     assert got["size"] == "Element size 2 to 3 mm: 1 face on the surface", got
