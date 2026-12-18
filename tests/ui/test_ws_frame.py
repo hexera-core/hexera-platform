@@ -457,10 +457,13 @@ def test_round2_new_lines_and_streamed_words_keep_the_bottom_in_view(page, base_
         # a long conversation has a scrollbar: the box still lines up with the column
         al = page.evaluate(_ALIGN)
         assert abs(al["left"]) <= 1 and abs(al["right"]) <= 1, al
-        assert page.evaluate(_WHERE)["gap"] <= 2
+        # (the bottom within a moment: a part drawn late widens the see-through chat's margin and the text reflows; the
+        # page follows it on the next frame)
+        _at_bottom = "(() => { const s = document.querySelector('#stage > .scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight <= 2; })()"
+        page.wait_for(_at_bottom, timeout=2, what="the bottom in view")
         page.evaluate("window.__S.chat('assistant', 'One more.'); true")
         page.settle(0.2)
-        assert page.evaluate(_WHERE)["gap"] <= 2, "a new message left the bottom"
+        page.wait_for(_at_bottom, timeout=2, what="a new message kept at the bottom")
         # a reply streamed word by word into its message
         page.evaluate("""(async () => { const g = window.__S.chat('assistant', 'Streaming');
           const t = (g && g.querySelector('.txt, .bubble, p')) || g || document.querySelector('#cc > :last-child');
@@ -1231,4 +1234,77 @@ def test_the_chat_is_see_through_once_a_part_is_shown(page, base_url, w, h):
         assert_clean(page, "the see-through chat")
     finally:
         page.evaluate("localStorage.removeItem('hexera.chat.width'); true")
+        _unsized(page)
+
+
+def test_a_run_opus_started_from_a_typed_yes_opens_once(page, base_url):
+    """Pkg 05, 6ba088008: a typed yes to the plan makes Opus start the run; the reply's poll names it (job_id, done:
+    true). It opens as after Proceed - on a reload (the reply resumed) and live - and never twice: a later poll naming
+    the same run, or a second wait on the same reply, opens nothing."""
+    from test_run_in_chat import _history, _job, _stub
+    job, session = "rb-yes", "rb-yes-sess"
+    said = [{"role": "user", "content": "static stress", "job_id": job}, {"role": "user", "content": "looks good"}]
+    hist = {**_history(session, said), "job_id": None, "last_job_id": job, "engineer_reply": "rk-yes"}
+    cfg = {"jobs": {job: _job(job, session, status="succeeded"), "rb-next": _job("rb-next", session),
+                    "rb-third": _job("rb-third", session)},
+           "history": {session: hist}, "replies": []}
+    poll = r"""(() => { const real = window.fetch.bind(window); window.__asked = {};
+      const J = (o) => Promise.resolve(new Response(JSON.stringify(o), {status: 200, headers: {'Content-Type': 'application/json'}}));
+      window.fetch = (u, o) => { const m = String(u).match(/\/api\/v1\/chat\/engineer\/rb-yes-sess\/([\w-]+)$/);
+        if (!m) return real(u, o);
+        const k = m[1], n = window.__asked[k] = (window.__asked[k] || 0) + 1;
+        if (k === 'rk-yes') return J(n < 2 ? {status: 'working'}
+          : n === 2 ? {status: 'done', reply: 'Starting the mesh now.', done: true, job_id: 'rb-next', followup: 'waiting'}
+          : {status: 'done', reply: 'Starting the mesh now.', done: true, job_id: 'rb-next', followup: null});
+        if (k === 'rk-third') return J({status: 'done', reply: 'One more, as you asked.', followup: {job_id: 'rb-third'}});
+        return J({status: 'gone'}); }; })();"""
+    ids = [page._send("Page.addScriptToEvaluateOnNewDocument", {"source": _stub(cfg)})["identifier"],
+           page._send("Page.addScriptToEvaluateOnNewDocument", {"source": poll})["identifier"]]
+    run_now = "window.__st.jobId()"
+    try:
+        page.open(f"{base_url}/ui?job={job}", ready="!!document.querySelector('#cc .proc')")
+        page.evaluate("(async () => { window.__st = (await import('/static/js/core/state.js')).get; return true; })()")
+        page.wait_for("window.__st.jobId() === 'rb-next'", timeout=40,
+                      what="the run Opus started, opened from the resumed reply")
+        page.wait_for("(window.__asked['rk-yes'] || 0) >= 3", timeout=40, what="the poll asked again")
+        page.settle(1.0)
+        boxes = page.evaluate("document.querySelectorAll('#cc .proc').length")
+        assert boxes == 2, boxes                                  # the finished run's box and the new run's: once
+        assert page.evaluate("document.getElementById('cc').innerText.includes('Starting the mesh now.')")
+        # live: a reply whose followup names a run (no change_of) opens it; the same reply waited on again opens nothing
+        page.evaluate("""(async () => { const c = await import('/static/js/shell/composer.js');
+          c.resumeEngineerReply('rb-yes-sess', 'rk-third'); return true; })()""")
+        page.wait_for("window.__st.jobId() === 'rb-third'", timeout=40,
+                      what="the run a followup named")
+        page.settle(0.5)
+        page.evaluate("""(async () => { const c = await import('/static/js/shell/composer.js');
+          c.resumeEngineerReply('rb-yes-sess', 'rk-third'); return true; })()""")
+        page.wait_for("(window.__asked['rk-third'] || 0) >= 2", timeout=40, what="the second wait")
+        page.settle(1.0)
+        assert page.evaluate("document.querySelectorAll('#cc .proc').length") == 3
+        assert page.evaluate(run_now) == "rb-third"
+    finally:
+        for i in ids:
+            page._send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": i})
+
+
+def test_the_bottom_stays_in_view_when_the_veil_comes_and_goes(page, base_url):
+    """The see-through chat's wider right margin comes in when a part is drawn: the text reflows taller with no new
+    message. A reader at the bottom stays at the bottom (the browser's own scroll anchoring must not move them)."""
+    try:
+        _long_chat(page, base_url)
+        # (the page's own pinning, as after a new line: a scroll the test made would read as the reader's)
+        page.evaluate("window.__S.scrollBottom(true); true")
+        page.settle(0.4)
+        assert page.evaluate(_WHERE)["gap"] <= 2
+        for _ in range(3):
+            page.evaluate("""(() => { const wb = document.getElementById('workbench');
+              window.__tv = [...wb.querySelectorAll(':scope > .viewer')]; window.__tv.forEach((v) => v.remove()); return true; })()""")
+            page.settle(0.3)
+            off = page.evaluate(_WHERE)
+            page.evaluate("(() => { const wb = document.getElementById('workbench'); window.__tv.forEach((v) => wb.appendChild(v)); return true; })()")
+            page.settle(0.3)
+            on = page.evaluate(_WHERE)
+            assert off["gap"] <= 2 and on["gap"] <= 2 and not on["latest"], (off, on)
+    finally:
         _unsized(page)

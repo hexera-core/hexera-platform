@@ -348,6 +348,18 @@ function openTurn() {
     if (!_turnsOpen) wsReg.setTurnState("idle");
   };
 }
+/* A RUN OPUS STARTED (pkg 05, 6ba088008): a typed yes to its plan makes Opus start the run, and the reply's poll names
+   it (job_id, done). It opens exactly as after Proceed (main.js attachJob) - once: a run already this page's, or one
+   opened before from this poll, a later poll of it or a reload's, is not opened again. */
+const _runsOpened = new Set();
+function openStartedRun(id) {
+  const k = String(id || "");
+  if (!k || _runsOpened.has(k) || k === String(getState.jobId() || "")) return false;
+  _runsOpened.add(k);
+  deps.onJobStarted(k);
+  return true;
+}
+
 function engineerLater(sessionId, key, waiting) {
   const t0 = Date.now();
   let said = false, timer = null, live = false, asking = false;
@@ -376,11 +388,13 @@ function engineerLater(sessionId, key, waiting) {
         }
         if (got.brief) deps.brief(got.brief);
       }
+      if (got.done && got.job_id) openStartedRun(got.job_id);
       const f = got.followup;
       if (f === "waiting") { again(FOLLOW_UP_POLL_MS); return; }
       if (f && typeof f === "object") {
         if (f.line) deps.chat("assistant", f.line);
         if (f.job_id && f.change_of) deps.onChangeStarted(f.change_of, f.job_id, { sessionId });
+        else if (f.job_id) openStartedRun(f.job_id);
       }
       end();
       return;
