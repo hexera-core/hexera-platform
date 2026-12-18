@@ -175,3 +175,62 @@ def test_a_live_turn_reads_steps_then_cards_then_words_and_each_card_once(page, 
     assert_clean(page, "a live turn with a card and a view")
     if FEATURE_SHOTS:
         _shots(page, "flow_turn")
+
+
+def test_the_small_crosses_are_drawn_not_typed_so_no_fallback_font_shows(page, base_url):
+    _open(page, base_url)
+    got = page.evaluate("""(() => {
+      const host = document.getElementById('input-bar') || document.body;
+      return ['box-chip-x', 'wsx-unqueue'].map((cls) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.textContent = '\u2715';
+        host.appendChild(b);
+        const cs = getComputedStyle(b), a = getComputedStyle(b, '::before'), z = getComputedStyle(b, '::after');
+        const r = { family: cs.fontFamily, size: cs.fontSize, bar: a.width, cross: a.transform !== z.transform,
+                    width: b.getBoundingClientRect().width };
+        b.remove(); return r; }); })()""")
+    for one in got:
+        assert one["family"].lstrip('"').startswith("Geist") and one["size"] == "0px"
+        assert one["bar"] == "9px" and one["cross"] and one["width"] >= 16
+
+
+FOLD_WORDS = "compare #6 and #9 at the root\nthen plot worst shape against base size\nand keep the y+ estimate under 1"
+
+
+def test_a_card_that_lands_while_words_sit_in_the_box_is_in_view(page, base_url):
+    """pkg 10, round 1: a card that came while text sat in the box stayed below the fold. The reader is at the newest
+    line, types three lines (the box grows), and a build card and a "Start a study?" card land: both are fully in
+    view, Proceed included."""
+    _open(page, base_url)
+    build = json.loads((FIX / "push_card.json").read_text())
+    for w in (1280, 1440):
+        # the card pkg 10 saw hidden: "Start a study?" with its Proceed (08's card push), a study of its own each time
+        ask = {"status": "card", "card": {"kind": "study", "ref": f"st_fold_{w}", "title": "Start a study?", "rows": [
+            ["Aim", "Worst shape, as high as possible"], ["Limits", "Cells ≤ 20 M · y+ estimate ≤ 1"],
+            ["Vary", "Base size 2–8 mm · Growth 1.1–1.3"], ["Budget", "8 builds · about 40 min (8 at once)"]],
+            "more": 0, "buttons": ["proceed"]}}
+        events = [{**build, "card": {**build["card"], "ref": 140 + w}}, ask]
+        page._send("Emulation.setDeviceMetricsOverride", {"width": w, "height": 900, "deviceScaleFactor": 1,
+                                                          "mobile": False})
+        page.settle(0.3)
+        got = page.evaluate(f"""(async () => {{
+          const {{ play }} = await import('/static/js/api/mock_push.js');
+          const s = document.querySelector('#stage > .scroll'), box = document.getElementById('chat-input');
+          s.scrollTop = s.scrollHeight; await new Promise((r) => setTimeout(r, 120));
+          box.disabled = false; box.focus(); box.value = {json.dumps(FOLD_WORDS)};
+          box.dispatchEvent(new Event('input', {{bubbles: true}}));
+          await new Promise((r) => setTimeout(r, 120));
+          const before = document.getElementById('cc').children.length;
+          await play({json.dumps(events)}, {{gapMs: 30}});
+          await new Promise((r) => setTimeout(r, 400));
+          const view = s.getBoundingClientRect();
+          const added = [...document.getElementById('cc').children].slice(before).filter((e) => e.checkVisibility());
+          const go = [...document.querySelectorAll('#cc button')].filter((b) => /Proceed/.test(b.textContent)).at(-1);
+          const gr = go && go.getBoundingClientRect();
+          return {{ added: added.length, words: box.value === {json.dumps(FOLD_WORDS)},
+            proceed: Boolean(gr && gr.height > 0 && gr.bottom <= view.bottom + 1 && gr.top >= view.top - 1),
+            out: added.map((e) => e.getBoundingClientRect()).filter((r) => r.bottom > view.bottom + 1 || r.top < view.top - 1).length }};
+        }})()""")
+        assert got["added"] >= 2 and got["words"] and got["proceed"], f"{w} px: {got}"
+        assert got["out"] == 0, f"{w} px: {got}"
+    page._send("Emulation.clearDeviceMetricsOverride", {})
+
