@@ -127,3 +127,31 @@ def test_checks_at_each_width(live, width):
       return [...document.querySelectorAll('.ws-chk-r, .ws-chk-h')].filter((e) => { const r = e.getBoundingClientRect();
         return r.left < w.left - 1 || r.right > w.right + 1; }).length; })()""")
     assert over == 0
+
+
+def test_the_window_waits_for_its_stylesheet_and_never_shows_unstyled(live):
+    # Integration, 18 Dec: in a full run the failed row read as plain text - ws_checks.css had not arrived. Here the
+    # sheet is held back 600 ms on purpose: the box stays hidden and show() settles only once the sheet is in
+    open_stage(live, 1440)
+    got = live.evaluate(f"""(async () => {{
+      const {{ install }} = await import('/static/js/workspace/checks/install.js?slow');
+      const reg = {{...window.__reg, css: (h) => {{ const l = document.createElement('link'); l.rel = 'stylesheet';
+        document.head.appendChild(l); setTimeout(() => {{ l.href = h + '?slow'; }}, 600); return l; }}}};
+      const api = {{getBuild: async () => ({js({"number": 6, "status": "notes", "checks": CHECKS})}),
+                   fields: async () => ({{fields: {js(FIELDS)}}})}};
+      const w = install(reg, api), el = document.getElementById('ws07-win');
+      w.mount(el, {{sid: 's1'}});
+      let settled = false;
+      const shown = w.show({{build: 6}}, {{sid: 's1'}}).then(() => {{ settled = true; }});
+      await new Promise((r) => setTimeout(r, 200));
+      const early = {{hidden: getComputedStyle(el).visibility, settled}};
+      const t0 = performance.now();
+      await shown;
+      const r = document.querySelector('.ws-chk-r.is-failed');
+      return {{early, waited: performance.now() - t0 > 250, after: getComputedStyle(el).visibility,
+               bg: r ? getComputedStyle(r).backgroundColor : null}};
+    }})()""", timeout=30)
+    assert got["early"] == {"hidden": "hidden", "settled": False}, got
+    assert got["waited"] and got["after"] == "visible", got
+    assert got["bg"] and got["bg"] != "rgba(0, 0, 0, 0)", got
+    assert_clean(live, "the checks window with a slow stylesheet")
