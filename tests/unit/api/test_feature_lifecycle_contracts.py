@@ -253,6 +253,13 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/parts/{sid}/studies/{study_id}"),
         ("POST", "/api/v1/parts/{sid}/studies/{study_id}/stop"),
         ("GET", "/api/v1/parts/{sid}/studies/{study_id}/builds/{build}/pictures/{name}"),
+        # workspace versions (package 06): a part's versions, one version, the diff with an earlier one, a fresh
+        # bundle link, and the soft delete
+        ("GET", "/api/v1/parts/{sid}/versions"),
+        ("GET", "/api/v1/versions/{version_id}"),
+        ("GET", "/api/v1/versions/{version_id}/diff"),
+        ("GET", "/api/v1/versions/{version_id}/bundle"),
+        ("DELETE", "/api/v1/versions/{version_id}"),
         # THE DATA-SUBJECT ROUTES (docs/compliance/dsar-runbook.md). Console session only - an API
         # key is refused both - because a leaked key must not export a tenant wholesale or erase it.
         ("GET", "/api/v1/account/export"),       # everything held about the caller, one JSON file
