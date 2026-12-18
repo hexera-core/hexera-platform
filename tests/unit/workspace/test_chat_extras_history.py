@@ -152,3 +152,20 @@ def test_a_swarm_cards_round_and_a_compare_cards_pictures_stay_in_the_history(CX
     assert kept[0]["round"] == 2 and "pictures" not in kept[0]
     assert kept[1]["pictures"] == compare["pictures"] and "round" not in kept[1]
     assert len(kept) == 2
+
+
+def test_what_opus_showed_stays_with_its_reply_for_the_viewer_card(CX, fixtures_dir):
+    import json
+    show = json.loads((fixtures_dir / "push_view.json").read_text())["show"]
+    CX.keep_view(SID, show)                                      # no turn running: not kept
+    CX.begin_turn(SID, "k1")
+    CX.keep_view(SID, show)
+    CX.keep_view(SID, {"window": "nowhere", "builds": [3]})      # not the contract's: dropped
+    CX.keep_view(SID, {**show, "secret": "dropped"})            # a field the contract lacks: the field goes
+    CX.end_turn(SID, "k1")
+    views = CX.for_reply(SID, "k1")["views"]
+    assert views == [{"window": "viewer", "builds": [14], "colour_by": "y_plus_est", "range": [0, 1.5],
+                      "parts": ["Wing"]}] * 2
+    CX.begin_turn(SID, "k2")
+    CX.end_turn(SID, "k2")
+    assert "views" not in CX.for_reply(SID, "k2")                # a turn that showed nothing carries no list
