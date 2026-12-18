@@ -30,7 +30,8 @@ import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
 import { KEPT_TOKEN, attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
 import { mountCanvas } from "./scene/canvas.js";
-import { aspectOf, fitBounds } from "./scene/fit.js";
+import { fitBounds } from "./scene/fit.js";
+import { keepGap } from "./scene/gap.js";
 import { makeOverlay } from "./scene/overlay.js";
 import { makeMarks } from "./scene/marks.js";
 // the intake keeps ONE viewer: the stage takes the workbench through it and stays, settled, once answered
@@ -636,8 +637,10 @@ function initScene(sessionId, box, surf, p) {
   // the stage is appended, so the first fit is made against a placeholder box; every size change
   // until the user has moved the camera re-fits, and after that only "Fit" does.
   // The whole part on screen with a margin, for the canvas's real shape (scene/fit.js).
+  // (the see-through chat lies over the canvas's left once the part is shown: the part is framed in the room beside it)
+  const gap = keepGap(host, cam, apiRW, () => rw.render());
   function fit() {
-    if (!fitBounds(cam, frame, aspectOf(apiRW))) ren.resetCamera(frame);
+    if (!fitBounds(cam, frame, gap.aspect())) ren.resetCamera(frame);
     ren.resetCameraClippingRange();
     rw.render(); }
   /* THE OPENING VIEW: the drawing-office three-quarter view, framed on the part, with the axis the
@@ -2104,8 +2107,9 @@ function initThermalScene(sessionId, box, surf, t, panel) {
   }
 
   /* THE CAMERA - the three-quarter view framed on the parts, re-fitted as the canvas settles */
+  const gap = keepGap(host, cam, apiRW, () => rw.render());   // (beside the see-through chat, as the flow stage)
   function fit() {
-    if (!fitBounds(cam, partBounds, aspectOf(apiRW))) ren.resetCamera(partBounds);
+    if (!fitBounds(cam, partBounds, gap.aspect())) ren.resetCamera(partBounds);
     ren.resetCameraClippingRange();
     rw.render(); }
   const upSel = box.querySelector("#gs-up-" + sessionId);

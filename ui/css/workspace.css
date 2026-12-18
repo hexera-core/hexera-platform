@@ -267,6 +267,40 @@ a.ws-cr:hover{color:var(--text)}
 }
 @media(max-width:900px){.ws-chat-edge{display:none!important}}
 
+/* ============================== THE SEE-THROUGH CHAT (Areen, 18 Dec, images/28.webp) ================================ */
+/* "keep it see thru from now on... when the CAD renders, from there on make it what u see in the pic": before a part is
+   shown the chat is the page's own solid colour (chat_look.css); from the moment a part is drawn - the CAD stage, a run,
+   its result - the 3D canvas runs under the chat and a dark veil lies behind the conversation, thinning towards the
+   chat's right edge. The text keeps 4.5:1 over the brightest part behind it (test_ws_frame measures it on a white part):
+   the veil is dense where the words are and clears only in the column's right margin (56 px, the box's too, so the
+   box still lines up with the turns). A window (Plot, Checks, Compare)
+   runs its own background under the same veil. The part is framed in the room beside the chat (viewer/scene/gap.js). */
+@media(min-width:901px){
+  #app.wb.ws-app{--ws-veil:rgba(12,12,12,.955);--ws-veil-edge:rgba(12,12,12,.42);--ws-veil-fade:56px}
+  #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas)>:is(#stage,#input-bar),
+  #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>:is(#stage,#input-bar){position:relative;z-index:2;border-right:0!important;box-shadow:none!important;
+    background:linear-gradient(90deg,var(--ws-veil) 0,var(--ws-veil) calc(100% - var(--ws-veil-fade)),var(--ws-veil-edge) 100%)!important;
+    backdrop-filter:blur(18px) saturate(1.1);-webkit-backdrop-filter:blur(18px) saturate(1.1)}
+  #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas)>#stage .chat-col,#app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>#stage .chat-col{padding-right:var(--ws-veil-fade);
+    max-width:calc(var(--chat-col) + 20px + var(--ws-veil-fade))}
+  #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas)>#input-bar,#app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>#input-bar{padding-right:calc(var(--ws-veil-fade) + var(--cc-gutter, 0px))}
+  /* the CAD stage: the canvas runs under the chat too (the mesh view already does, refit.css); the crumbs ride the
+     chat's top row after the fold, as on the mesh view */
+  #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>#workbench{grid-column:1/-1;grid-row:2/-1}
+  #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>#upload-bar{z-index:2}
+  #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas) #workbench>.ws-top{left:52px}
+  .shell--hidden #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas) #workbench>.ws-top{left:84px}
+  #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas) #workbench>.viewer:is(.gc-stage,.tm-stage){--rf-l:var(--chat-w)}
+  #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas) #workbench>.viewer:is(.gc-stage,.tm-stage) .vt{left:calc(var(--rf-l) + (100% - var(--rf-l)) / 2);max-width:calc(100% - var(--rf-l) - 16px);flex-wrap:wrap;
+    justify-content:center;row-gap:2px}
+  #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas) #workbench>.viewer:is(.gc-stage,.tm-stage) :is(.v-hint,.gs-legend){left:calc(var(--rf-l) + 12px)}
+  /* a card keeps its own subtle fill: a light lift over the veil, not a solid block (a solid one read as a hole on a
+     light part) */
+  #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas) #cc .im-card.ws-card,#app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas) #cc .im-card.ws-card{background:color-mix(in srgb,var(--text) 2.5%,transparent)}
+  /* a window's own background runs under the veil; its contents start where the chat ends */
+  #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas) #workbench>.ws-pane,#app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas) #workbench>.ws-pane{margin-left:0;padding-left:var(--chat-w)}
+}
+
 /* ============================== a replaced card offers nothing to press (the one-card rule, pkg 05) =================== */
 /* (02 gives it its grey look in ws_chat.css; buttons a package adds to it after it is drawn go too) */
 #cc [data-card-state="replaced"] :is(button,[data-button],.ws-proceed,a.ws-link){display:none!important}
