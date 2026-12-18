@@ -90,7 +90,10 @@ def test_structured_parts_and_faces_only_where_they_can_be(tmp_path):
 def test_small_features_are_read_against_the_part_size(tmp_path):
     res, rows, _f = _build(tmp_path, SP.bracket_with_holes(tmp_path),
                            [SIZE, {"id": "C2", "op": "small_features", "merge": True, "size": True}])
-    assert rows["C2"]["done"] and "tiny face" in rows["C2"]["note"] and "short edge" in rows["C2"]["note"]
+    note = rows["C2"]["note"]
+    assert "tiny face" in note and "short edge" in note
+    # done only when it changed the build (clean-out E1); a bracket with nothing that small says so
+    assert rows["C2"]["done"] is (not note.startswith("not applied"))
 
 
 def test_a_reworked_area_changes_and_the_rest_is_kept(tmp_path):
@@ -166,3 +169,13 @@ def test_faces_meshed_as_one_only_when_they_touch():
         assert rows["C8"]["done"]
     finally:
         gmsh.finalize()
+
+
+def test_small_features_that_change_nothing_are_not_done_and_say_why(tmp_path):
+    # clean-out E1 (live job 0402ab09): "0 tiny face(s) meshed with a neighbour" came back done: True
+    res, rows, _f = _build(tmp_path, SP.plate_with_holes(tmp_path),
+                           [SIZE, {"id": "C2", "op": "small_features", "merge": True, "size": False}])
+    note = rows["C2"]["note"]
+    assert not rows["C2"]["done"] and note.startswith("not applied")
+    assert "the narrowest face, F" in note and "0.5% of the element size" in note
+    assert "set_mesh_faces_as_one" in note and "width_mm" in note

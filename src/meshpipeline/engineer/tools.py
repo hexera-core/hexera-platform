@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from meshpipeline.engineer.controls import EXPORTS_BUILT
+
 _PLACE = {"description": "a part 'P3', a face 'F12', an edge 'E7', 'all', or a region in mm: "
                          "{'box': [xmin,ymin,zmin,xmax,ymax,zmax]} | {'sphere': [x,y,z,r]} | {'point': [x,y,z], "
                          "'radius_mm': r}"}
@@ -251,8 +253,8 @@ ACT = [
           ["base", "tool", "where"]),
     _tool("set_exports", "FEA: extra solver files beside the ones always written (Abaqus/CalculiX .inp, Nastran "
           ".bdf, Ansys .cdb, gmsh .msh): 'unv' (I-DEAS universal: Salome, Code_Aster, FEMAP, NX). LS-DYNA .k, MED "
-          "and CGNS are not built yet; asking for them is said in the plan.",
-          {"formats": {"type": "array", "items": {"type": "string", "enum": ["unv", "k", "med", "cgns"]}}},
+          "and CGNS are not built yet: tell the user they are not offered.",
+          {"formats": {"type": "array", "items": {"type": "string", "enum": list(EXPORTS_BUILT)}}},
           ["formats"]),
     _tool("set_group", "FEA: name a group in the solver files - faces (F12...) a load or support goes on, or parts "
           "(P1...) that share a material. Faces become a named surface and node set (Abaqus/CalculiX *SURFACE + "
