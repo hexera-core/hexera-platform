@@ -1,0 +1,409 @@
+# Responsibility: THE WORKSPACE CONTRACT, version workspace-v1 (spec Part 8): every shape the new mesh workspace's API and
+#   chat push serve - builds, checks, fields, plot specs and series, histograms, outputs, the chat context, studies with
+#   their rounds and workers, versions and their diffs, the push messages, the history additions and the viewer additions.
+# Owns: the pydantic models of those shapes, and the version string. tests/fixtures/workspace/*.json are the contract's
+#   own examples, word for word; tests/contract/test_workspace_contract.py checks these models against them.
+# Boundaries: shapes only. Nothing here reads a record, measures a mesh or decides anything; a field Opus did not get from
+#   the record is never filled here. A change to any shape is written in the spec's Part 8 and its change log first.
+# Collaborates with: api/v1/workspace/*.py (serve them), application/build_ledger.py (fills Build), engineer/ws_registry.py
+#   (emit_card / emit_view send Card and ViewShow). A shape change goes through the integration session; package 00 makes it.
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+from pydantic import Field as PField
+
+#: the contract's version (spec 8.9)
+VERSION = "workspace-v1"
+
+Number = int | float
+#: a build's flat fact: a number for plots, or a word (an engine, an element kind)
+Fact = int | float | str
+
+
+class _Shape(BaseModel):
+    """Every contract shape: no field outside the contract, so a drift on either side fails the contract test."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+# ------------------------------------------------------------------------------------------------------------ 8.3
+CheckResult = Literal["passed", "failed", "not_measured"]
+Op = Literal["<=", ">=", "<", ">", "=="]
+
+
+class Check(_Shape):
+    name: str
+    field: str
+    op: Op
+    limit: Number
+    value: Number | None
+    result: CheckResult
+    measure: str | None = None
+
+
+class Field(_Shape):
+    """What plots can use (GET /parts/{sid}/fields): a fact key with its label, unit and kind."""
+
+    key: str
+    label: str
+    unit: str
+    kind: Literal["setting", "measure"]
+    better: Literal["high", "low"] | None = None
+
+
+PlotKind = Literal["scatter", "line", "histogram", "bar"]
+
+
+class PlotSpec(_Shape):
+    kind: PlotKind
+    x: str | None = None
+    y: str | None = None
+    colour_by: str | None = None
+    lines_by: str | None = None
+    builds: list[int] = PField(default_factory=list)
+    checks: bool = True
+
+
+class SeriesPoint(_Shape):
+    build: int
+    x: Fact | None
+    y: Fact | None
+    c: Fact | None = None
+    line: Fact | None = None
+    fails: list[str] = PField(default_factory=list)
+
+
+class SeriesLimit(_Shape):
+    field: str
+    op: Op
+    value: Number
+    label: str
+
+
+class SeriesSpread(_Shape):
+    x: Fact
+    y_min: Number
+    y_max: Number
+    n: int
+
+
+class Series(_Shape):
+    points: list[SeriesPoint]
+    limits: list[SeriesLimit] = PField(default_factory=list)
+    # present only when the same settings were built more than once
+    spread: list[SeriesSpread] | None = None
+
+
+class HistogramBin(_Shape):
+    from_: Number = PField(alias="from")
+    to: Number
+    count: int
+    band: Literal["past", "near", "ok"]
+
+
+class Histogram(_Shape):
+    measure: str
+    limit: Number | None
+    n: int
+    bins: list[HistogramBin]
+
+
+OutputKind = Literal["mesh", "bundle", "report", "pictures", "settings", "log"]
+
+
+class Output(_Shape):
+    kind: OutputKind
+    label: str
+    bytes: int | None
+    url: str
+
+
+class Context(_Shape):
+    """Sent with a chat message: what the user has open. Every field is optional."""
+
+    build: int | None = None
+    step: str | None = None
+    input: str | None = None
+    version: str | None = None
+    study: str | None = None
+
+
+# ------------------------------------------------------------------------------------------------------------ 8.2
+BuildStatus = Literal["building", "passed", "notes", "not_delivered", "stopped"]
+WorkerMode = Literal["as_set", "fix", "free"]
+
+
+class Step(_Shape):
+    name: str
+    seconds: Number | None
+    reused: bool = False
+
+
+class Try(_Shape):
+    id: str
+    kept: bool
+    why: str = ""
+
+
+class Picture(_Shape):
+    url: str
+    caption: str = ""
+
+
+class BuildSummary(_Shape):
+    """A row of GET /parts/{sid}/builds: every Build field except steps, tries and pictures."""
+
+    number: int
+    id: str
+    job_id: str
+    parent: int | None = None
+    study_id: str | None = None
+    round: int | None = None
+    version: str | None = None
+    status: BuildStatus
+    status_words: str
+    engine: str = ""
+    started_by: Literal["user", "opus"] = "user"
+    worker_mode: WorkerMode | None = None
+    started_at: str | None = None
+    ended_at: str | None = None
+    seconds: Number | None = None
+    # a key that was not measured is absent, never null or 0
+    facts: dict[str, Fact] = PField(default_factory=dict)
+    checks: list[Check] = PField(default_factory=list)
+    fails: int = 0
+    summary: str = ""
+
+
+class Build(BuildSummary):
+    steps: list[Step] = PField(default_factory=list)
+    tries: list[Try] = PField(default_factory=list)
+    pictures: list[Picture] = PField(default_factory=list)
+
+
+class BuildList(_Shape):
+    builds: list[BuildSummary]
+
+
+# ------------------------------------------------------------------------------------------------------------ 8.4
+class Aim(_Shape):
+    field: str
+    better: Literal["high", "low"]
+    tolerance: Number | None = None
+
+
+class Limit(_Shape):
+    field: str
+    op: Op
+    value: Number
+
+
+class Vary(_Shape):
+    field: str
+    from_: Number = PField(alias="from")
+    to: Number
+
+
+class Budget(_Shape):
+    builds: int
+    used: int = 0
+
+
+class Estimate(_Shape):
+    seconds: Number
+    at_once: int
+
+
+class Best(_Shape):
+    build: int
+    value: Number | None
+    why: str = ""
+
+
+WorkerState = Literal["waiting", "working", "done", "failed"]
+
+
+class Worker(_Shape):
+    build: int | None
+    state: WorkerState
+    doing: str = ""
+    step: int | None = None
+    of: int | None = None
+    status: BuildStatus | None = None
+    numbers: dict[str, Fact] = PField(default_factory=dict)
+    since: str | None = None
+
+
+class Round(_Shape):
+    n: int
+    why: str = ""
+    workers: list[Worker] = PField(default_factory=list)
+
+
+StudyKind = Literal["study", "family", "region_swarm"]
+StudyStatus = Literal["waiting_proceed", "running", "ended", "stopped"]
+
+
+class Study(_Shape):
+    id: str
+    kind: StudyKind
+    name: str
+    status: StudyStatus
+    aim: Aim | None
+    limits: list[Limit] = PField(default_factory=list)
+    vary: list[Vary] = PField(default_factory=list)
+    worker_mode: WorkerMode
+    plan: str = ""
+    budget: Budget
+    estimate: Estimate | None = None
+    card_numbers: list[str] = PField(default_factory=list)
+    best: Best | None = None
+    rounds: list[Round] = PField(default_factory=list)
+    started_at: str | None = None
+    ended_at: str | None = None
+
+
+# ------------------------------------------------------------------------------------------------------------ 8.5
+class Bundle(_Shape):
+    files: list[str]
+    bytes: int | None
+
+
+class FamilyRole(_Shape):
+    role: Literal["coarse", "medium", "fine"]
+    set: str
+
+
+class Version(_Shape):
+    id: str
+    name: str
+    number: str
+    latest: bool
+    build: int
+    follows: str | None = None
+    note: str = ""
+    key_numbers: dict[str, Fact] = PField(default_factory=dict)
+    bundle: Bundle
+    family: FamilyRole | None = None
+    created_by: str = ""
+    created_at: str | None = None
+
+
+class Change(_Shape):
+    field: str
+    old: Fact | None
+    new: Fact | None
+
+
+class VersionDiff(_Shape):
+    from_: str = PField(alias="from")
+    to: str
+    settings: list[Change] = PField(default_factory=list)
+    numbers: list[Change] = PField(default_factory=list)
+
+
+# ------------------------------------------------------------------------------------------------------------ 8.7
+CardKind = Literal["build", "step", "compare", "version", "study", "plot", "family"]
+
+
+class Card(_Shape):
+    kind: CardKind
+    ref: int | str | list[int] | None
+    title: str
+    # filled by code from the record, never typed by Opus
+    rows: list[list[str]] = PField(default_factory=list)
+    more: int = 0
+    buttons: list[str] = PField(default_factory=list)
+    # a compare card shows two same-camera pictures; other cards leave it empty
+    pictures: list[Picture] = PField(default_factory=list)
+
+
+class ViewShow(_Shape):
+    window: Literal["viewer", "compare", "plot", "builds", "versions", "study", "pipeline"] = "viewer"
+    builds: list[int] = PField(default_factory=list)
+    colour_by: str | None = None
+    range: list[Number] | None = None
+    parts: list[str] | None = None
+    camera: str | None = None
+    step: str | None = None
+    # window "plot" carries what to draw
+    plot: PlotSpec | None = None
+
+
+class PushView(_Shape):
+    status: Literal["view"]
+    show: ViewShow
+
+
+class PushCard(_Shape):
+    status: Literal["card"]
+    card: Card
+
+
+class PushStudy(_Shape):
+    status: Literal["study"]
+    study: Study
+
+
+class PushWorker(_Shape):
+    status: Literal["worker"]
+    study_id: str
+    worker: Worker
+
+
+# ------------------------------------------------------------------------------------------------------------ 8.8
+class Answered(_Shape):
+    question: str
+    choices: list[str] = PField(default_factory=list)
+    answer: str | None = None
+
+
+class HistoryAdditions(_Shape):
+    """What each Opus message in /chat/history/{sid} gains (the message's own fields are today's)."""
+
+    steps: list[str] = PField(default_factory=list)
+    cards: list[Card] = PField(default_factory=list)
+    answered: Answered | None = None
+
+
+# ------------------------------------------------------------------------------------------------------------ 8.6
+class MetricAddition(BaseModel):
+    """A viewer metric's metadata as the payload carries it; today's fields stay as they are, so others are allowed."""
+
+    model_config = ConfigDict(extra="allow")
+
+    family: Literal["shape", "size"]
+
+
+class QualityFieldAdditions(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    metrics: dict[str, MetricAddition]
+    patches: dict[str, dict[str, str]] = PField(default_factory=dict)
+
+
+class Region(_Shape):
+    name: str
+    kind: Literal["part", "named_faces", "opening", "zone"]
+    patches: list[str]
+
+
+class ViewerAdditions(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    quality_fields: QualityFieldAdditions | None = None
+    regions: list[Region] = PField(default_factory=list)
+
+
+#: the new per-face metrics a viewer payload may carry (8.6), each packed as "<metric>_b64" per patch
+NEW_FACE_METRICS = ("first_layer_mm", "y_plus_est", "layers", "cad_gap_mm", "size")
+
+
+__all__ = ["VERSION", "Aim", "Answered", "Best", "Budget", "Build", "BuildList", "BuildStatus", "BuildSummary",
+           "Bundle", "Card", "Change", "Check", "Context", "Estimate", "FamilyRole", "Field", "Histogram",
+           "HistogramBin", "HistoryAdditions", "Limit", "NEW_FACE_METRICS", "Output", "Picture", "PlotSpec",
+           "PushCard", "PushStudy", "PushView", "PushWorker", "Region", "Round", "Series", "SeriesLimit",
+           "SeriesPoint", "SeriesSpread", "Step", "Study", "Try", "Vary", "Version", "VersionDiff",
+           "ViewShow", "ViewerAdditions", "Worker"]
