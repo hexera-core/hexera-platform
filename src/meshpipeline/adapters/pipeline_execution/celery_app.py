@@ -121,6 +121,9 @@ celery_app.conf.update(
         # TIME-21: a look at an FEA sizing on a VM of its own - a moment of a slot each, the sizing itself when the
         # VM failed it
         "worker.tasks.watch_fea_sizing": {"queue": "geometry_checks"},
+        # WORKSPACE STUDIES (package 04): each worker Opus of a study builds on a queue of its own, so a study never
+        # slows another user's chat; its fleet is sized apart (deploy/gcp/worker/study_workers.md)
+        "worker.tasks.study_worker_turn": {"queue": "study_workers"},
         "tasks.cleanup.purge_expired_workspaces":  {"queue": "cleanup_tasks"},
         "tasks.cleanup.reap_stalled_jobs":         {"queue": "cleanup_tasks"},
         "tasks.cleanup.reconcile_orphan_artifacts": {"queue": "cleanup_tasks"},
@@ -131,6 +134,7 @@ celery_app.conf.update(
         "training_export": 9,
         "geometry_checks": 5,
         "simulation_jobs": 5,
+        "study_workers": 5,
         "cleanup_tasks":   1,
     },
     # THE SCHEDULE, AND WHERE IT RUNS. The compose stack runs it with the `beat` service and a

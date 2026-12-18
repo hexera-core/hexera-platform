@@ -64,7 +64,7 @@ if (typeof window !== "undefined") {
 export function enableInput() {
   const i = $("chat-input");
   i.disabled = false;
-  i.placeholder = "Type your reply…";
+  i.placeholder = "Message Opus";
   $("send-btn").disabled = false;
   i.focus();
   syncSend();
@@ -80,7 +80,7 @@ export function setPlaceholder(text) { $("chat-input").placeholder = text; }
 /** A RUN IS GOING: the box says so, and STAYS OPEN (live run 1, 15 Dec: a box closed for the whole run made every
  *  message sent during a run impossible). What is typed now goes to the run as it stands - the mesh engineer takes it
  *  into the mesh it is building, any other route answers it - and the run's own Stop stays on its box. It used to keep
- *  "Type your reply…" beside a run, or - after a reload - "Upload a geometry file to begin…" beside a run that
+ *  "Message Opus" beside a run, or - after a reload - "Upload a geometry file to begin…" beside a run that
  *  plainly had one. */
 export const RUN_GOING = "Generating the mesh…";
 /** ...and for a "Repair CAD only" run, which makes no mesh. */
@@ -279,7 +279,9 @@ export function setEngineerPoll(ms) { ENGINEER_POLL_MS = ms || 3000; FOLLOW_UP_P
    from its route, takes their place. Without a socket (none offered, or it dropped) the poll below carries the
    states and the checked reply only. */
 let _push = null;   // {sessionId, ws, keys: Map(key -> handler)}
+const _keysSeen = new Set();   // every turn key this page asked about or drew: a late push for one draws nothing twice
 async function pushFor(sessionId, key, handler) {
+  _keysSeen.add(key);
   if (typeof WebSocket === "undefined") return false;
   if (_push && _push.sessionId !== sessionId) { try { _push.ws.close(); } catch { /* gone */ } _push = null; }
   if (_push) { _push.keys.set(key, handler); return _push.open; }
@@ -296,11 +298,13 @@ async function pushFor(sessionId, key, handler) {
     ws.onmessage = (ev) => {
       let d = null;
       try { d = JSON.parse(ev.data); } catch { return; }
-      // THE WORKSPACE'S PUSHES (contract 8.7: view, card, study, worker) belong to no one reply: they go to the
-      // packages that listen (workspace/registry.onPush)
-      if (d && !d.key && wsReg.emitPush(d)) return;
+      // THE WORKSPACE'S PUSHES (contract 8.7: view, card, study, worker) go to the packages that listen
+      // (workspace/registry.onPush), with or without the turn's key (a card Opus shows mid-turn carries it)
+      if (d && wsReg.emitPush(d)) return;
       const h = d && mine.keys.get(d.key);
-      if (h) h(d);
+      if (h) { h(d); return; }
+      // a turn nobody typed on this page (a study's round, say) has ended: its reply is drawn as Opus's message
+      if (d && d.key && d.status === "done" && !_keysSeen.has(d.key)) { _keysSeen.add(d.key); drawUnasked(mine.sessionId, d.key); }
     };
     ws.onclose = () => { mine.open = false; if (_push === mine) _push = null; resolve(false); };
     ws.onerror = () => { /* onclose follows */ };
@@ -310,6 +314,19 @@ function pushDone(sessionId, key) {
   if (!_push || _push.sessionId !== sessionId) return;
   _push.keys.delete(key);
   if (!_push.keys.size) { try { _push.ws && _push.ws.close(); } catch { /* gone */ } _push = null; }
+}
+/* An Opus reply as the chat draws it: its words and the workspace's additions (steps, cards, answered, about), so
+   the packages see it live as they do after a reload (registry.onHistoryMessage) */
+function replyMsg(got) {
+  const m = { role: "assistant", content: got.reply || "" };
+  for (const k of ["steps", "cards", "answered", "about"]) if (got[k] != null) m[k] = got[k];
+  return m;
+}
+async function drawUnasked(sessionId, key) {
+  let got = null;
+  try { got = await getEngineerReply(sessionId, key); } catch { return; }
+  if (!got || got.status !== "done" || !got.reply || getState.sessionId() !== sessionId) return;
+  deps.chat("assistant", got.reply, { msg: replyMsg(got) });
 }
 /** The workspace keeps the chat's push open while a study runs (its study and worker pushes), and lets it go after. */
 export function holdPush(sessionId, on) {
@@ -351,11 +368,11 @@ function engineerLater(sessionId, key, waiting) {
         said = true;
         if (got.reply && hasLiveText(waiting)) {
           // the answer already showed as it was written: the checked reply takes its place (said when corrected)
-          settleLive(waiting, deps.chat("assistant", got.reply), Boolean(got.corrected));
+          settleLive(waiting, deps.chat("assistant", got.reply, { msg: replyMsg(got) }), Boolean(got.corrected));
         } else {
           drop();
           // the whole reply, checked on the server, typed out quickly now it is here
-          if (got.reply) deps.chat("assistant", got.reply, { typed: true });
+          if (got.reply) deps.chat("assistant", got.reply, { typed: true, msg: replyMsg(got) });
         }
         if (got.brief) deps.brief(got.brief);
       }
@@ -457,7 +474,7 @@ export function holdForDrawing() {
 export function releaseHold() {
   if (!_held) return;
   _held = false; clearTimeout(_holdTimer); _holdTimer = null;
-  setPlaceholder("Type your reply…"); enableInput();
+  setPlaceholder("Message Opus"); enableInput();
 }
 export function isHeld() { return _held; }
 /* support hook for the ui tier: what the poll has seen and whether the box is held */

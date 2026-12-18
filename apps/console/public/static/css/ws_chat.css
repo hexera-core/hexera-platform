@@ -1,0 +1,106 @@
+/* Responsibility: Package 02's chat pieces (spec F2), in the shape of the reference chat (status/chat_look_vertical.md):
+   plain messages (the user's words in a soft filled pill, Opus's words as plain text, no name above either), activity
+   lines, build and step cards, the viewer card, the question card, the queued message, Stop / Send now. */
+/* Boundaries: theme tokens only (tokens.css); no new colours. Status colour only on a failed check. Motion 150-200 ms
+   ease-out, none under prefers-reduced-motion. The column, the composer and the About chip are the frame's (01). */
+
+/* ------------------------------------------------------------------ plain messages */
+#cc .im > .who:not(.wsx-name-keep){display:none}
+#cc .im.wsx-queued > .who{display:flex}
+#cc .im.user .bub{background:var(--surface-raised)!important;box-shadow:none!important;border:0;border-radius:10px;
+  padding:7px 12px;font-size:var(--fs-md);line-height:1.5;color:var(--text-bright)}
+#cc .im.assistant > .txt{font-size:13.5px;line-height:1.6}
+#cc .im.assistant > .txt.wsx-said-in-card{display:none}
+#cc .im.assistant.wsx-emptied{display:none}
+
+/* ------------------------------------------------------------------ the card (build, step, viewer, question) */
+#cc .im-card:has(> .wsx-card),#cc .wsx-view-card{width:100%;max-width:none;box-sizing:border-box;padding:10px 12px;
+  border-radius:var(--r-md);background:var(--surface-1);box-shadow:inset 0 0 0 1px var(--border);animation:wsx-in .18s ease-out both}
+#cc > .im-card + .im-card{margin-top:-8px}
+.wsx-card{width:100%;box-sizing:border-box}
+.wsx-title{display:flex;align-items:center;gap:7px;min-width:0;margin-bottom:6px;font-size:var(--fs-md);font-weight:600;
+  line-height:1.4;color:var(--text-bright)}
+.wsx-head{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.wsx-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-weight:400;color:var(--text-faint)}
+.wsx-status::before{content:"·";margin-right:7px}
+.wsx-ico{flex:none;width:12px;height:12px;fill:none;stroke:var(--text-muted);stroke-width:1.3;stroke-linecap:round;
+  stroke-linejoin:round}
+.wsx-ico-fail{stroke:var(--danger)}
+.wsx-rows{display:flex;flex-direction:column;margin:0}
+.wsx-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:baseline;padding:1px 0;
+  font-size:12.5px;line-height:1.55}
+.wsx-row dt{color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.wsx-row dd{margin:0;color:var(--text-bright);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;max-width:320px}
+.wsx-fail{color:var(--danger);margin-left:6px}
+.wsx-kv{display:flex;flex-direction:column;margin:0}
+.wsx-kv-row{display:grid;grid-template-columns:76px minmax(0,1fr);gap:12px;align-items:baseline;font-size:var(--fs-sm);
+  line-height:1.6}
+.wsx-kv-row dt{color:var(--text-faint)}
+.wsx-kv-row dd{margin:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.wsx-foot{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
+.wsx-more{font:inherit;font-size:11.5px;color:var(--text-faint);background:none;border:0;padding:0;cursor:default}
+button.wsx-more{cursor:pointer}
+button.wsx-more:hover{color:var(--text-muted)}
+.wsx-btns{display:flex;gap:6px;margin-left:auto}
+.wsx-btn{font:inherit;font-size:11.5px;font-weight:500;color:var(--text);background:var(--surface-raised);border:0;
+  border-radius:var(--radius);padding:4px 9px;cursor:pointer;transition:background-color .15s ease-out}
+.wsx-btn:hover{background:var(--hover);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.wsx-btn:focus-visible,button.wsx-more:focus-visible,.wsx-ctl-btn:focus-visible,.wsx-unqueue:focus-visible,
+.wsx-fold>summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* ------------------------------------------------------------------ activity lines */
+.wsx-steps{margin:0 0 8px;font-size:var(--fs-sm);color:var(--text-faint)}
+.wsx-steps:not(.wsx-fold){display:flex;flex-direction:column;gap:4px}
+.wsx-step{display:flex;align-items:center;gap:7px;line-height:1.45;min-width:0}
+.wsx-step>span{min-width:0;overflow-wrap:anywhere}
+.wsx-mark{flex:none;width:13px;height:13px;fill:none;stroke:var(--stone-muted);stroke-width:1.1;stroke-linecap:round;
+  stroke-linejoin:round}
+.wsx-fold>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:7px;max-width:100%;
+  box-sizing:border-box;padding:6px 10px;border-radius:var(--r-md);background:var(--surface-1);user-select:none;
+  transition:background-color .15s ease-out}
+.wsx-fold>summary::-webkit-details-marker{display:none}
+.wsx-fold>summary::before{content:"";flex:none;width:5px;height:5px;margin:0 3px 0 1px;border-right:1px solid currentColor;
+  border-bottom:1px solid currentColor;transform:rotate(-45deg);transition:transform .15s ease-out}
+.wsx-fold[open]>summary::before{transform:rotate(45deg)}
+.wsx-fold>summary:hover{background:var(--hover);color:var(--text-muted)}
+.wsx-first{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;color:var(--text-muted)}
+.wsx-count{white-space:nowrap;color:var(--text-faint)}
+.wsx-lines{display:flex;flex-direction:column;gap:4px;margin-top:6px;padding-left:10px}
+.wsx-fold[open]>.wsx-lines{animation:wsx-in .16s ease-out both}
+
+/* ------------------------------------------------------------------ the question card, the "About" line */
+.wsx-asked{align-self:stretch;margin-top:8px;padding:10px 12px;border-radius:var(--r-md);background:var(--surface-1);
+  box-shadow:inset 0 0 0 1px var(--border);animation:wsx-in .16s ease-out both}
+.qc.wsx-picked{padding-top:0}
+.qc.wsx-picked > .wsx-asked{margin-top:0}
+.wsx-q{font-size:var(--fs-md);font-weight:600;line-height:1.5;color:var(--text-bright)}
+.wsx-answered{font-size:var(--fs-sm);line-height:1.5;color:var(--text-faint)}
+.wsx-q + .wsx-answered{margin-top:4px}
+.wsx-answer{color:var(--text-faint)}
+.wsx-about{font-size:11.5px;color:var(--text-faint);margin:0 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  max-width:100%}
+.im.user .wsx-about{text-align:right}
+
+/* ------------------------------------------------------------------ Stop / Send now, and the queued message */
+/* (their size, colour and place in the box are the frame's: chat_look.css) */
+.wsx-ctl{display:none;cursor:pointer}
+.wsx-ctl.wsx-on{display:inline-block;animation:wsx-fade .15s ease-out both}
+.wsx-ctl[hidden]{display:none}
+.wsx-ctl:disabled{cursor:default;opacity:.7}
+.wsx-queued{opacity:.5}
+.wsx-queued:hover,.wsx-queued:focus-within{opacity:.8}
+#cc .im.wsx-queued > .who{font-family:var(--sans)!important;font-size:11.5px!important;font-weight:400!important;
+  letter-spacing:0!important;text-transform:none!important;color:var(--text-faint);align-items:center}
+.wsx-queued .wsx-wait{color:var(--text-faint)}
+.wsx-unqueue{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;
+  margin-left:6px;padding:0;border:0;background:none;color:var(--text-faint);font-size:15px;line-height:1;cursor:pointer;
+  border-radius:var(--radius-tight)}
+.wsx-unqueue:hover{color:var(--text)}
+
+@keyframes wsx-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+@keyframes wsx-fade{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){
+  #cc .im-card:has(> .wsx-card),#cc .wsx-view-card,.wsx-fold[open]>.wsx-lines,.wsx-asked,.wsx-ctl.wsx-on{animation:none}
+  .wsx-fold>summary,.wsx-fold>summary::before,.wsx-btn,.wsx-ctl-btn{transition:none}
+}

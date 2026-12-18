@@ -129,6 +129,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/chat/history/{session_id}"),
         ("POST", "/api/v1/chat/message"),
         ("GET", "/api/v1/chat/engineer/{session_id}/{key}"),  # the console polls the AI mesh engineer's reply
+        ("POST", "/api/v1/chat/engineer/{session_id}/stop"),  # the workspace chat's Stop
         ("POST", "/api/v1/chat/notes"),          # the console's notes box, kept word for word
         ("DELETE", "/api/v1/chat/notes/{session_id}/{note_id}"),  # PLAN-fea-46: Undo of an offer pressed
         ("POST", "/api/v1/chat/attachments"),    # a picture or text file attached in either box (NOTE-16)
@@ -243,6 +244,15 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/parts/{sid}/builds/{n}/histogram"),
         ("GET", "/api/v1/parts/{sid}/fields"),
         ("POST", "/api/v1/parts/{sid}/series"),
+        # workspace measures (package 03): a build's surface and grid surface for the viewer, and one compare picture
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/surface"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/grid-surface"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/compare/{name}.png"),
+        # workspace studies (package 04): a part's studies, one study, its Stop, and a picture a worker chose
+        ("GET", "/api/v1/parts/{sid}/studies"),
+        ("GET", "/api/v1/parts/{sid}/studies/{study_id}"),
+        ("POST", "/api/v1/parts/{sid}/studies/{study_id}/stop"),
+        ("GET", "/api/v1/parts/{sid}/studies/{study_id}/builds/{build}/pictures/{name}"),
         # THE DATA-SUBJECT ROUTES (docs/compliance/dsar-runbook.md). Console session only - an API
         # key is refused both - because a leaked key must not export a tenant wholesale or erase it.
         ("GET", "/api/v1/account/export"),       # everything held about the caller, one JSON file

@@ -51,7 +51,7 @@ def test_moving_the_check_moved_nothing_else():
         assert routes[task] == {"queue": "cleanup_tasks"}, task
     assert routes["tasks.export_conversation_data.export_conversation_sample"] == {"queue": "training_export"}
     assert {r["queue"] for r in routes.values()} == {
-        "simulation_jobs", "geometry_checks", "cleanup_tasks", "training_export"}
+        "simulation_jobs", "geometry_checks", "cleanup_tasks", "training_export", "study_workers"}
 
 
 def test_every_routed_queue_declares_its_priority_ceiling():

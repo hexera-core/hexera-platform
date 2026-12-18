@@ -11,7 +11,8 @@
    other builds, its study, its versions) is made FROM these shapes, never in a shape of its own. A UI test can hand in
    its own seed as window.__WS_SEED__ before this module loads. */
 export const SEED_FILES = ["build", "builds", "check", "context", "field", "histogram", "history_message", "output",
-  "plot_spec", "push_card", "push_study", "push_view", "push_worker", "round", "series", "study", "version",
+  "plot_spec", "push_card", "push_card_compare", "push_card_round", "push_study", "push_view", "push_view_plot",
+  "push_worker", "round", "series", "study", "version",
   "version_diff", "viewer_additions", "worker"];
 
 /** The seed read from mock_data/: {build, check, fields, ...} (field.json is `fields`, a list). */

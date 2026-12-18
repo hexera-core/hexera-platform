@@ -27,7 +27,7 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 
 const ws = {
   sid: null, part: "", builds: null, studies: [], fields: null, shown: null, ticked: new Set(), open: new Set(),
-  full: new Map(), outputs: new Map(), wins: null, mounted: new Set(), live: new Map(), timer: 0, refreshT: 0,
+  full: new Map(), outputs: new Map(), wins: null, asked: null, viewArgs: null, mounted: new Set(), live: new Map(), timer: 0, refreshT: 0,
   loading: null, args: new Map(),
 };
 
@@ -69,6 +69,8 @@ async function onSession(sid) {
   clearInterval(ws.timer);
   Object.assign(ws, { sid, part: "", builds: null, studies: [], fields: null, shown: null, ticked: sid ? loadTicks(sid) : new Set(),
                       open: new Set(), full: new Map(), outputs: new Map(), wins: null, live: new Map(), loading: null });
+  // (ws.asked and ws.viewArgs stay: a window or a build asked for while the part was still arriving is shown once
+  // its row and its builds are here)
   teardown();
   if (wantLoad()) await load();
 }
@@ -96,6 +98,9 @@ async function load() {
   if (!ws.builds) { teardown(); return; }
   followLive();
   frame();
+  // a build asked for in the Viewer before the list was here is shown now
+  const asked = ws.viewArgs; ws.viewArgs = null;
+  if (asked) { ws.viewAsked = true; await showInViewer(asked); }
 }
 
 /* building ones change: the list is read again now and then until each has ended (study pushes say it sooner) */
@@ -225,6 +230,8 @@ function frame() {
       });
       ws.wins = mountWindows(top.querySelector(".ws-wins"), { sid: ws.sid, windows: () => iconWindows(reg.windows()),
                                                                onChange: applyWindows });
+      // a window asked for before the row was here wins over the one kept from last time
+      if (ws.asked) { const id = ws.asked; ws.asked = null; if (!ws.wins.state().show.includes(id)) ws.wins.set({ show: [id] }); }
     }
     // the shown build follows the viewer on screen (a run's own result opened by the page)
     const v = visibleViewer();
@@ -405,14 +412,17 @@ async function open(id, args = {}) {
     return;
   }
   if (id !== "viewer" && !reg.windowSpec(id)) { console.warn(`workspace: no window "${id}"`); return; }
-  if (app && !app.classList.contains("wb") && id !== "viewer") { app.classList.add("wb"); app.classList.remove("wb-collapsed"); }
+  // any window asked for opens the work area, the Viewer too (a deep-linked part has no other way in)
+  if (app && !app.classList.contains("wb")) { app.classList.add("wb"); app.classList.remove("wb-collapsed"); }
   ws.args.set(id, args);
+  // asked before this part's row is up (a deep link, a package on load): its row shows this, not the kept choice
+  if (!ws.wins || !ws.sid) ws.asked = id;
   if (ws.wins) {
     const st = ws.wins.state();
     if (!st.show.includes(id)) ws.wins.set({ show: [id] });
     else applyWindows(st);
   } else {
-    // no frame (the server serves no builds list): the window alone in the work area
+    // no row yet (the part is still loading) or no frame at all: the window alone in the work area
     applyWindows({ show: [id], builds: false });
   }
   if (id === "viewer") return showInViewer(args);
@@ -424,6 +434,8 @@ reg._bindFrame({ open, registered: () => { if (ws.wins) ws.wins.redraw(); } });
 /* the viewer's share of a `view` push: which build, what it is coloured by (over what range), the camera, the outputs */
 async function showInViewer(args) {
   const n = Array.isArray(args.builds) && args.builds.length ? Number(args.builds[0]) : null;
+  // the part's builds are not read yet (a deep link, a package on load): kept, and shown once they are (load())
+  if (n != null && !ws.builds) { ws.viewArgs = args; if (wantLoad()) load(); return; }
   if (n != null && n !== ws.shown) await showBuild(n, { chip: false });
   const v = visibleViewer();
   if (args.outputs) { await attachPanel(); openOutputs(v && v.querySelector(".ws-out")); }
@@ -463,12 +475,13 @@ function viewerOpts(b) {
 }
 
 /** Make build `n` the shown build: its mesh in the Viewer, its facts in the panel, "About #n" above the chat box. */
-export async function showBuild(n, { chip = true } = {}) {
+export async function showBuild(n, { chip = true, bring = true } = {}) {
   const b = allBuilds().find((x) => x.number === Number(n));
   if (!b) return false;
   ws.shown = b.number;
   if (chip) reg.setContext({ build: b.number });
-  if (ws.wins && !ws.wins.state().show.includes("viewer")) {
+  // (bring: false - the demo's own first build - leaves the windows as they are, a window asked for included)
+  if (bring && ws.wins && !ws.wins.state().show.includes("viewer")) {
     const st = ws.wins.state();
     ws.wins.set({ show: st.show.length > 1 ? ["viewer", st.show[1]] : ["viewer", st.show[0]].filter((x, i, a) => a.indexOf(x) === i) });
   }
@@ -501,17 +514,19 @@ async function bootDemo() {
   const part = await mockReady;
   if (!part) return;
   await until(() => $("cc") || ($("stage") && $("stage").children.length));
-  const h = await api.history(part.session);
+  // the stored conversation is drawn once every package is in, so its cards and step lines are theirs
+  const [h] = await Promise.all([api.history(part.session), import("../plugins.js").then((m) => m.loaded, () => [])]);
   if (!h) return;
   Stage.clearEmpty();
   for (const it of intakeOrder(h.messages)) Stage.chat(it.role, it.text, undefined, it.msg ? { msg: it.msg } : null);
   resumeSession(part.session, h, { watch: false });
   // the demo part is a part on screen from the start: its records are read now, not when the work area opens
   await until(() => ws.sid === part.session);
+  const asked = !!ws.viewArgs;   // a build asked for in the Viewer while the demo loaded is the one shown
   await (ws.loading || load());
   await until(() => ws.builds);
   const best = (part.study && part.study.best && part.study.best.build) || 14;
-  await showBuild(best, { chip: false });
+  if (!asked && !ws.viewAsked && !ws.viewArgs) await showBuild(best, { chip: false, bring: false });
   document.documentElement.dataset.wsDemo = "ready";
 }
 
