@@ -126,3 +126,97 @@ def test_no_second_surface_choice_beside_the_viewers_own(live):
       own: !!document.querySelector('.v-ov-parts .vo-seg[data-seg=surface]')})""")
     assert got == {"ours": False, "own": True}, got
     assert_clean(live, "the Parts panel on the real viewer")
+
+
+LATE = """(() => {
+  const line = document.getElementById('v-heatctl-__JOB__'), menu = document.getElementById('v-colour-__JOB__');
+  const a = globalThis.__hexeraWorkspace.openViewers().find((v) => v.job === '__JOB__');
+  return { line: [...line.querySelectorAll('a[data-ext]')].map((x) => x.dataset.ext),
+    menu: [...menu.querySelectorAll('[data-ext]')].map((x) => x.dataset.ext),
+    builtinFirst: [...line.querySelectorAll('a')].map((x) => !!x.dataset.metric).join().indexOf('false,true') < 0,
+    pressed: [...line.querySelectorAll('a[aria-pressed=true]')].map((x) => x.dataset.ext || x.dataset.metric),
+    by: a.colouredBy, key: a.keyHost.textContent, calls: window.__late.calls.slice() }; })()""".replace("__JOB__", JOB)
+
+
+def test_a_row_registered_after_the_viewer_opened_joins_its_colour_by_lists(live):
+    # 18 Dec: a mesh opened while the packages were still loading never got First layer, y+ estimate, Layers or Distance
+    # to CAD, because the viewer read the registered rows only once, as it opened
+    _open(live)
+    live.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-ext=first_layer_mm]').click(); true")
+    live.evaluate("""(() => {
+      const L = window.__late = { calls: [], asked: 0 };
+      L.reg = (key, ok = true, label = key) => globalThis.__hexeraWorkspace.registerColourBy({ key, label, family: 'size',
+        available: (surf) => { L.asked += 1; if (ok === 'throws') throw new Error('no'); return ok && !!surf.quality_fields; },
+        apply(v) { L.calls.push('apply ' + key); v.keyHost.innerHTML = '<b>' + key + ' key</b>'; },
+        clear() { L.calls.push('clear ' + key); } });
+      return true; })()""")
+    before = live.evaluate(LATE)
+    ours = ["first_layer_mm", "y_plus_est", "layers", "cad_gap_mm"]
+    assert before["line"] == ours and before["menu"] == ours and before["by"] == "first_layer_mm", before
+
+    # late rows: the two with values join both lists after the ones there, the other two never do, and the colour the
+    # user picked stays, with its key
+    live.evaluate("const L = window.__late; L.reg('late_a'); L.reg('late_none', false); L.reg('late_bad', 'throws'); L.reg('late_b'); true")
+    got = live.evaluate(LATE)
+    assert got["line"] == [*ours, "late_a", "late_b"] and got["menu"] == got["line"], got
+    assert got["builtinFirst"], got
+    assert got["pressed"] == ["first_layer_mm"] and got["by"] == "first_layer_mm", got
+    assert got["key"] == before["key"] and got["calls"] == [], got
+
+    # the same row registered again is still one row; one that only now has values takes its registered place, between
+    live.evaluate("window.__late.reg('late_a'); window.__late.reg('late_none', true); true")
+    again = live.evaluate(LATE)
+    assert again["line"] == [*ours, "late_a", "late_none", "late_b"] and again["menu"] == again["line"], again
+
+    # a late row works from both lists, takes turns with the others, and a built-in measure still clears it
+    live.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-ext=late_b]').click(); true")
+    on = live.evaluate(LATE)
+    assert on["by"] == "late_b" and on["pressed"] == ["late_b"] and on["calls"] == ["apply late_b"], on
+    live.evaluate(f"document.querySelector('#v-colour-{JOB} [data-ext=late_a]').click(); true")
+    menu = live.evaluate(LATE)
+    assert menu["by"] == "late_a" and menu["calls"] == ["apply late_b", "clear late_b", "apply late_a"], menu
+    live.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-metric]').click(); true")
+    off = live.evaluate(LATE)
+    assert off["by"] not in (None, "late_a") and off["key"] == "" and off["calls"][-1] == "clear late_a", off
+
+    # a viewer taken off the page is not asked about a row registered after that
+    asked = live.evaluate(f"""(() => {{ document.getElementById('viewer-{JOB}').remove(); const L = window.__late;
+      L.asked = 0; L.reg('after_close'); return [L.asked, globalThis.__hexeraWorkspace.openViewers().length]; }})()""")
+    assert asked == [0, 0], asked
+    assert_clean(live, "a Colour by row registered after the viewer opened")
+
+
+HOLD = """(() => { let go; const held = new Promise((r) => { go = r; });
+  window.__hold = { asked: false, go: () => go() };
+  const real = window.fetch.bind(window);
+  window.fetch = async (u, o) => {
+    if (String(u && u.url || u).includes('/workspace/measures/index.js')) { window.__hold.asked = true; await held; }
+    return real(u, o); }; })()"""
+
+
+def test_a_mesh_opened_before_the_measures_package_loads_still_gets_its_rows(page, base_url):
+    # the case seen on a slow machine, made certain: the package is held back until the viewer is open
+    from test_heatmap import _open as open_mesh
+    page._send("Page.addScriptToEvaluateOnNewDocument", {"source": HOLD})
+    page.open(f"{base_url}/ui", ready="document.getElementById('stage').children.length > 0")
+    page.wait_for("window.__hold && window.__hold.asked", what="the page to ask for the measures package")
+    page.evaluate("try { sessionStorage.setItem('ws.orbitHint.seen', '1'); } catch (e) {} true")
+    open_mesh(page, mesh_payload(limits={"first_layer_mm": 0.05}), JOB)
+    page.wait_for(f"window._vdbg && window._vdbg['{JOB}:heat']", timeout=90, what="the viewer")
+    page.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-metric]').click(); true")
+    state = f"""(() => ({{ line: [...document.querySelectorAll('#v-heatctl-{JOB} a[data-ext]')].map((a) => a.textContent),
+      menu: [...document.querySelectorAll('#v-colour-{JOB} [data-ext]')].map((a) => a.textContent),
+      metric: window._vdbg['{JOB}:heat'].active() }}))()"""
+    early = page.evaluate(state)
+    assert early["line"] == [] and early["menu"] == [] and early["metric"], early
+
+    page.evaluate("window.__hold.go(); globalThis.__hexeraWorkspacePackages.then(() => true)", timeout=60)
+    late = page.evaluate(state)
+    assert late["line"] == ["First layer", "y+ estimate", "Layers", "Distance to CAD"], late
+    assert late["menu"] == late["line"] and late["metric"] == early["metric"], late
+    # and the late row colours the mesh, the built-in measure giving way
+    page.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-ext=first_layer_mm]').click(); true")
+    page.settle(0.3)
+    on = page.evaluate(_api("({by: a.colouredBy, key: !!a.keyHost.querySelector('.ws-mkey')})"))
+    assert on == {"by": "first_layer_mm", "key": True}, on
+    assert_clean(page, "a mesh opened before the measures package loaded")

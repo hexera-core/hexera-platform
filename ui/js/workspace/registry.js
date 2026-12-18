@@ -206,10 +206,13 @@ export function setTurnState(state) {
 
 const _colourBy = new Map();
 /** A row of the viewer's Colour by list. available(surf) -> bool; apply(viewerApi) colours the mesh and draws its
- *  own key in viewerApi.keyHost; clear(viewerApi) undoes it. family: "shape" | "size" | another word. */
+ *  own key in viewerApi.keyHost; clear(viewerApi) undoes it. family: "shape" | "size" | another word.
+ *  A viewer reads the rows as it opens; one already open (a mesh opened while the packages were still loading) is
+ *  handed the new row here. openViewers() has dropped the closed ones, so there is no listener to leave behind. */
 export function registerColourBy(row) {
   if (!row || !row.key || typeof row.apply !== "function") { warn("registerColourBy", "a row needs a key and an apply"); return; }
   _colourBy.set(row.key, { label: row.key, family: "", available: () => true, clear: () => {}, ...row });
+  for (const v of openViewers()) { try { v.colourByAdded && v.colourByAdded(); } catch (e) { warn("registerColourBy", e); } }
 }
 export function colourByRows() { return [..._colourBy.values()]; }
 

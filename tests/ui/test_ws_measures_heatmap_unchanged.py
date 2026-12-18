@@ -69,6 +69,10 @@ def _pixels(png: bytes):
 
 def test_shape_ramp_key_and_card_are_identical_with_the_measures_loaded(live, tmp_path):
     payload = _payload(tmp_path)
+    # the page loads the packages itself: both pictures are taken with them in, so the Colour by line is the same in both
+    # (a busy machine took the first before and the second after). test_ws_frame_seam compares with and without a row.
+    live.wait_for("!!globalThis.__hexeraWorkspacePackages", timeout=60, what="the page to start loading its packages")
+    live.evaluate("globalThis.__hexeraWorkspacePackages.then(() => true)", timeout=60)
     _open(live, payload, "heat07a")
     before_png, before_html = _grab(live, "heat07a")
     # load package 07's viewer measures: the real registry if B1's seam is there, else the stand-in

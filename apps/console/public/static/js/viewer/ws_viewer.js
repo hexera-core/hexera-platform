@@ -144,7 +144,7 @@ export function attachWorkspace(o) {
   };
 
   /* ---------------------------------------------------------------- registered Colour by rows */
-  const rows = colourByRows().filter((r) => { try { return !!r.available(surf); } catch { return false; } });
+  const rows = [];            // the rows on this viewer's two lists, in the registry's order
   function mark() {
     const k = active ? active.key : null;
     document.querySelectorAll(`#v-heatctl-${CSS.escape(job)} a[data-ext]`).forEach((a) => {
@@ -169,16 +169,15 @@ export function attachWorkspace(o) {
     try { row.apply(api); } catch (e) { console.warn(`colour by ${row.key}`, e); active = null; }
     mark();
   }
-  if (rows.length) {
+  let ctl = null;
+  /* the two lists made ready for rows: once, when this viewer gets its first one */
+  function setUpLists() {
     // the line on the canvas: made here when the mesh has no built-in measure
-    let ctl = document.getElementById(`v-heatctl-${job}`);
+    ctl = document.getElementById(`v-heatctl-${job}`);
     if (!ctl) {
       ctl = document.createElement("div"); ctl.className = "v-heatctl"; ctl.id = `v-heatctl-${job}`; ctl.textContent = "Colour by ";
       shield(ctl); host.appendChild(ctl);
     }
-    ctl.insertAdjacentHTML("beforeend", rows.map((r) =>
-      `<a data-ext="${esc(r.key)}" role="button" tabindex="0" aria-pressed="false">${esc(r.label)}</a>`).join(""));
-    ctl.querySelectorAll("a[data-ext]").forEach((a) => { a.onclick = () => pick(rows.find((r) => r.key === a.dataset.ext)); });
     // a built-in measure picked on the line clears a registered row first
     ctl.addEventListener("click", (e) => { if (e.target.closest("a[data-metric]")) clearExt(); }, true);
     // Parts > Show
@@ -187,8 +186,6 @@ export function attachWorkspace(o) {
       if (row) row.hidden = false;
       if (!o.colourBox.querySelector('[data-colour="part"]'))
         o.colourBox.insertAdjacentHTML("afterbegin", `<button type="button" class="vo-item" data-colour="part" aria-pressed="true">Part</button>`);
-      o.colourBox.insertAdjacentHTML("beforeend", rows.map((r) =>
-        `<button type="button" class="vo-item" data-ext="${esc(r.key)}" aria-pressed="false">${esc(r.label)}</button>`).join(""));
       o.colourBox.addEventListener("click", (e) => {
         const ext = e.target.closest("[data-ext]");
         if (ext) { pick(rows.find((r) => r.key === ext.dataset.ext)); return; }
@@ -201,6 +198,32 @@ export function attachWorkspace(o) {
     // a built-in measure chosen anywhere (the card, a check row) takes over from a registered row
     o.chainMetric((m) => { if (m && active) clearExt(); });
   }
+  /* Put the registered rows this mesh has values for on both lists: as the viewer opens, and again for a row registered
+     after that. A row already there is left as it is, a new one takes its place in the registry's order, and the colour
+     the user is looking at does not change. */
+  function addRows() {
+    const all = colourByRows();
+    const at = (key) => all.findIndex((r) => r.key === key);
+    for (const r of all) {
+      if (rows.some((x) => x.key === r.key)) continue;
+      try { if (!r.available(surf)) continue; } catch { continue; }
+      if (!ctl) setUpLists();
+      let i = rows.findIndex((x) => at(x.key) > at(r.key));
+      if (i < 0) i = rows.length;
+      const next = rows[i];
+      const put = (list, html) => {
+        const before = next && list.querySelector(`[data-ext="${CSS.escape(next.key)}"]`);
+        if (before) before.insertAdjacentHTML("beforebegin", html); else list.insertAdjacentHTML("beforeend", html);
+      };
+      rows.splice(i, 0, r);
+      put(ctl, `<a data-ext="${esc(r.key)}" role="button" tabindex="0" aria-pressed="false">${esc(r.label)}</a>`);
+      ctl.querySelector(`a[data-ext="${CSS.escape(r.key)}"]`).onclick = () => pick(r);
+      if (o.colourBox) put(o.colourBox, `<button type="button" class="vo-item" data-ext="${esc(r.key)}" aria-pressed="false">${esc(r.label)}</button>`);
+    }
+  }
+  addRows();
+  /** (registry.registerColourBy) a row was registered while this viewer is open. */
+  api.colourByAdded = addRows;
 
   // a viewer taken off the page (a revised mesh replaced it) is gone: the registry no longer hands it out
   Object.defineProperty(api, "gone", { get: () => !host.isConnected });
