@@ -7,8 +7,10 @@
 On mocks (default): ``PYTHONPATH=src python -m pytest tests/ui/test_ws_e2e_walk.py -q``.
 Save the pictures:  ``WS_WALK_OUT=/home/areen/ws_polish/rounds/<date>_r1`` (the folder gets one PNG per
 step x width x chat state, ``audit.json`` with every finding, and ``index.html``, a contact sheet).
-On a real stack:    ``UI_BROWSER_BASE_URL=http://<stack>:8000 WS_WALK_MODE=real WS_WALK_PART=<session id>``;
-the walk then opens the part's real builds, studies and versions and sends nothing on its own.
+On a real stack:    ``UI_BROWSER_BASE_URL=http://<stack>:8000 WS_WALK_MODE=real WS_WALK_PART=<session id>`` (plus
+``WS_WALK_USER=<owner>`` on a stack with no sign-in, as package 07's real-data stack);
+the walk then opens the part's real builds (#1 in the viewer, #1-#3 in Compare, the checks of #2, as package 07's
+real-data seed makes them), studies and versions, and sends nothing on its own.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ WIDTHS = [(1280, 800), (1440, 900), (1920, 1080), (2560, 1440)]
 MODE = os.environ.get("WS_WALK_MODE", "mock")
 OUT = Path(os.environ["WS_WALK_OUT"]) if os.environ.get("WS_WALK_OUT") else None
 PART = os.environ.get("WS_WALK_PART", "")
+USER = os.environ.get("WS_WALK_USER", "")
 ONLY = {w.strip() for w in os.environ.get("WS_WALK_WIDTHS", "").split(",") if w.strip()}
 
 # ---- pushes the mock walk plays (the contract's own examples, README section 6) --------------------------------
@@ -123,13 +126,14 @@ MOCK_STEPS = [
 REAL_STEPS = [
     (1, "part_open", "", []),
     (3, "builds_list", "R.openWindow('builds', {});", ["builds"]),
-    (3, "viewer_build", "R.openWindow('viewer', {});", ["viewer"]),
+    (3, "viewer_build", "R.openWindow('viewer', {builds: [1]}); for (let i = 0; i < 60 && "
+     "!globalThis.__hexeraWorkspace.openViewers().length; i++) await wait(500); await wait(2000);", ["viewer"]),
     (3, "viewer_parts_menu", "return await clickText('Parts');", ["viewer"]),
     (4, "study_window", "R.openWindow('study', {});", ["study"]),
-    (5, "compare", "R.openWindow('compare', {});", ["compare"]),
+    (5, "compare", "R.openWindow('compare', {builds: [1, 2, 3]});", ["compare"]),
     (6, "plot", "R.openWindow('plot', {});", ["plot"]),
     (6, "pipeline", "R.openWindow('pipeline', {});", ["pipeline"]),
-    (7, "checks", "R.openWindow('checks', {});", ["checks"]),
+    (7, "checks", "R.openWindow('checks', {build: 2});", ["checks"]),
     (8, "versions_window", "R.openWindow('versions', {});", ["versions"]),
     (9, "after_reload", "__RELOAD__", []),
 ]
@@ -251,6 +255,8 @@ def _open(page, url: str, fresh: bool = False) -> None:
 
 def _url(base_url: str) -> str:
     if MODE == "real":
+        if USER:
+            return f"{base_url}/ui?user={USER}&session={PART}"
         return f"{base_url}/ui" + (f"#{PART}" if PART else "")
     return f"{base_url}/ui?mock=1"
 

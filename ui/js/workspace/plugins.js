@@ -28,7 +28,15 @@ async function load(name) {
   });
 }
 
+/** Loaded one by one once every package above is in: package 10's polish sheet comes after theirs, so a cross-screen
+ *  fix there wins at equal specificity. */
+export const LAST = ["polish"];
+
 /** Resolves with the names of the packages that loaded. */
-export const loaded = Promise.all(PACKAGES.map(load)).then((names) => names.filter(Boolean));
+export const loaded = Promise.all(PACKAGES.map(load)).then(async (names) => {
+  const last = [];
+  for (const name of LAST) last.push(await load(name));
+  return [...names, ...last].filter(Boolean);
+});
 
 globalThis.__hexeraWorkspacePackages = loaded;
