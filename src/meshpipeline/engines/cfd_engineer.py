@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from meshpipeline.contracts.display_names import MESH_ENGINE_WHY, engine_builds
 from meshpipeline.engines.fea_engineer import EngineerJob, drive_with
 
 logger = logging.getLogger(__name__)
@@ -21,9 +22,11 @@ ENABLED = True
 MARK_KEY = "engineer"
 #: the run's end when no mesh could be made (the ladder does not go on to another engine: the engineer said why)
 BUILD_FAILED = "cfd_engineer_build_failed"
-#: the run box's engine row on the engineer's CFD run
-ENGINE_LINE = ("Mesh engine: chosen by Opus - it reads your body and your words, then sets the hex "
-               "core's cells, layers and refinement")
+#: the engine the engineer's external CFD route builds with (engines/bodyfit)
+ROUTE_ENGINE = "bodyfit"
+#: the run box's engine row on the engineer's CFD run: the engine that runs and why it, settled before the run starts
+#: (dev, 18 Dec: "chosen by Opus" named no engine)
+ENGINE_LINE = f"Mesh engine: {engine_builds(ROUTE_ENGINE)} - {MESH_ENGINE_WHY[ROUTE_ENGINE]}"
 
 
 def applies(state: Mapping | None) -> bool:
@@ -32,10 +35,6 @@ def applies(state: Mapping | None) -> bool:
     purpose = str(s.get("purpose") or "").strip()
     flow = str(s.get("flow_topology") or "").strip()
     return ENABLED and (purpose == "external_cfd" or (purpose in ("", "cfd") and flow == "external"))
-
-
-#: the engine the engineer's external CFD route builds with (engines/bodyfit)
-ROUTE_ENGINE = "bodyfit"
 
 
 def engineer_reads_words(engine: str, state: Mapping | None) -> bool:
@@ -151,6 +150,7 @@ class CfdJob(EngineerJob):
 
     purpose = "cfd"
     route_name = "bodyfit"
+    picks_engine = False
     first_words = "Mesh the air round this body for CFD."
     failure_marker = BUILD_FAILED
     hands_off = False

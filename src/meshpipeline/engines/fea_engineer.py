@@ -530,8 +530,24 @@ def _mixed_sizes(mesh, FG) -> tuple[dict, Any]:
     return (FG.size_jumps(X, t) if len(t) else {}), np.concatenate(lengths)
 
 
-#: the run box's engine row on the engineer's run (the row is "Choosing the engine")
-ENGINE_LINE = "Mesh engine: chosen by Opus - it reads your part, then picks the mesher and its settings"
+#: what the engineer's build makes, by the element kind it set (op "elements"), for the run box's engine row
+_MAKES = {"hexahedra": "Hex mesh (hexahedra where the part is made of blocks)",
+          "hexahedra_by_splitting": "Hex mesh (all hexahedra)"}
+OP_ENGINE = "engineer:engine"
+
+
+def engine_chosen(session: Any) -> tuple[str, str]:
+    """The engine the engineer settled on and why, for the run box's "Choosing the engine": what it makes, and the
+    engineer's own reason when it gave one (set_engine's `meaning`, through the words guard), else what the engine is
+    good at. Read when its first build starts - before that there is none, and nothing is said."""
+    from meshpipeline.contracts import narration as N
+    from meshpipeline.contracts.display_names import MESH_ENGINE_WHY, engine_builds
+
+    engine = str(session.s.get("engine") or "")
+    kinds = [str(c.get("kind") or "") for c in session.s.get("controls") or [] if c.get("op") == "elements"]
+    name = engine_builds("gmsh") if engine == "shell" else _MAKES.get(kinds[-1] if kinds else "", "Tetrahedral mesh")
+    why = N.plain(N.model_note(str(session.t.get("engine_meaning") or ""))) or MESH_ENGINE_WHY["gmsh"]
+    return name, why.rstrip(".")
 
 
 def is_engineer_workspace(ws: str | Path) -> bool:
@@ -613,6 +629,7 @@ class EngineerJob:
     first_words = "Mesh this part for FEA."
     failure_marker = "fea_build_failed"
     hands_off = True        # a shell read in the user's words goes to the shell route (FEA only)
+    picks_engine = True     # the engine is chosen as it designs (FEA); a CFD run's is settled before it starts
     no_part = ("The part's solid did not reach the mesher, so no mesh was made. Please upload the file again.")
     unreadable = ("gmsh could not read this part, so no mesh was made. Re-exporting it from your CAD tool as STEP "
                   "usually fixes this.")
@@ -851,6 +868,29 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         # (just before the first build: said, then the messages read once more - each claimed for this mesh)
         session.on_lock = lambda: REC.mark_building(sid, str(job_id))
         session.claim_this = lambda nid: REC.decide_midrun(sid, nid, "this", str(job_id)) == "this"
+    said_engine: list[tuple[str, str]] = []
+
+    async def say_engine() -> None:
+        # THE ENGINE AND WHY, once there is one: the run box's engine row says nothing before this (dev, 18 Dec)
+        from meshpipeline.pipeline.engine_select import say_chosen
+        now = engine_chosen(session)
+        # (no publisher: a run nobody watches, as for every other line of it)
+        if job_id and publish is not None and now not in said_engine:
+            said_engine.append(now)
+            await say_chosen(str(job_id), *now, op_id=f"{OP_ENGINE}:{len(said_engine)}")
+    if kind.picks_engine:
+        mark, loop = session.on_lock, asyncio.get_running_loop()
+
+        def on_first_build() -> None:
+            # (session calls this from a thread, just before the first build)
+            if mark is not None:
+                mark()
+            asyncio.run_coroutine_threadsafe(say_engine(), loop).result(timeout=30)
+        session.on_lock = on_first_build
+        if session.s.get("chat"):
+            # the plan the user pressed Proceed on has its engine already: the choice is over before the design starts
+            # (said again at the first build only when the engineer changed it)
+            await say_engine()
     pending = [n for n in session.s.get("midrun") or [] if not n.get("taken")]
     followup: list[dict] = []
     parent = change_job_of(state)
@@ -880,6 +920,7 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         # the shell route (out of the engineer's scope) takes the job, with the user's words unchanged
         logger.info("fea engineer: the user's words ask for a shell - the shell route meshes it - job_id=%s",
                     job_id)
+        await say_engine()
         return await FD.drive(workspace, {**s, "fea_mesh_as": "shell"}, job_id=job_id, publish=publish, run=run,
                               source_path=source_path)
     if not out.mesh_path or not Path(out.mesh_path).exists():

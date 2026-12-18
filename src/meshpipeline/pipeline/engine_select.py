@@ -84,6 +84,43 @@ async def _publish(job_id: str, text: str, op_id: str) -> None:
         pass
 
 
+def chosen_while_designing(state) -> bool:
+    """Whether Opus picks this run's engine as it designs (an FEA solid, engines/fea_engineer): then nothing is chosen
+    when the run starts, and the run box names no engine until `say_chosen` (dev, 18 Dec: "chosen by Opus / Why: it
+    reads your part, then picks the mesher and its settings" stood there before anything was chosen)."""
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import fea_engineer as FE
+    return FD.driver_for(state) is FE.drive
+
+
+async def open_choosing(state) -> None:
+    """THE CHOICE BEGINS NOW: the engine's step opens as the first attempt starts, after the CAD check is over, on a run
+    whose engine Opus picks as it designs. Nothing on any other run (its engine was settled, and said, before)."""
+    from meshpipeline.contracts.event_stream import StaleExecutionPublish
+    try:
+        if not chosen_while_designing(state):
+            return
+        from meshpipeline.application.execution_publisher import execution_publisher
+        await execution_publisher(str(state.get("job_id") or ""), agent="engine_select").astage(op_id="choosing")
+    except StaleExecutionPublish:
+        raise
+    except Exception:  # noqa: BLE001 - the user stream is never load-bearing
+        logger.info("engine_select: the choice's start was not said", exc_info=True)
+
+
+async def say_chosen(job_id: str, name: str, why: str, *, op_id: str) -> None:
+    """The engine Opus chose and why, said as it starts its first build: the run box's engine row."""
+    from meshpipeline.contracts.event_stream import StaleExecutionPublish
+    try:
+        from meshpipeline.application.execution_publisher import execution_publisher
+        await execution_publisher(job_id, agent="engine_select").anote(
+            f"Mesh engine: {name}" + (f" - {why}" if why else ""), op_id=op_id)
+    except StaleExecutionPublish:
+        raise
+    except Exception:  # noqa: BLE001 - the user stream is never load-bearing
+        logger.info("engine_select: the chosen engine was not said", exc_info=True)
+
+
 async def _measured_ladder(state, engine: str) -> dict:
     # THE ORDER THE LADDER WALKS FOR THIS GEOMETRY, measured once at the start of the run
     # (pipeline/engine_fallback.seed_measured_order): the run's geometry measured and the engines

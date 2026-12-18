@@ -1,12 +1,17 @@
-// Responsibility: Say which of the run box's four rows a backend event belongs to - THE ONE TABLE, for every route.
-// Owns: the four rows (their titles, what each says while it runs, what each says when a route has nothing for it),
+// Responsibility: Say which of the run box's rows a backend event belongs to - THE ONE TABLE, for every route.
+// Owns: the five rows (their titles, what each says while it runs, what each says when a route has nothing for it),
 // which backend stage feeds which row, and the one rule that splits the builder's work into designing and creating.
 // Boundaries: pure - no DOM, no renderer. The renderer (render/stage.js) and the live line (render/run_progress.js)
 // both read their rows from here, so the box looks the same for FEA, CFD, a thermal model, a shell and any route after.
 
-/* THE FOUR ROWS, in the order a run goes through them. Every route shows all four: a route that
- * skips one still shows it, with its `none` words, so the box never changes shape. */
+/* THE ROWS, in the order a run goes through them, and they run strictly in it (Areen, 18 Dec: "it should make sense and
+ * be chronological and actually be on the step its on"): one is running, every one before it is done, every one after it
+ * has not started and says nothing. Every route shows all of them: a route that skips one still shows it, with its
+ * `none` words, so the box never changes shape. The CAD check is the first: it was filed under "Choosing the engine",
+ * which then ran, with the check's words and clock, beside the repair. Its title says repairing once something is. */
 export const ROWS = [
+  { key: "repair", title: "Checking your CAD", doing: "Checking your CAD…",
+    none: "" },
   { key: "engine", title: "Choosing the engine", doing: "Choosing the engine…",
     none: "The engine was set before the run started." },
   { key: "design", title: "Designing the mesh", doing: "Designing the mesh…",
@@ -22,7 +27,7 @@ export const ROW_KEYS = ROWS.map((r) => r.key);
 /* WHICH ROW EACH BACKEND STAGE FEEDS. A new route that publishes under a stage of its own adds one
  * line here - nothing else in the box changes. A stage not listed joins the row the run is in. */
 export const STAGE_ROW = {
-  intake: "engine", engine_select: "engine", repair: "engine", geometry_admission: "engine",
+  intake: "repair", repair: "repair", geometry_admission: "repair", engine_select: "engine",
   builder: "build", executor: "review", classifier: "review", reviewer: "review", outcome: "review",
 };
 

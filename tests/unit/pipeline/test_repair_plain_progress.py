@@ -372,7 +372,8 @@ def test_the_relay_publishes_typed_events_from_the_engines_thread(monkeypatch):
         return relay
 
     relay = asyncio.run(_run())
-    assert len(relay.events) == len(ENGINE_EVENTS) and len(rows) == len(ENGINE_EVENTS)
+    # each step is said ONCE, typed: a plain step row as well put it on a second row of the run box (dev, 18 Dec)
+    assert len(relay.events) == len(ENGINE_EVENTS) and rows == []
     assert [(s["stage"], s["text"], s.get("result"), s["problem_type"]) for s in said] == [
         ("checking", "Found 2 problems to fix", None, None),
         ("repairing", "Repairing a thin gap — problem 1 of 2", None, "close_faces"),

@@ -27,7 +27,7 @@ import { displayText } from "./geometry_form.js";
 import { createRunProgress } from "./run_progress.js";
 // THE ONE FORMAT: the five build steps, the one caption under the one bar, each section's fixed facts
 import { BUILD_KEYS, RUNNING, attemptHeading, caption, designFacts, elapsedWords, engineFacts, engineLabel, isMended, isNewTry, stepOf,
-  stepTitle, verdictWords } from "../core/run_format.js";
+  stepTitle, verdictWords, cadWords } from "../core/run_format.js";
 // the repair lane's words: every line it shows is built there, from the typed event
 import { foundWords, headlineOf, meshersLine, progressLine, statusOf } from "../core/repair_words.js";
 // the lane's last line for a repair parked for a person: the API's own words (pipeline/repair_attempt._WAITING_LINE)
@@ -174,7 +174,7 @@ export const Stage = {
     // mesh bar a run left open when it ended mid-mesh all belonged to that run: kept, the next
     // run's "Attempt 1" header went missing and its mesh bar never appeared (the old, detached
     // one still counted as open).
-    this._att=null;this._attSep=null;this._built=new Set();this._seq=0;this.meshBar=null;this._ended=false;
+    this._engineAsked=false;this._builderOn=false;this._att=null;this._attSep=null;this._built=new Set();this._seq=0;this.meshBar=null;this._ended=false;
     // the build's attempts (each with its steps), the machine sentence and a switch of engine waiting for its attempt
     this._tries=[];this._triesOf=0;this._machine='';this._switchWhy='';this._noun='';
     // ...and so did the stopped clock and the last event's time
@@ -746,8 +746,8 @@ export const Stage = {
       if(pick)pick(c.send||c.label);}));
     this.col().appendChild(g);this._qcEl=g;this.scrollBottom();},
 
-  /* THE RUN BOX: a header (what the run is doing, its one total time, Cancel) and FOUR ROWS - choosing the
-     engine, designing the mesh, creating it, reviewing it - the same four for every route (core/run_rows.js
+  /* THE RUN BOX: a header (what the run is doing, its one total time, Cancel) and ITS ROWS - checking the CAD, choosing
+     the engine, designing the mesh, creating it, reviewing it - the same for every route (core/run_rows.js
      holds the one table that says which backend stage feeds which row). Each row has ONE time (how long it
      ran, summed over rebuilds), a few plain lines that are always in view (what was chosen, the design's
      decisions, what was built, what the review found), the live line while it runs, and its steps folded
@@ -775,7 +775,7 @@ export const Stage = {
     this._tick=setInterval(()=>{
       const c=p.querySelector('.proc-clock');
       if(c&&!this.finished)c.textContent=fmtDur(this._shownMs(this.serverNow()-this.t0));
-      Object.values(this.rows||{}).concat(this._rr?[this._rr]:[]).forEach(r=>{if(r.state==='active')r.dur.textContent=fmtDur(this._capped(r.spent+Math.max(0,this.serverNow()-r.t0)));});
+      Object.values(this.rows||{}).forEach(r=>{if(r.state==='active')r.dur.textContent=fmtDur(this._capped(r.spent+Math.max(0,this.serverNow()-r.t0)));});
       if(!this.finished&&(this._lineTick=(this._lineTick||0)+1)%2===0){this.drawLive();
         if(this._rr&&this._rr.state==='active')this._drawRepairLive();}
     },500);
@@ -849,22 +849,36 @@ export const Stage = {
      (core/run_rows.js) says which row its stage feeds, and the builder's work is its design until
      the mesher starts. */
   seen(ev,stage){this._ev=ev;
+    if(stage===DESIGNS_IN)this._builderOn=true;
     if(ev&&ev.type!=='attempt'&&stage===DESIGNS_IN&&startsBuild(ev))this._building=true;},
   rowKey(agent){return ROW_KEYS.includes(agent)?agent:rowFor(agent,this._ev,this._building,this._activeKey||'engine');},
   // the row an event of `agent` goes to, open and running
-  node(agent){this.ensureProc();return this._activate(this.rowKey(agent),agent);},
+  node(agent){this.ensureProc();
+    const key=this.rowKey(agent),cad=this.rows.repair,eng=this.rows.engine;
+    if(key==='engine'&&!this._building)this._engineAsked=true;
+    if(key==='engine'&&eng.state==='todo'&&cad.state!=='done'){
+      // THE CAD CHECK COMES FIRST: an engine settled before the run starts is kept, and said once its turn comes. What
+      // runs meanwhile is the part being made ready for the check (a run that then checks nothing says no check)
+      if(cad.state==='todo'){cad.prep=true;this._activate('repair',agent);}
+      return eng;}
+    if(key==='repair'&&!cad.lines.size&&agent==='repair')cad.prep=false;
+    // OPUS PICKS THE ENGINE FIRST, then designs with it: until the run names one, its work is that choice
+    if(key==='design'&&this._choosing())return this._activate('engine',agent);
+    return this._activate(key,agent);},
+  _choosing(){const e=this.rows.engine;return !!this._engineAsked&&!e.lines.has('engine')&&e.state!=='done';},
   stage(agent){return this.node(agent);},
   _activate(key,agent){
     const row=this.rows[key],i=ROW_KEYS.indexOf(key);
     // A LATE WORD FOR A FINISHED ROW (the design's receipt said again once the mesh is built) joins
     // that row without opening it again: the run does not step backwards
-    if(row.state==='done'&&ROW_KEYS.slice(i+1).some(k=>this.rows[k].state!=='todo'&&!this.rows[k].skipped))return row;    ROW_KEYS.forEach((k,j)=>{const r=this.rows[k];if(k===key)return;
+    if(row.state==='done'&&ROW_KEYS.slice(i+1).some(k=>this.rows[k].state!=='todo'&&!this.rows[k].skipped))return row;
+    ROW_KEYS.forEach((k,j)=>{const r=this.rows[k];if(k===key)return;
       if(r.state==='active')this._close(r);
+      // an engine settled before its turn came: its turn is now, and it is done
+      else if(k==='engine'&&j<i&&this._engineSettled())return;
       // a row the run went past without a word (a pinned engine, an engine that designs nothing)
       // still shows, as done with nothing to do; its own words come from ROWS[].none at the end
       else if(j<i&&r.state==='todo'){r.state='done';r.skipped=true;r.tEnd=this.now();this.paint(r);this._drawSaid(r);}});
-    // the mesh rows start once the repair is over: its lane closes as the first of them opens
-    if(this._rr&&this._rr.state==='active'&&key!=='engine')this._repairClose();
     if(row.state!=='active'){
       // the lane is known before the caption is drawn: "Reviewing the mesh against your brief" from its first frame
       Object.assign(row,{state:'active',t0:this.now(),tEnd:null,skipped:false,seq:++this._seq,lane:agent||row.lane});
@@ -877,33 +891,42 @@ export const Stage = {
   _close(r){if(!r||r.state!=='active')return;
     r.spent+=Math.max(0,this.now()-r.t0);r.state='done';r.tEnd=this.now();
     r.dur.textContent=fmtDur(this._capped(r.spent));if(this._activeKey===r.key)this._activeKey=null;
-    this.paint(r);this._drawSaid(r);this.drawLive();},
+    // made ready and then not checked (a run with no check): a step it had nothing to do in
+    if(r.key==='repair'&&r.prep&&!r.lines.size&&!r.count)r.skipped=true;
+    this.paint(r);this._drawSaid(r);
+    if(r.key==='repair'){this._repairCount(r);this._drawRepairLive();this._engineSettled();}
+    this.drawLive();},
+  // an engine named before its turn (the CAD check ran first): done the moment its turn comes, in no time of its own
+  _engineSettled(){const r=this.rows.engine;
+    if(r.state!=='todo'||!r.lines.has('engine')||this.rows.repair.state!=='done')return false;
+    Object.assign(r,{state:'done',t0:this.now(),tEnd:this.now(),seq:++this._seq});
+    r.dur.textContent=fmtDur(0);this.paint(r);this._drawSaid(r);return true;},
+  // THE ENGINE IS NAMED: the choice is over, and the design starts where the builder is already at work
+  _engineNamed(){const r=this.rows.engine;
+    if(r.state==='active'){this._close(r);if(this._builderOn)this._activate('design',DESIGNS_IN);}
+    else this._engineSettled();},
   done(a){const r=this.rows&&this.rows[ROW_KEYS.includes(a)?a:(STAGE_ROW[a]||'')];if(r)this._close(r);},
 
-  /* THE REPAIR LANE. A run whose choice includes a CAD repair says, above the mesh's rows, what the repair is doing
+  /* THE REPAIR. A run whose choice includes a CAD repair says, in the box's first row, what the repair is doing
      - in the customer's words, from the typed `repair_progress` events (core/repair_words.js): the problems it
      found, the one it is on ("Repairing a thin gap — problem 3 of 12") with a count and a bar, and how it ended.
-     It is a row like the others (the same dot, name, time, lines in view and steps folded), drawn only when a
-     repair runs, so a mesh-only run's box is the four rows it always was. */
+     It is the CAD check's own row (the check and the repair are one step to the user), titled "Repairing your CAD"
+     once there is something to repair. */
   _repairRow(){this.ensureProc();if(this._rr)return this._rr;
-    const d={key:'repair',title:'Repairing your CAD'};
-    const row=this._row(d);
-    // the lane leads the box: the repair runs before the mesh is designed
-    this.tl.insertBefore(row.el,this.tl.firstChild);
+    const row=this.rows.repair;
     row.el.classList.add('rr-repair');
-    Object.assign(row,{agent:'repair',index:null,total:null,fixed:null,later:0,now:''});
+    Object.assign(row,{index:null,total:null,fixed:null,later:0,now:'',prep:false});
+    row.liveEl.dataset.sig='';
     this._rr=row;return row;},
+  _repairTitle(){const n=this._rr&&this._rr.el.querySelector('.nm');if(n)n.textContent='Repairing your CAD';},
   repairProgress(ev){
     const L=progressLine(ev);if(!L.text&&!L.step)return;
     const row=this._repairRow();
+    if(L.total>0||(L.step&&!['checking','done'].includes(L.step)))this._repairTitle();
     if(L.total!=null)row.total=L.total;
     if(L.index!=null)row.index=L.index;
     if(L.fixed!=null)row.fixed=L.fixed;
-    if(row.state==='todo'&&!L.done){
-      // a mesh row the run had already opened (the engine chosen first) gives way to the repair
-      ROW_KEYS.forEach(k=>{const r=this.rows[k];if(r.state==='active')this._close(r);});
-      Object.assign(row,{state:'active',t0:this.now(),tEnd:null,seq:++this._seq});
-      row.dot.className='tl-dot active';}
+    if(row.state==='todo')this._activate('repair','repair');
     row.worked=true;
     // THE STANDING COUNT is every problem found so far, as the result will list them: a later check that found more
     // grows it and says how many came later (prod, 0057_00578564: "Found 1 problem to fix", the result said 5)
@@ -920,7 +943,7 @@ export const Stage = {
     else row.now=L.text||row.now;
     this._repairCount(row);this._drawRepairLive();},
   // the count beside the lane's name: the problem it is on while it runs, how many it fixed once it ended
-  _repairCount(row){
+  _repairCount(row){if(row!==this._rr)return;
     const t=row.total,i=row.index,f=row.fixed;
     row.ct.textContent=row.state==='done'&&t!=null&&f!=null?`${f} of ${t} fixed`
       :t?`${Math.min(i||0,t)} of ${t}`:'';},
@@ -939,10 +962,7 @@ export const Stage = {
     const m=meshersLine(r,{meshed});if(m)this._line(row,'mesh',m);
     this._repairCount(row);this.paint(row);
     return v;},
-  _repairClose(){const r=this._rr;if(!r||r.state!=='active')return;
-    r.spent+=Math.max(0,this.now()-r.t0);r.state='done';r.tEnd=this.now();
-    r.dur.textContent=fmtDur(this._capped(r.spent));
-    this.paint(r);this._drawSaid(r);this._repairCount(r);this._drawRepairLive();},
+  _repairClose(){if(this._rr)this._close(this._rr);},
   // the lane's live line: what it is doing now, and a bar of problems done out of found
   _drawRepairLive(){const r=this._rr;if(!r)return;const el=r.liveEl;
     const on=r.state==='active'&&!this._ended&&!!r.now;
@@ -958,8 +978,8 @@ export const Stage = {
   /* A REPAIR-ONLY RUN ("Repair CAD only"): no mesh is built, so the box is the repair's lane alone, under a header
      that says so. Said by the job's own choice (main.js, from the status poll or the result). */
   repairOnly(){this.ensureProc();if(this._repairOnly)return;this._repairOnly=true;
-    this._repairRow();
-    ROW_KEYS.forEach(k=>{this.rows[k].el.hidden=true;});
+    this._repairRow();this._repairTitle();
+    ROW_KEYS.forEach(k=>{this.rows[k].el.hidden=k!=='repair';});
     const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent='Repairing your CAD';},
   /* A CHANGE TO A DELIVERED MESH (asked in the chat on the result): the same one progress box, under a header that says it is
      the user's change being applied - never a bare "Generating mesh" that reads as starting over. */
@@ -988,6 +1008,8 @@ export const Stage = {
     // THE REVIEW ROW is its own story (render/review_row): the checks and what fell short, the pictures, what the
     // reviewer noted and the verdict - the grid of pictures is moved into its slot, never redrawn
     if(row.key==='review')return this._drawReview(row);
+    // A STEP THAT HAS NOT STARTED SAYS NOTHING (its engine may be settled already: it is said when its turn comes)
+    if(row.key==='engine'&&row.state==='todo'&&!this._ended){row.saidEl.innerHTML='';return;}
     const lines=[...row.lines.values()];
     let html='';
     if(row.key==='design'){
@@ -999,9 +1021,9 @@ export const Stage = {
       if(!rec.length&&!says.length&&row.lines.has('plan'))says.push(row.lines.get('plan'));
       if(row.state!=='active'||rec.length){const f=designFacts(rec,says,this._machine);html+=this._factsHtml(row,f.facts,f.more);}}
     else if(row.key==='engine'){
-      // THE ENGINE'S THREE FACTS: the engine in plain words, why, and what the CAD check found; a warning opens below
-      const f=engineFacts(row.lines.get('engine'),row.lines.get('repair'));
-      const rest=[...row.lines.entries()].filter(([k])=>k!=='engine'&&k!=='repair').map(([,t])=>t);
+      // THE ENGINE'S TWO FACTS: the engine in plain words and why; a warning opens below
+      const f=engineFacts(row.lines.get('engine'));
+      const rest=[...row.lines.entries()].filter(([k])=>k!=='engine').map(([,t])=>t);
       html+=this._factsHtml(row,f,rest);}
     else{
       if(row.key==='build')html+=this._buildHtml(row);
@@ -1009,15 +1031,15 @@ export const Stage = {
     if(!html&&row.state==='done'&&(this._ended||row.skipped||row.key==='design')){
       // a row with steps folded under it did its work there: never "Nothing to design here" over the AI mesh
       // engineer's own plan and builds (live run 3, 15 Dec)
-      const d=row.key==='repair'?{none:''}:rowDef(row.key),none=(row.worked||row.count)&&d.quiet?d.quiet:d.none;
+      const d=row.key==='repair'?{none:row.skipped?'No CAD check was run.':''}:rowDef(row.key),none=(row.worked||row.count)&&d.quiet?d.quiet:d.none;
       if(none)html=`<p class="rr-line none">${esc(none)}</p>`;}
     row.saidEl.innerHTML=html;},
   /* A LINE FOLDED UNDER THE ROW, said once: never one the row already shows in view, nor the row's own name
      ("Designing the mesh" under "Designing the mesh"), nor the builder's closing "Mesh built" under a row that says
      what was built in view (dev-areen job 735f7acb: every line of the build row came twice once it was opened) */
   _fold(row,text,cls=''){const t=String(text||'').trim();if(!t)return;
-    const title=row.key==='repair'?'':rowDef(row.key).title;
-    if(t===title||[...row.lines.values()].includes(t)||(row.key==='build'&&/^Mesh built\b/.test(t)))return;
+    // ...nor another row's: "Designing the mesh", said as the builder starts, under the engine it is still choosing
+    if(ROWS.some(d=>d.title===t)||[...row.lines.values()].includes(t)||(row.key==='build'&&/^Mesh built\b/.test(t)))return;
     this._step(row,`<div class="e-info${cls}">${esc(t)}</div>`);},
   /* THE FINISHED BOX, FOLDED: its header (the verdict and the time) is the whole box until opened; the reviewer's
      pictures move to one row of small thumbnails under it, the same buttons (a click enlarges one) */
@@ -1126,6 +1148,7 @@ export const Stage = {
     // (core/run_format.caption) - inside the running step for the build, under the section's facts for the others
     const t=this.serverNow(),noun=this.noun();
     ROW_KEYS.forEach(k=>{const r=this.rows[k],el=r.liveEl;
+      if(k==='repair'&&this._rr)return;      // the repair draws its own (_drawRepairLive)
       const off=()=>{if(!el.hidden){el.hidden=true;el.innerHTML='';el.dataset.sig='';}};
       if(k!==key){off();return;}
       let cap,host=el;
@@ -1138,7 +1161,7 @@ export const Stage = {
         const s=r.now&&r.state==='active'&&r.now.t0>=(r.t0||0)?r.now:null;
         const doing=v.state==='queued'?(String(v.current||'').replace(/…$/,'')||'Waiting for a mesh machine')
           :s?s.doing:k==='review'&&r.lane==='reviewer'?'Reviewing the mesh against your brief'
-          :k==='engine'&&r.lane==='repair'?'Checking your part for repair':RUNNING[k];
+          :k==='repair'&&r.prep?'Getting your part ready':RUNNING[k];
         cap=caption({doing,n:s&&s.n,of:s&&s.of,unit:s&&s.unit,noun,elapsed:(t-((s&&s.t0)||r.t0||this.t0||t))/1000});}
       const sig=JSON.stringify([cap.text,cap.frac==null]);
       host.hidden=false;
@@ -1155,7 +1178,7 @@ export const Stage = {
     // ...in its plain label: the event carries the engine's id ("gmsh", "bodyfit"), never shown as it is
     const label=engineLabel(engine);
     if(label&&(!e.lines.has('engine')||this._tries.length>1&&engineFacts(e.lines.get('engine'))[0]!==label)){
-      this._line(e,'engine',label+(this._switchFor&&e.lines.has('engine')?` - ${this._switchFor}`:''));this.paint(e);}
+      this._line(e,'engine',label+(this._switchFor&&e.lines.has('engine')?` - ${this._switchFor}`:''));this._engineNamed();this.paint(e);}
     if(this.meshBar)return;
     this.meshBar={t0:this.now(),engine};
     Run.meshing(engine,budget,history,this.now());this.drawLive();},
@@ -1164,6 +1187,8 @@ export const Stage = {
   // THE RUN'S NARRATION: a decision said in plain words is a line of its row; work being done is a
   // folded step and the live line
   narrate(agent,ev){if(!ev||!ev.text)return;
+    // a step of the repair said here as well (a run recorded before 18 Dec): its lane has said it, typed
+    if(agent==='repair'&&this._rr)return;
     const row=this.node(agent),t=String(ev.text).trim();
     if(/^(cells|elements|shell elements)$/.test(String(ev.unit||'')))this._unit=String(ev.unit);
     if(/^(cells|elements)$/.test(String(ev.unit||''))&&!this._noun)this._noun=String(ev.unit);
@@ -1295,6 +1320,9 @@ export const Stage = {
       else this._tries=[{k:1,of:null,why:said,steps:[],t0:this.now()}];
       ['design','build','review'].forEach(k=>{this.paint(this.rows[k]);this._drawSaid(this.rows[k]);});}
     this._att=n;this._building=false;
+    // the builder starts: the CAD check is over, and where no engine was settled before, the choice of one begins
+    if(this.rows.repair.state==='active')this._close(this.rows.repair);
+    if(this._choosing())this._activate('engine',DESIGNS_IN);
     Run.attempt(n,this.now());this.drawLive();},
   // THE REVIEW'S VERDICT, kept on its row: it decides the row's mark while the run is open (a FAIL is never a
   // tick); once a delivered run ends, the run's verdict does (render/review_row.reviewMark). Its words are the
@@ -1339,8 +1367,10 @@ export const Stage = {
       // ...and the next engine's "why" is what the first could not do
       this._switchWhy=t;this._switchFor=t.split(' · ')[0].replace(/^./,c=>c.toLowerCase());
       this.paint(n);this.drawLive();return;}
-    if(agent==='engine_select'){Run.engine(t,this.now());this._line(n,'engine',t);}
-    else if(agent==='repair')this._line(n,'repair',t);
+    if(agent==='engine_select'){Run.engine(t,this.now());this._line(n,'engine',t);this._engineNamed();}
+    // the check's closing note: its result in view when no repair ran, a step of the repair when one did
+    else if(agent==='repair'&&this._rr)this._fold(n,t,warn?' warn':'');
+    else if(agent==='repair')this._line(n,'repair',cadWords(t));
     else if(warn||tone==='error')this._line(n,'warn:'+t,t);
     if(agent!=='repair'&&agent!=='engine_select')this._fold(n,t,warn?' warn':'');
     this.paint(n);this.drawLive();},
@@ -1516,8 +1546,6 @@ export const Stage = {
     // review left points open is a warning on that review, not a failure.
     const rows=this.rows?ROW_KEYS.map(k=>this.rows[k]):[];
     const open=rows.filter(n=>n.state==='active');
-    // THE REPAIR LANE ends with the run: a lane still open when the run failed is where it stopped
-    if(this._rr&&this._rr.state==='active'){if(cancelled)this._rr.mark='ended';else if(failed)this._rr.mark='bad';}
     if(data.repair&&data.repair.choice==='standalone')this.repairOnly();
     // a mesh was built from the repaired part when a repair-and-mesh run passed: its lane then says only how many
     // meshing tools accept the part, never "may still fail to mesh" under a mesh that is ready

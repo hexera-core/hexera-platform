@@ -1,4 +1,4 @@
-# Responsibility: Verify the run shows its repair check as one line of the "Choosing the engine" row, in sight with the row's steps folded, inside the run card, and the live line naming it while it runs.
+# Responsibility: Verify the run shows its repair check in the box's first row, "Checking your CAD", in sight with the row's steps folded, inside the run card, and the live line naming it while it runs.
 # Boundaries: the console's own modules in the page, fed through the one event dispatch; no network. It reads the DOM, never pixels.
 from __future__ import annotations
 
@@ -40,25 +40,25 @@ def _play(live, line: str, tone: str = "info") -> dict:
     })()""", timeout=60)
 
 
-def test_the_repair_check_is_a_line_of_the_engine_row(live):
+def test_the_repair_check_is_the_first_row_and_the_engine_follows_it(live):
     out = _play(live, "Repaired 3 defects: closed 2 gaps, flipped 1 face")
-    assert out["label"] == "Choosing the engine"
-    assert [r["name"] for r in out["rows"]] == ["Choosing the engine", "Designing the mesh",
+    assert out["label"] == "Checking your CAD"
+    assert [r["name"] for r in out["rows"]] == ["Checking your CAD", "Choosing the engine", "Designing the mesh",
                                                 "Creating the mesh", "Reviewing the mesh"], out
     # the rows sit inside the run's own card, under its "Generating mesh" header
     assert out["inCard"], out
-    engine = out["rows"][0]
-    # the engine, why, and the repair check - the engine row's three facts, in sight with the row folded
-    assert engine["said"] == ["cfMesh", "Why: the usual engine for this kind of run.",
-                              "CAD check: Repaired 3 defects: closed 2 gaps, flipped 1 face."], engine
-    assert not engine["open"] and "done" in engine["mark"], engine
+    cad, engine = out["rows"][:2]
+    # the check's result and the engine's two facts, each in its own row, in sight with the rows folded
+    assert cad["said"] == ["Repaired 3 defects: closed 2 gaps, flipped 1 face"], cad
+    assert engine["said"] == ["cfMesh", "Why: the usual engine for this kind of run."], engine
+    assert all(not r["open"] and "done" in r["mark"] for r in (cad, engine)), out["rows"]
     # while it runs, the live line in the row says what it is doing
-    assert re.match(r"^Still checking your part for repair · \d", out["checking"]), out
+    assert re.match(r"^Still checking your CAD · \d", out["checking"]), out
     assert_clean(live, "the run with a repair check")
 
 
 def test_defects_left_for_an_engineer_mark_the_row_with_a_warning(live):
     out = _play(live, "2 defects need an engineer's look; meshing your original file", "warn")
-    engine = out["rows"][0]
-    assert engine["said"][2].startswith("CAD check: 2 defects need an engineer"), engine
-    assert "warn" in engine["mark"], engine
+    cad = out["rows"][0]
+    assert cad["said"][0].startswith("2 defects need an engineer"), cad
+    assert "warn" in cad["mark"], cad
