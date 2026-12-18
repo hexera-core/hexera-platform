@@ -1,0 +1,37 @@
+{
+  "number": 14,
+  "id": "b_7f3a...",
+  "job_id": "1d2c...",
+  "parent": 9,
+  "study_id": "st_41...",
+  "round": 2,
+  "version": "Wing v1.2",
+  "status": "passed",
+  "status_words": "Passed",
+  "engine": "hexcore",
+  "started_by": "opus",
+  "worker_mode": "fix",
+  "started_at": "2026-12-17T14:02:11Z",
+  "ended_at": "2026-12-17T14:13:40Z",
+  "seconds": 689,
+  "steps": [
+    {"name": "Getting the machine ready", "seconds": 48, "reused": false},
+    {"name": "Meshing the surface", "seconds": 130, "reused": false},
+    {"name": "Filling the volume", "seconds": 362, "reused": false},
+    {"name": "Boundary layers", "seconds": 211, "reused": false},
+    {"name": "Improving the elements", "seconds": 40, "reused": false}
+  ],
+  "facts": {
+    "base_size_mm": 4.0, "growth": 1.2, "layers": 8, "first_layer_mm": 0.012,
+    "cells": 3400000, "nodes": 3610000, "worst_shape": 0.23, "under_floor": 0,
+    "size_min_mm": 0.4, "size_median_mm": 3.1, "size_max_mm": 38.0,
+    "layer_cover_pct": 97.2, "y_plus_est_max": 0.9, "cad_gap_max_mm": 0.03,
+    "cells_across_min": 3
+  },
+  "checks": [{"name": "Cells", "field": "cells", "op": "<=", "limit": 20000000, "value": 3400000,
+              "result": "passed", "measure": null}],
+  "fails": 0,
+  "summary": "Passed at 3.4 M cells; worst shape 0.23 at the flap root.",
+  "tries": [{"id": "b2", "kept": true, "why": "best worst shape"}],
+  "pictures": [{"url": "...", "caption": "Flap root, coloured by shape"}]
+}

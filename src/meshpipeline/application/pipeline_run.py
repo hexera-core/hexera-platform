@@ -1848,6 +1848,11 @@ async def _run_async(req: JobRequest) -> dict:
         # once their hold is stale, and the VM sweep deletes one whose job has ended.
         from meshpipeline.contracts.mesh_execution import release_job_machines
         await asyncio.to_thread(release_job_machines, job_id)
+        # THE WORKSPACE'S JOB END (engineer/ws_registry hook job_end): the build ledger's writer and every package's own
+        # step at a job's final status. After the job is final; never touches it (job_ended never raises).
+        if req.session_id:
+            from meshpipeline.engineer.ws_registry import job_ended as _ws_job_ended
+            await _ws_job_ended(job_id, req.session_id)
         # MESSAGES SENT DURING THE RUN THAT NO BUILD TOOK UP (review 3): the mesh is handed over now, so a change run
         # starts with them (or, for a stopped run, the user is told). After the job is final; never touches it.
         if req.session_id:
@@ -1944,6 +1949,8 @@ async def _run_async(req: JobRequest) -> dict:
             job_repo=job_repo, jlog=jlog, publish=_direct_closing,
             used_durable_checkpointer=_checkpointer_ok)
         if req.session_id and getattr(_crash, "finalized", False):
+            from meshpipeline.engineer.ws_registry import job_ended as _ws_job_ended
+            await _ws_job_ended(job_id, req.session_id)
             # (a crashed run delivered nothing: its messages are tried again in a change run, the user told so) - only
             # when THIS worker's failure was written: a fenced one's job goes on under its new owner, whose end does it
             from meshpipeline.application.engineer_followup import after_run as _engineer_followup
