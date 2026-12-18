@@ -67,12 +67,12 @@
 .wpl-sec{padding:9px 14px 10px;border-top:1px solid var(--divider)}
 .wpl-sec-t{margin:0 0 4px;color:var(--text-faint);font:500 10px/1.6 var(--mono);letter-spacing:.14em;text-transform:uppercase}
 .wpl-lines{display:flex;flex-direction:column;gap:1px;margin:0;padding:0;list-style:none}
-.wpl-lines li{display:flex;align-items:center;gap:6px;min-width:0}
+.wpl-lines li{display:flex;align-items:baseline;gap:6px;min-width:0}
 .wpl-set{flex:1;display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0;padding:3px 6px;
   margin:0 -6px;border:0;border-radius:var(--r-md);background:none;color:var(--text);font:400 var(--fs-sm)/1.45 var(--sans);
   text-align:left;cursor:pointer;transition:background-color .16s ease-out}
 .wpl-set:hover{background:var(--hover)}
-.wpl-k{min-width:0;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wpl-k{min-width:0;color:var(--text-muted);overflow-wrap:anywhere}
 .wpl-k::first-letter{text-transform:uppercase}
 .wpl-v{flex:none;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
 .wpl-set[aria-pressed="true"],.wpl-name[aria-pressed="true"]{background:var(--selected);
@@ -82,7 +82,8 @@
   outline-offset:1px}
 .wpl-word{flex:none;font-size:var(--fs-xs);color:var(--text-faint)}
 .wpl-check.is-failed .wpl-word{color:var(--danger)}
-.wpl-out{padding:3px 0;color:var(--text-muted);font-size:var(--fs-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wpl-out{padding:3px 0;color:var(--text-muted);font-size:var(--fs-sm);overflow-wrap:anywhere}
+.wpl-none{margin:0;padding:10px 14px 12px;color:var(--text-faint);font-size:var(--fs-sm);line-height:1.4}
 .wpl-more{align-self:flex-start;margin:-4px 14px 10px;padding:0;border:0;background:none;color:var(--text-faint);
   font:400 var(--fs-xs) var(--sans);cursor:pointer}
 .wpl-more:hover{color:var(--text)}

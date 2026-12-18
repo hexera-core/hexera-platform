@@ -94,7 +94,7 @@
 .band-near .pl-bin{fill:var(--warn)}
 .band-past .pl-bin{fill:var(--danger)}
 .pl-bing:hover .pl-bin,.pl-bing:focus-visible .pl-bin{stroke:var(--text);stroke-width:1}
-.pl-swatch{fill:var(--stone)}
+.pl-swatch{fill:var(--ok)}
 
 /* ---------------------------------------------------------------- the chat card ---------------------------------- */
 .wsp-card{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--border);

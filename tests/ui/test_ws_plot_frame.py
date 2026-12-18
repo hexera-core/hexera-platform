@@ -45,6 +45,10 @@ def _ready(live, base_url):
                   'the plot and pipeline windows in the registry');"""), timeout=35)
 
 
+# the plot a push brings comes first; starter plots the wing opened with may stand after it
+FIRST = f"{PANE}.querySelector('.wsp-plot')"
+
+
 def test_the_view_push_opens_the_plot_with_the_apis_points(live, base_url):
     _ready(live, base_url)
     wins = live.evaluate("window.__reg.windows().filter(w => ['plot', 'pipeline'].includes(w.id))"
@@ -53,17 +57,17 @@ def test_the_view_push_opens_the_plot_with_the_apis_points(live, base_url):
     assert "plot" in live.evaluate("window.__reg.cardKinds()")
 
     live.evaluate(f"window.__reg.emitPush({{status: 'view', show: {{window: 'plot', plot: {json.dumps(SPEC)}}}}})")
-    live.wait_for(f"{PANE} && !{PANE}.hidden && {PANE}.querySelectorAll('.pl-pt').length > 0", timeout=20,
+    live.wait_for(f"{PANE} && !{PANE}.hidden && {FIRST} && {FIRST}.querySelectorAll('.pl-pt').length > 0", timeout=20,
                   what="the plot in its pane")
     got = live.evaluate(f"""(async () => {{
       const api = await import('/static/js/api/workspace.js');
       const s = await api.series('mock-wing', {json.dumps(SPEC)});
-      const pts = [...{PANE}.querySelectorAll('.pl-pt')];
+      const pts = [...{FIRST}.querySelectorAll('.pl-pt')];
       return {{want: s.points.map(p => p.build).sort((a, b) => a - b),
               wantFail: s.points.filter(p => p.fails.length).map(p => p.build).sort((a, b) => a - b),
               drawn: pts.map(g => Number(g.dataset.build)).sort((a, b) => a - b),
               ringed: pts.filter(g => g.querySelector('.pl-ring')).map(g => Number(g.dataset.build)).sort((a, b) => a - b),
-              limits: [...{PANE}.querySelectorAll('.pl-limlab')].map(t => t.textContent),
+              limits: [...{FIRST}.querySelectorAll('.pl-limlab')].map(t => t.textContent),
               head: {PANE}.querySelector('.wsp-head').textContent}};
     }})()""")
     assert got["drawn"] == got["want"] and len(got["drawn"]) == 8, got
@@ -73,7 +77,7 @@ def test_the_view_push_opens_the_plot_with_the_apis_points(live, base_url):
 
     # a click on a point is "About #N"
     n = got["drawn"][-1]
-    x, y = live.evaluate(f"""(() => {{ const r = {PANE}.querySelector('.pl-pt[data-build="{n}"] .pl-dot')
+    x, y = live.evaluate(f"""(() => {{ const r = {FIRST}.querySelector('.pl-pt[data-build="{n}"] .pl-dot')
       .getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()""")
     live.click(x, y)
     live.wait_for(f"window.__reg.getContext().build === {n}", what="the chip to name the build")
@@ -93,3 +97,19 @@ def test_the_plot_card_draws_through_the_registry(live, base_url):
     live.evaluate("document.querySelector('.wsp-card-row').click()")
     live.wait_for(f"{PANE} && !{PANE}.hidden", what="the Plot window from the card")
     assert_clean(live, "the plot card")
+
+
+def test_a_wing_nobody_has_plotted_opens_on_its_starter_plots(live, base_url):
+    # the frame reopens the windows left open, so the stored plots go before the page loads
+    _ready(live, base_url)
+    live.evaluate("localStorage.removeItem('hexera.plots.mock-wing')")
+    _ready(live, base_url)
+    live.evaluate("window.__reg.openWindow('plot', {})")
+    live.wait_for(f"{PANE} && !{PANE}.hidden && {PANE}.querySelectorAll('.wsp-plot').length === 2"
+                  f" && [...{PANE}.querySelectorAll('.wsp-plot')].every(p => p.querySelectorAll('.pl-pt').length > 0)",
+                  timeout=20, what="two starter plots with points")
+    picks = live.evaluate(f"""[...{PANE}.querySelectorAll('.wsp-plot')].map(p =>
+      ['y', 'x', 'colour_by'].map(k => p.querySelector(`.wsp-sel[data-key=${{k}}]`).value))""")
+    assert picks == [["worst_shape", "base_size_mm", "growth"], ["cells", "base_size_mm", "growth"]], picks
+    live.evaluate("localStorage.removeItem('hexera.plots.mock-wing')")
+    assert_clean(live, "the starter plots in the frame")

@@ -122,7 +122,7 @@ export function ramp(lowRgb, highRgb) {
 }
 
 /** The measures a histogram can be drawn of, said as the viewer says them. */
-const MEASURE_WORDS = { scaled_jacobian: "Shape", aspect_ratio: "Aspect ratio", skewness: "Skewness",
+const MEASURE_WORDS = { scaled_jacobian: "Element shape", aspect_ratio: "Aspect ratio", skewness: "Skewness",
                         non_orthogonality: "Non-orthogonality", min_angle: "Smallest angle", size: "Size" };
 export function measureWords(m) {
   return MEASURE_WORDS[m] || keyWords(m);

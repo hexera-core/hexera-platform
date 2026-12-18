@@ -2,12 +2,12 @@
 //                 Opus used, each check and each output lands in exactly one box, in the order a mesh is made.
 // Boundaries: pure. The table below only says WHERE a fact is drawn; it decides nothing about the mesh. A step or a
 //             setting the table does not know still lands somewhere: an unknown step gets a box of its own, an unknown
-//             setting goes to the box of the engine that used it (Volume & layers).
+//             setting goes to the box of the engine that used it (Volume & layers). The six house boxes are always
+//             there, in order; getting a machine ready is part of bringing the CAD in, not a box of its own.
 
 export const BOXES = [
   { id: "cad", name: "CAD in" },
   { id: "clean", name: "Check & clean" },
-  { id: "ready", name: "Machine" },
   { id: "surface", name: "Surface mesh" },
   { id: "volume", name: "Volume & layers" },
   { id: "quality", name: "Quality" },
@@ -15,11 +15,11 @@ export const BOXES = [
 ];
 
 /** The study's worker step k (1-based, of the five "Creating the mesh" steps) is done once the worker is past it. */
-export const BOX_WORKER_STEP = { ready: 1, surface: 2, volume: 4, quality: 5 };
+export const BOX_WORKER_STEP = { cad: 1, surface: 2, volume: 4, quality: 5 };
 
 // the step names the run reports (core/run_format.js BUILD_STEPS and the reader's own), to their box; first match wins
 const STEP_BOX = [
-  [/machine/i, "ready"],
+  [/machine/i, "cad"],
   [/improv|quality|running the checks|smooth|optimi/i, "quality"],
   [/check|clean|repair|heal|defeature/i, "clean"],
   [/\bcad\b|reading|read the|upload|import/i, "cad"],
@@ -57,7 +57,8 @@ function settingKeys(build, fields) {
 }
 
 /** The boxes for one build: [{id, name, steps:[{name, seconds, reused}], settings:[{key, value}], checks:[Check],
- *  outputs:[Output], seconds, reused, engine}] in pipeline order. Only boxes that hold something are returned. */
+ *  outputs:[Output], seconds, reused, engine}] in pipeline order: the six house boxes, and a box for each step the
+ *  table does not know. A build with nothing recorded has no boxes. */
 export function placeBuild(build, { fields = [], outputs = [] } = {}) {
   const byId = new Map(BOXES.map((b, i) => [b.id, { ...b, at: i, steps: [], settings: [], checks: [], outputs: [] }]));
   const extra = [];
@@ -82,7 +83,8 @@ export function placeBuild(build, { fields = [], outputs = [] } = {}) {
   if (build && build.engine) byId.get("volume").engine = build.engine;
 
   const all = [...byId.values(), ...extra].sort((a, b) => a.at - b.at);
-  return all.filter((b) => b.steps.length || b.settings.length || b.checks.length || b.outputs.length).map((b) => {
+  if (!all.some((b) => b.steps.length || b.settings.length || b.checks.length || b.outputs.length)) return [];
+  return all.map((b) => {
     const secs = b.steps.reduce((t, s) => t + (Number(s.seconds) || 0), 0);
     const reused = b.steps.length > 0 && b.steps.every((s) => s.reused);
     return { ...b, seconds: secs, reused };
