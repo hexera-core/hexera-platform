@@ -380,3 +380,54 @@ def test_pictures_at_every_width(live):
         import base64
         (out / f"ws_chat_{w}.png").write_bytes(base64.b64decode(shot["data"]))
     live._send("Emulation.clearDeviceMetricsOverride", {})
+
+
+def test_the_best_point_is_the_studys_best_and_ties_go_as_the_study_orders_them(live):
+    """The card never names a different best than Opus or the study: a plot of the study's aim names the study's best
+    build, even when another build ties it; otherwise builds are ordered as the study orders them
+    (study_pick.tie_order): the better value, then fewer cells (none measured goes last), then the newer build. On a
+    part with a study, a plot of another number says "Lowest", not "Best"."""
+    _load(live)
+    tied = {"points": [{"build": 7, "x": 4, "y": 0.23, "fails": []}, {"build": 14, "x": 3.5, "y": 0.23, "fails": []},
+                       {"build": 9, "x": 2, "y": 0.31, "fails": ["Cells"]}],
+            "limits": [{"field": "worst_shape", "op": ">=", "value": 0.1, "label": "limit 0.10"}]}
+    cells = lambda c7, c14: [{"number": 7, "facts": {} if c7 is None else {"cells": c7}},  # noqa: E731
+                             {"number": 14, "facts": {} if c14 is None else {"cells": c14}}]
+    study = {"id": "st_1", "aim": {"field": "worst_shape", "better": "high"}, "best": {"build": 7, "value": 0.23},
+             "started_at": "2026-12-18T05:00:00Z"}
+    older = {"id": "st_0", "aim": {"field": "worst_shape", "better": "high"}, "best": {"build": 14, "value": 0.23},
+             "started_at": "2026-12-17T05:00:00Z"}
+    got = live.evaluate(f"""(() => {{
+      const best = (builds, studies) => Object.fromEntries(__X.vc.viewRows({json.dumps(PLOT)},
+        {{fields: {json.dumps(FIELDS)}, series: {json.dumps(tied)}, builds, studies}})).Best;
+      return {{
+        fewer:    best({json.dumps(cells(3400000, 5200000))}, []),
+        fewer2:   best({json.dumps(cells(5200000, 3400000))}, []),
+        same:     best({json.dumps(cells(3400000, 3400000))}, []),
+        unknown:  best({json.dumps(cells(None, None))}, []),
+        oneKnown: best({json.dumps(cells(None, 5200000))}, []),
+        study:    best({json.dumps(cells(5200000, 3400000))}, [{json.dumps(older)}, {json.dumps(study)}]),
+        gone:     best({json.dumps(cells(5200000, 3400000))}, [{{...{json.dumps(study)}, best: {{build: 99}}}}]),
+        other: Object.fromEntries(__X.vc.viewRows({json.dumps(LINE)}, {{fields: {json.dumps(FIELDS)},
+                                                  series: {json.dumps(LINE_SERIES)}, studies: [{json.dumps(study)}]}})),
+      }}; }})()""")
+    # #7 and #14 tie at 0.23 (#9 is higher but fails a check): fewer cells wins, whichever build it is
+    assert got["fewer"] == "#7 · 0.23 at 4 mm" and got["fewer2"] == "#14 · 0.23 at 3.5 mm"
+    # the same cells, or none measured: the newer build; a build with a count goes before one without
+    assert got["same"] == got["unknown"] == "#14 · 0.23 at 3.5 mm"
+    assert got["oneKnown"] == "#14 · 0.23 at 3.5 mm"
+    # the latest study on worst shape says #7: the card says #7, though #14 has fewer cells
+    assert got["study"] == "#7 · 0.23 at 4 mm"
+    # the study's best is not on this plot: the study's order again
+    assert got["gone"] == "#14 · 0.23 at 3.5 mm"
+    # cells on a part whose study aims at worst shape: the lowest, never called the best
+    assert "Best" not in got["other"] and got["other"]["Lowest"] == "#2 · 3.4 M at 4 mm"
+    # the studies and the builds are read with the series
+    got = live.evaluate(f"""(async () => {{
+      const calls = [];
+      const api = {{ fields: async () => ({{fields: []}}), series: async () => ({json.dumps(tied)}),
+                     listStudies: async (sid) => (calls.push('studies ' + sid), {{studies: [{json.dumps(study)}]}}),
+                     listBuilds: async (sid) => (calls.push('builds ' + sid), {{builds: {json.dumps(cells(1, 2))}}}) }};
+      const f = await __X.vc.plotFacts({json.dumps(PLOT)}, {{sid: 's1', api}});
+      return [calls.sort(), f.studies.length, f.builds.length]; }})()""")
+    assert got == [["builds s1", "studies s1"], 1, 2]
