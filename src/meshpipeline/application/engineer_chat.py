@@ -146,11 +146,16 @@ def proceed_offered(session_id: str) -> bool:
 
 # --------------------------------------------------------------------------------------------------- the API side
 def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: list | tuple = (),
-        running: bool = False, job_id: str = "") -> str:
+        running: bool = False, job_id: str = "", context: dict | None = None, kind: str | None = None) -> str:
     """Queue one talk turn for this message; the key the console polls. '' when it could not be queued. `faces`:
     the faces picked with it (the face map's id, label and signature); `images`: the pictures pasted or attached
     with it (the session's attachment rows - the worker reads their bytes); `running`: a run is going - the engineer
-    answers from the record as it stands and the record is not written (the run owns it)."""
+    answers from the record as it stands and the record is not written (the run owns it). `context`: what the
+    workspace's chip said the message is about (contract 8.3); the turn reads it through the turn_context hook.
+    `kind`: a turn nobody typed (package 05's "study round": the lead Opus woken after a round). Its words are never
+    shown as the user's, it never touches the reply slot of the user's own messages, and its reply is kept in the
+    conversation by itself (keep_unasked), with its steps and cards, whether or not a page is watching."""
+    from meshpipeline.application import chat_extras as CX
     from meshpipeline.contracts.geometry_check import enqueue_engineer_talk
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
 
@@ -158,9 +163,18 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
     source = GeometrySourceRef.from_row(row).to_payload() if row is not None else None
     key = uuid.uuid4().hex
     before = owed(str(session.id)) or {}
+    ctx = CX.clean_context(context)
+    if kind:
+        return _ask_unasked(session, owner_id=owner_id, text=text, kind=str(kind), key=key, ctx=ctx)
+    if before.get("key") and before.get("status") in ("done", "failed"):
+        # THE ANSWER KEEPS ITS QUESTION (8.8): when the last turn ended on a question, these words answer it
+        try:
+            CX.keep_answer(str(session.id), str(before["key"]), str(text or ""))
+        except Exception:  # noqa: BLE001 - the message still goes
+            logger.info("engineer chat: the answer was not kept - session=%s", session.id, exc_info=True)
     try:
         _write_owed(str(session.id), {"key": key, "status": "thinking", "since": time.time(),
-                                      "plan": before.get("plan") or "",
+                                      "plan": before.get("plan") or "", **({"context": ctx} if ctx else {}),
                                       **({"job_id": str(job_id)} if running and job_id else {})})
         purpose = purpose_of(session)
         ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
@@ -173,6 +187,44 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
         logger.warning("engineer chat: the talk turn was not queued - session=%s", session.id, exc_info=True)
         return ""
     return key if ok else ""
+
+
+def _ask_unasked(session, *, owner_id: str, text: str, kind: str, key: str, ctx: dict | None) -> str:
+    """A turn nobody typed, queued beside the user's own (its kind kept under its key, never in the reply slot)."""
+    from meshpipeline.application import chat_extras as CX
+    from meshpipeline.contracts.geometry_check import enqueue_engineer_talk
+    from meshpipeline.contracts.geometry_source import GeometrySourceRef
+    row = getattr(session, "geometry_source", None)
+    source = GeometrySourceRef.from_row(row).to_payload() if row is not None else None
+    try:
+        CX.mark_unasked(str(session.id), key, kind, context=ctx)
+        purpose = purpose_of(session)
+        ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
+                                   faces=[], source=source, images=[],
+                                   **({"purpose": purpose} if purpose != "fea" else {}))
+    except Exception:  # noqa: BLE001 - not queued: the caller is told
+        logger.warning("engineer chat: an unasked turn was not queued - session=%s", session.id, exc_info=True)
+        return ""
+    return key if ok else ""
+
+
+async def keep_unasked(session_id, *, session_repo, db_factory, messages=None) -> int:
+    """THE REPLIES OF TURNS NOBODY TYPED, kept in the conversation (by the history read and before a new message):
+    each finished one not yet kept, in the order they ended. How many were kept now."""
+    from meshpipeline.agents.intake import message as msg
+    from meshpipeline.application import chat_extras as CX
+    done = await asyncio.to_thread(CX.unasked_done, str(session_id))
+    if not done:
+        return 0
+    have = {str(m.get("reply_key")) for m in messages or [] if isinstance(m, dict) and m.get("reply_key")}
+    kept = 0
+    for row in done:
+        if row["key"] in have or not row.get("reply"):
+            continue
+        if await msg.keep_reply_once(session_id, str(row["reply"]), key=row["key"], by="mesh_engineer",
+                                     session_repo=session_repo, db_factory=db_factory):
+            kept += 1
+    return kept
 
 
 async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
@@ -229,7 +281,15 @@ async def collect(session_id, key: str, *, session_repo, db_factory) -> dict:
     in the conversation (once) and handed back with the plan."""
     got = await asyncio.to_thread(owed, str(session_id)) or {}
     if got.get("key") != key:
-        return {"status": "gone"}
+        from meshpipeline.application import chat_extras as CX
+        un = await asyncio.to_thread(CX.unasked, str(session_id), key)
+        if un is None:
+            return {"status": "gone"}
+        if not un.get("reply"):
+            # (a turn nobody typed, still working: its status line as for any other)
+            words = await asyncio.to_thread(doing_now, str(session_id), key)
+            return {"status": "thinking", **({"doing": words} if words else {})}
+        got = {**un, "key": key, "plan": ""}
     status = str(got.get("status") or "")
     if status == "thinking":
         if time.time() - float(got.get("since") or 0.0) > TALK_LIMIT_S + 120:
@@ -242,7 +302,11 @@ async def collect(session_id, key: str, *, session_repo, db_factory) -> dict:
     from meshpipeline.agents.intake import message as msg
     await msg.keep_reply_once(session_id, reply, key=key, by="mesh_engineer", session_repo=session_repo,
                               db_factory=db_factory)
+    from meshpipeline.application import chat_extras as CX
+    extras = await asyncio.to_thread(CX.for_reply, str(session_id), key)
     return {"status": "done" if status == "done" else "failed", "reply": reply, "plan": str(got.get("plan") or ""),
+            # (the turn's steps, cards and answered question: the page draws them now, as a reload would)
+            **extras,
             # (the words that streamed were not the words kept: the page replaces the bubble and says so)
             **({"corrected": True} if got.get("corrected") else {})}
 
@@ -349,9 +413,14 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     from meshpipeline.contracts import chat_push
     said = {"doing": "", "at": 0.0}
 
+    from meshpipeline.application import chat_extras as CX
+
     def doing(words: str) -> None:
         # THE STATUS LINE while it works (Areen, 15 Dec): the tool's own plain words, pushed at once and kept beside
         # the reply slot (never in it) for a page that polls - at most one write a second
+        if words:
+            # (and kept as the turn's step line, said done: the history shows it after the turn, spec F2)
+            CX.add_step(str(session_id), key, words)
         if not words or words == said["doing"]:
             return
         said["doing"] = words
@@ -370,6 +439,12 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     started = time.time()
     queued = owed(str(session_id)) or {}
     waited = started - float(queued["since"]) if queued.get("key") == key and queued.get("since") else None
+    # A TURN NOBODY TYPED (package 05's study round): kept in its own slot, never the user's reply slot
+    unasked = CX.unasked(str(session_id), key)
+    context = (unasked or {}).get("context") if unasked is not None else (
+        queued.get("context") if queued.get("key") == key else None)
+    # THIS TURN'S EXTRAS (spec F2): its steps and cards kept beside the reply, the message's context read into the turn
+    CX.begin_turn(str(session_id), key, context)
     try:
         REC.restore(str(session_id), here)
         pictures = _pictures(str(session_id), list(images or []))
@@ -397,6 +472,8 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
                        proceed=bool(proceed) and not running)
             if corrected:
                 row["corrected"] = True
+            if unasked is not None:
+                return             # (its own slot is written once, at the turn's end)
             current = owed(str(session_id)) or {}
             if current.get("key") in (None, key):
                 _write_owed(str(session_id), {**row, "plan": row.get("plan") or current.get("plan") or ""})
@@ -414,7 +491,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
                                               faces=list(faces or []), source=source, images=pictures,
                                               running=running, on_tool=doing, into=into, on_reply=shown,
                                               on_live=lambda p: chat_push.publish_live(str(session_id), key, p),
-                                              purpose=purpose))
+                                              purpose=purpose, context=context))
         if reply:
             row.update(status="done", reply=reply, plan=plan if not running else "",
                        proceed=bool(proceed) and not running)
@@ -442,6 +519,15 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
         logger.warning("engineer chat: the talk turn failed - session=%s", session_id, exc_info=True)
     finally:
         shutil.rmtree(here, ignore_errors=True)
+        CX.end_turn(str(session_id), key)
+    if unasked is not None:
+        # its reply in its own slot, then the push: a page watching fetches it; one that is not finds it in the history
+        try:
+            CX.unasked_said(str(session_id), key, {k: row[k] for k in ("status", "reply") if k in row})
+        except Exception:  # noqa: BLE001 - said in the log; the history then lacks this reply
+            logger.warning("engineer chat: an unasked reply was not kept - session=%s", session_id, exc_info=True)
+        chat_push.publish(str(session_id), key, row["status"])
+        return {"status": row["status"]}
     current = owed(str(session_id)) or {}
     if current.get("key") in (None, key):
         # (a newer message's turn owns the slot: this answer is dropped, as the user has moved on)
@@ -455,7 +541,9 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
                 source: dict | None, images: list | None = None,
                 running: bool = False, on_tool=None, into: str = "",
-                on_reply=None, purpose: str = "fea", on_live=None) -> tuple[str, str, dict | None, bool]:
+                on_reply=None, purpose: str = "fea", on_live=None,
+                context: dict | None = None) -> tuple[str, str, dict | None, bool]:
+    from meshpipeline.application.build_ledger import read_builds
     from meshpipeline.application.engineer_part import talk_part
     from meshpipeline.engineer.ports import router_checker, router_engineer
     from meshpipeline.engineer.session import EngineerSession
@@ -467,9 +555,13 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     route, name, check, step = part.route, part.name, part.check, part.upload
     session = EngineerSession(here, purpose=purpose, routes={name: route},
                               engineer=router_engineer(session_id, owner_id),
-                              checker=router_checker(session_id, owner_id), final_check=check)
+                              checker=router_checker(session_id, owner_id), final_check=check,
+                              # (the workspace's tools and hooks know whose chat this is: engineer/ws_registry)
+                              session_id=session_id)
     session.on_tool = on_tool
     session.on_live = on_live
+    # THE PART'S BUILDS (workspace A1): look_builds / look_build read the ledger's copy beside the record
+    session.builds_of = lambda: read_builds(session_id)
     if on_reply is not None:
         # (the reply with what the plan card shows, as the turn's end would write it)
         session.on_reply = lambda text: on_reply(text, str(session.s.get("card_plan") or ""),
@@ -477,12 +569,14 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK
-    out = await session.talk(words, picks=_picks(faces, text), images=images, running=running, into=into)
+    # (the message's context: what the workspace's chip said it is about, kept in the turn as session.t["context"])
+    ctx = {"context": context} if context else {}
+    out = await session.talk(words, picks=_picks(faces, text), images=images, running=running, into=into, **ctx)
     session.save()
     reply = "\n\n".join(m for m in out.messages if m.strip())
     return (reply, str(session.s.get("card_plan") or ""), (session.midrun_note() if running else None),
             bool(session.s.get("plan_to_build")))
 
 
-__all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "TALK_LIMIT_S", "applies", "ask", "collect", "offer_plan_again",
+__all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "TALK_LIMIT_S", "applies", "ask", "collect", "keep_unasked", "offer_plan_again",
            "owed", "plan_of", "proceed_offered", "run_talk", "solid_path"]
