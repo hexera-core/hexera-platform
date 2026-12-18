@@ -23,6 +23,8 @@ _TENANT_TABLES = (
 #: to them, and the coverage guard still refuses a new owner-scoped table absent from both lists.
 _TENANT_NATIVE_TABLES = (
     "cad_repair_jobs",      # 0012
+    "part_builds",          # 0028
+    "part_check_lists",     # 0028
 )
 
 #: Every owner-scoped table, however it got its tenant column.
