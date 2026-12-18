@@ -26,11 +26,15 @@ logger = logging.getLogger(__name__)
 
 #: the states a payload may carry
 THINKING, DONE, FAILED, LIVE = "thinking", "done", "failed", "live"
+#: THE WORKSPACE'S PUSHES (contract workspace-v1 8.7): Opus opens a view, a card lands in the chat, a study and its
+#: workers move. Sent with publish_event; each may carry its turn's `key`, so the page puts it where its event began.
+VIEW, CARD, STUDY, WORKER = "view", "card", "study", "worker"
+EVENT_FIELDS = ("show", "card", "study", "worker", "study_id")
 #: the fields a live payload may carry, and the most text one carries (a reply is one short chat message)
 LIVE_FIELDS = ("text", "plan", "lines", "thought_s")
 LIVE_TEXT_CHARS = 8000
 #: every field a pushed payload may have (api/v1/ws.py forwards nothing else)
-FIELDS = frozenset({"key", "status", "doing", *LIVE_FIELDS})
+FIELDS = frozenset({"key", "status", "doing", *LIVE_FIELDS, *EVENT_FIELDS})
 
 
 class ChatListener(Protocol):
@@ -101,10 +105,38 @@ def publish_live(session_id: str, key: str, live: dict[str, Any]) -> None:
         logger.info("chat push: live text not sent - session=%s", session_id, exc_info=True)
 
 
+def event_payload(status: str, body: dict[str, Any]) -> dict[str, Any] | None:
+    """{"status": status, **body}, or None when a field is one the page's socket does not forward (FIELDS)."""
+    out: dict[str, Any] = {"status": str(status)}
+    for f, v in (body or {}).items():
+        if f not in FIELDS or f == "status":
+            return None
+        out[f] = v
+    return out
+
+
+def publish_event(session_id: str, status: str, body: dict[str, Any]) -> None:
+    """A workspace push on /ws/chat/{sid}/stream: {"status": status, **body} - a view, a card, a study or a worker
+    (contract 8.7; engineer/ws_registry.emit_card / emit_view build the first two). Never raises: the page reads the same
+    from the history and the study read."""
+    if _publish is None:
+        return
+    got = event_payload(status, body)
+    if got is None:
+        logger.warning("chat push: a %s event was not sent (a field the socket does not forward: %s) - session=%s",
+                       status, sorted(set(body or {}) - FIELDS), session_id)
+        return
+    try:
+        _publish(str(session_id), json.dumps(got, default=str))
+    except Exception:  # noqa: BLE001
+        logger.info("chat push: %s event not sent - session=%s", status, session_id, exc_info=True)
+
+
 def listener(session_id: str) -> ChatListener | None:
     """The page's side: this conversation's pushes, or None when the runtime bound no push (the page polls)."""
     return _listen(str(session_id)) if _listen is not None else None
 
 
-__all__ = ["DONE", "FAILED", "FIELDS", "LIVE", "THINKING", "ChatListener", "listener", "live_payload", "payload",
-           "publish", "publish_live", "set_chat_push"]
+__all__ = ["CARD", "DONE", "EVENT_FIELDS", "FAILED", "FIELDS", "LIVE", "STUDY", "THINKING", "VIEW", "WORKER",
+           "ChatListener", "event_payload", "listener", "live_payload", "payload", "publish", "publish_event",
+           "publish_live", "set_chat_push"]

@@ -1,0 +1,15 @@
+{"quality_fields": {
+   "metrics": {
+     "scaled_jacobian": {"label": "scaled Jacobian", "unit": "", "limit": 0.1, "family": "shape"},
+     "size": {"label": "cell size", "unit": "mm", "family": "size"},
+     "first_layer_mm": {"label": "first layer", "unit": "mm", "family": "size"},
+     "y_plus_est": {"label": "y+ estimate", "unit": "", "family": "size"},
+     "layers": {"label": "layers", "unit": "", "family": "size"},
+     "cad_gap_mm": {"label": "distance to CAD", "unit": "mm", "family": "size"}
+   },
+   "patches": {
+     "p3": {"size_b64": "AACAPwAAAEA=", "first_layer_mm_b64": "pptEPKabRDw=", "y_plus_est_b64": "ZmZmP83MTD8=",
+            "layers_b64": "AAAAQQAAAEE=", "cad_gap_mm_b64": "j8L1PAAAAAA="}
+   }
+ },
+ "regions": [{"name": "Wing", "kind": "part", "patches": ["p3", "p4"]}]}
