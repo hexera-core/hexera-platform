@@ -366,6 +366,10 @@ def test_round2_a_flat_pane_with_nothing_above_the_messages(page, base_url, w, h
     _sized(page, w, h)
     try:
         _demo(page, base_url)
+        # (the demo's part is drawn: the chat is the see-through glass over it - solid before a part, see
+        # test_the_chat_is_see_through_once_a_part_is_shown)
+        page.wait_for("!!document.querySelector('#workbench > .viewer canvas')", timeout=30, what="the part drawn")
+        page.settle(0.3)
         got = page.evaluate("""(() => {
           const cs = (e) => getComputedStyle(e), r = (e) => e.getBoundingClientRect();
           const stage = document.getElementById('stage'), bar = document.getElementById('upload-bar');
@@ -383,8 +387,8 @@ def test_round2_a_flat_pane_with_nothing_above_the_messages(page, base_url, w, h
                    barTop: r(bar).top, barBottom: r(bar).bottom, firstTop: first ? r(first).top : null,
                    chipState: chip.dataset.state, chipShown: r(chip).width > 0, crumbsOnTop, toggleOnTop };
         })()""")
-        assert got["img"] == "none" and got["blur"] in ("none", ""), got
-        assert got["bg"] == got["page"], got   # the page: #app's own near-black
+        assert got["img"] == "none" and got["blur"] == "blur(26px) saturate(1.3)", got
+        assert got["bg"] == "rgba(6, 6, 6, 0.6)", got   # the old result view's glass (refit.css --rf-glass)
         assert got["shownInBar"] == ["wb-toggle"], got
         assert got["file"] == "wing_v3.step" and got["crumbsOnTop"] and got["toggleOnTop"], got
         assert got["chipState"] == "ok" or not got["chipShown"], "the badge shows when the link is not down"
@@ -1098,7 +1102,7 @@ _SEE = """(() => { const st = document.getElementById('stage'), cs = getComputed
   const vt = v && v.querySelector('.vt'), t = vt && vt.getBoundingClientRect();
   const pane = [...document.querySelectorAll('#workbench > .ws-pane')].find((p) => getComputedStyle(p).display !== 'none');
   const p = pane && pane.getBoundingClientRect();
-  return { veil: cs.backgroundImage.includes('linear-gradient'), solid: cs.backgroundImage === 'none',
+  return { veil: (cs.backdropFilter || cs.webkitBackdropFilter || '').includes('blur(26px)'), solid: cs.backgroundImage === 'none',
            chatRight: Math.round(s.right), chatW: Math.round(s.width),
            canvasLeft: h ? Math.round(h.left) : null, canvasW: h ? Math.round(h.width) : null,
            toolbarMid: t && t.width ? Math.round(t.left + t.width / 2) : null, canvasRight: h ? Math.round(h.right) : null,
@@ -1143,21 +1147,37 @@ def _lum(rgb):
     return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2])
 
 
-def _worst_contrast(page):
-    """The lowest contrast of any text in the conversation over what is behind it, with the brightest possible part (a
-    white plate) under the chat: the veil read from the screen between the turns, a card's text over its own fill."""
+def _part_under_chat(page, notches=9):
+    """The part brought under the chat as a user would: the wheel turned over the open room beside the chat until the
+    part is larger than the room and runs on under the glass."""
+    r = page.evaluate("""(() => { const v = [...document.querySelectorAll('#workbench > .viewer')].find((x) => !x.hidden
+        && getComputedStyle(x).display !== 'none'); const c = v.querySelector(':scope > .v-canvas').getBoundingClientRect();
+      const s = document.getElementById('stage').getBoundingClientRect();
+      return { x: Math.round((Math.max(s.right, c.left) + c.right) / 2), y: Math.round(c.top + c.height / 2) }; })()""")
+    for _ in range(notches):
+        page._send("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": r["x"], "y": r["y"], "deltaX": 0, "deltaY": -120})
+        page.settle(0.08)
+    page.settle(0.6)
+
+
+def _worst_contrast(page, plate=False):
+    """The lowest contrast of any text in the conversation over what is behind it, read from the screen: the glass
+    between the turns (the brightest point found), a card's text over its own fill. With plate, a white plate behind the
+    chat instead of the scene."""
     import base64
     import io
     import re
     from PIL import Image
-    page.evaluate(_WHITE)
-    page.settle(0.4)
+    if plate:
+        page.evaluate(_WHITE)
+        page.settle(0.4)
     try:
         got = page.evaluate(_TEXTS)
         shot = page._send("Page.captureScreenshot", {"format": "png"})
         img = Image.open(io.BytesIO(base64.b64decode(shot["data"]))).convert("RGB")
     finally:
-        page.evaluate("document.getElementById('t-white').remove(); true")
+        if plate:
+            page.evaluate("document.getElementById('t-white').remove(); true")
     px = lambda p: img.getpixel((min(max(p[0], 0), img.width - 1), min(max(p[1], 0), img.height - 1)))
     assert got["veil"], "no gap between turns to read the veil at"
     veil = max((px(p) for p in got["veil"]), key=_lum)
@@ -1193,6 +1213,7 @@ def test_the_chat_is_see_through_once_a_part_is_shown(page, base_url, w, h):
         page.settle(0.3)
         mesh = page.evaluate(_SEE)
         assert mesh["veil"] and mesh["canvasLeft"] == 0 and mesh["chatRight"] > 300, mesh
+        _part_under_chat(page)
         worst, veil = _worst_contrast(page)
         assert worst[0] >= 4.5, (worst, veil)
         # a window: its own background under the veil, its contents from the chat's edge
@@ -1210,6 +1231,7 @@ def test_the_chat_is_see_through_once_a_part_is_shown(page, base_url, w, h):
         assert abs(cad["toolbarMid"] - gap_mid) <= 3, (cad, gap_mid)
         centre = "window._vdbg['gstage:ws-cad'].cam().getWindowCenter()[0]"
         assert abs(page.evaluate(centre) + cad["chatRight"] / cad["canvasW"]) < 0.01, (page.evaluate(centre), cad)
+        _part_under_chat(page)
         worst, veil = _worst_contrast(page)
         assert worst[0] >= 4.5, (worst, veil)
         # the chat wide and narrow: the veil and the gap follow
