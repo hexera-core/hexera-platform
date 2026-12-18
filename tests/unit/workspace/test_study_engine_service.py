@@ -272,7 +272,7 @@ def test_the_fair_share_is_pure_and_never_passes_the_pool():
 
 
 # ------------------------------------------------------------------------------------------------------------ caps
-def test_a_count_past_the_ceiling_is_held_and_a_mesh_past_it_is_not_delivered(eng):
+def test_a_count_past_the_ceiling_is_held_and_a_mesh_past_it_is_delivered_with_a_note(eng):
     st = _study()
     SS.start_round(st.id, why="map", briefs=[{"commands": [{"op": "count_target", "elements": 50_000_000}],
                                               "mode": "free", "report": [], "parent": None, "rework_of": None,
@@ -282,7 +282,8 @@ def test_a_count_past_the_ceiling_is_held_and_a_mesh_past_it_is_not_delivered(en
     eng.outcomes[1] = {"status": "passed", "facts": {"cells": 25_000_000}}
     eng.run(1)
     row = eng.ledger.get_build(SID, 1)
-    assert row["status"] == "not_delivered" and "25,000,000 cells" in row["summary"]
+    assert row["status"] == "notes" and "25,000,000 cells" in row["summary"]
+    assert "Not delivered" not in row["summary"] and "type a count" in row["summary"]
 
 
 def test_a_count_the_user_typed_lifts_the_ceiling(eng):

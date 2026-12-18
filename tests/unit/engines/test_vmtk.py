@@ -223,7 +223,8 @@ def test_geometry_unsuitable_rejects_a_self_intersecting_surface():
     msg = ec.get_spec("vmtk").geometry_unsuitable({"self_intersecting": True})
     assert msg.startswith("[GEOMETRY_UNSUITABLE]")
     assert "self-intersect" in msg
-    assert "no" in msg.lower() and "parameter" in msg.lower()   # says no strategy fixes it
+    assert "no setting of it changes that" in msg              # says no strategy fixes it
+    assert "wraps the surface" in msg and "fix the surface" in msg   # and names the ways on
 
 
 def test_geometry_unsuitable_passes_a_clean_surface():
