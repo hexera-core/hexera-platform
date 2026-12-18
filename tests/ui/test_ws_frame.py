@@ -301,3 +301,46 @@ def test_the_empty_page_shows_what_to_say_under_the_drop_zone(page, base_url):
     })()""")
     assert got == {"title": "Mesh your part", "asks": 3, "under": True, "buttons": 0}
     assert_clean(page, "the empty page")
+
+
+# ---------------------------------------------------------------- the status chip, chat folded
+
+_CHIP_CLEAR = """(() => {
+  const r = (el) => el.getBoundingClientRect();
+  const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const chip = document.getElementById('api-status'), c = r(chip), bar = r(document.getElementById('upload-bar'));
+  const pane = document.querySelector('#workbench > .ws-pane:not([hidden])');
+  const covered = pane ? [...pane.querySelectorAll('*')].filter((e) => !e.children.length && e.textContent.trim()
+    && r(e).width > 0 && hit(c, r(e))).map((e) => e.textContent.trim().slice(0, 40)) : ['no window shown'];
+  const near = ['file-label', 'wb-toggle'].filter((id) => { const e = document.getElementById(id);
+    return e && r(e).width > 0 && hit(c, r(e)); });
+  const gear = document.querySelector('header .h-settings');
+  return { shown: c.width > 0 && c.height > 0, inBar: c.top >= bar.top && c.bottom <= bar.bottom && c.left >= bar.left
+           && c.right <= bar.right, covered, near, gear: !!gear && r(gear).width > 0 && hit(c, r(gear)) };
+})()"""
+
+
+@pytest.mark.parametrize("w,h", [(1920, 1000), (1280, 800), (800, 900)])
+def test_the_status_chip_sits_in_the_file_bar_and_never_covers_a_window(page, base_url, w, h):
+    page._send("Emulation.setDeviceMetricsOverride", {"width": w, "height": h, "deviceScaleFactor": 1, "mobile": False})
+    try:
+        _demo(page, base_url)
+        page.evaluate("document.getElementById('wb-toggle').click(); true")
+        page.wait_for("document.getElementById('app').classList.contains('wb-collapsed')", what="the chat to fold")
+        # a window whose title row starts at the work area's top left (09's Plot, or a stand-in where it is not in)
+        page.evaluate("""(async () => {
+          const r = await import('/static/js/workspace/registry.js');
+          if (!r.windowSpec('plot')) r.registerWindow({ id: 'plot', label: 'Plot', order: 40,
+            icon: '<svg viewBox="0 0 24 24"><path d="M4 20h16"/></svg>',
+            mount(el) { el.innerHTML = '<h2 class="t-plot">Plot · 1 build ticked</h2>'; } });
+          r.openWindow('plot', {});
+        })()""")
+        page.wait_for("!!document.querySelector('#workbench > .ws-pane[data-w=\"plot\"]:not([hidden])')", what="Plot")
+        for state, label in (("unknown", "Status unknown"), ("down", "Some services are down")):
+            page.evaluate(f"(() => {{ const c = document.getElementById('api-status'); c.dataset.state = '{state}';"
+                          f" document.getElementById('api-lbl').textContent = '{label}'; return true; }})()")
+            page.settle(0.3)
+            got = page.evaluate(_CHIP_CLEAR)
+            assert got == {"shown": True, "inBar": True, "covered": [], "near": [], "gear": False}, (w, state, got)
+    finally:
+        page._send("Emulation.clearDeviceMetricsOverride", {})
