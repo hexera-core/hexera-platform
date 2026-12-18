@@ -5,11 +5,21 @@
 import * as reg from "../registry.js";
 import "./workspace.js";
 import "./chat_scroll.js";   // the conversation reads bottom-up; the scrollbar only while scrolling
+import "./chat_width.js";    // the chat's width, dragged on its right edge and kept
+import { currentAppearance, setAppearance } from "../../shell/appearance.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 reg.css("workspace.css");
 reg.css("chat_look.css");   // the chat column, box and About chip (Vertical look, 18 Dec): after every other sheet
+
+/* OUR THEME ONLY (Areen, 18 Dec): the workspace has no Appearance menu (workspace.css hides the gear, which held only
+   that), so a Light page or another colour set chosen before goes back to Hexera's own - dark, Charcoal - and stays */
+{
+  const now = currentAppearance();
+  if (now.theme !== "dark") setAppearance("theme", "dark");
+  if (now.viewport !== "charcoal") setAppearance("viewport", "charcoal");
+}
 
 /* a `view` push: show.window goes to openWindow, the rest of show to that window's show(args) */
 reg.onPush("view", (msg) => {

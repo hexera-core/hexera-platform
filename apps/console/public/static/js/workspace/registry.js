@@ -57,8 +57,23 @@ export function cardKinds() { return [..._cards.keys()]; }
 
 /** Draw `card` into `el` (used by the chat for pushed and reloaded cards). A button press inside `el` with
  *  data-button="<name>" goes to B1's own buttons first, then to the kind's onButton. */
+/** THE ONE-CARD RULE (pkg 05, 18 Dec): a card pushed again with the same kind and ref and state "replaced" is the
+ *  same card, out of date - the earlier one already in the chat, found here, is redrawn in its place (never a grey
+ *  copy appended). Null when there is none (it is then drawn where it comes). */
+export function replacedCardEl(card, root = document.getElementById("cc")) {
+  if (!card || card.state !== "replaced" || card.ref == null || !root) return null;
+  const esc = (v) => (globalThis.CSS && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/"/g, '\\"'));
+  let sel = `.im-card[data-card-kind="${esc(card.kind)}"][data-card-ref="${esc(card.ref)}"]`;
+  if (card.round != null) sel += `[data-card-round="${esc(card.round)}"]`;
+  return root.querySelector(sel);
+}
+
 export function drawCard(el, card, ctx = {}) {
   if (!el || !card) return el;
+  // a replaced card says so on its box (02 greys it, ws_chat.css) and offers nothing to press (workspace.css hides
+  // any button a package adds to it later too); its title is the one sent
+  if (card.state === "replaced") { el.dataset.cardState = "replaced"; card = { ...card, buttons: [] }; }
+  else if (el.dataset.cardState) delete el.dataset.cardState;
   const c = { ...partContext(), ...ctx };
   el.classList.add("ws-card");
   el.dataset.kind = String(card.kind || "");

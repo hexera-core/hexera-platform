@@ -228,7 +228,9 @@ export const Stage = {
     // a card already drawn live from its push (the same kind, ref and round) is not drawn again with the reply
     for(const card of (Array.isArray(msg.cards)?msg.cards:[])){const k=cardKey(card);
       if(_livePushed.has(k)){_livePushed.delete(k);continue;}
-      const c=this._cardEl(card);at.after(c);at=c;}
+      // a replaced card redraws the earlier one in its place (the one-card rule): the reply's own place is not used
+      const was=wsReg.replacedCardEl(card,this.col());
+      const c=this._cardEl(card);if(was){was.replaceWith(c);continue;}at.after(c);at=c;}
     if(msg.answered&&typeof msg.answered==='object')wsReg.emitChoice({question:msg.answered.question||'',
       choices:Array.isArray(msg.answered.choices)?msg.answered.choices:[],answer:msg.answered.answer??null},g);},
   /* A WORKSPACE CARD in the chat (contract 8.7 `card`): drawn by the package that registered its kind
@@ -237,7 +239,11 @@ export const Stage = {
     c.dataset.cardKind=String(card&&card.kind||'');if(card&&card.ref!=null)c.dataset.cardRef=String(card.ref);
     if(card&&card.round!=null)c.dataset.cardRound=String(card.round);
     wsReg.drawCard(c,card);return c;},
-  card(card){if(!card)return null;this.clearEmpty();_livePushed.add(cardKey(card));const c=this._cardEl(card);this.col().appendChild(c);this.scrollBottom();return c;},
+  card(card){if(!card)return null;this.clearEmpty();_livePushed.add(cardKey(card));
+    // THE ONE-CARD RULE: a card pushed again as "replaced" redraws the earlier one where it is, never a copy at the end
+    const was=wsReg.replacedCardEl(card,this.col());const c=this._cardEl(card);
+    if(was){was.replaceWith(c);return c;}
+    this.col().appendChild(c);this.scrollBottom();return c;},
   // A REPLY ON ITS WAY (NOTE-18): the working mark where it will be (render/thinking.js); the composer removes it
   // when the reply comes
   pending(){this.clearEmpty();const g=document.createElement('div');g.className='im assistant im-pending';
@@ -255,6 +261,8 @@ export const Stage = {
     const sig=JSON.stringify(b);
     if(this._briefSig===sig)return;
     this._briefSig=sig;
+    // A PLAN REPLACED (the one-card rule, mesh_plan.state): the same card, said as out of date, with nothing to press
+    const replaced=!!(b.mesh_plan&&b.mesh_plan.state==='replaced');
     // THE AI MESH ENGINEER'S SESSION (an FEA solid, addendum 1 section 2): no old "Mesh plan" card - no engine, input or
     // check rows the engineer did not decide (live run 1, 15 Dec: "Engine: tetrahedral or shell mesh", and on a reload
     // the card sat under the latest result). Its plan is its own chat message; Proceed stays in the bar when a plan
@@ -262,7 +270,7 @@ export const Stage = {
     if(b.mesh_plan&&b.mesh_plan.engineer){
       if(this._briefEl){this._briefEl.remove();this._briefEl=null;}
       this._briefRepairOnly=false;
-      this._planBar(!!b.proceed_ask,b.proceed_ask&&go?go:null);
+      this._planBar(!replaced&&!!b.proceed_ask,!replaced&&b.proceed_ask&&go?go:null);
       this.scrollBottom();
       return;}
     // A WHOLE THERMAL MODEL reads as an engineer's job sheet: the job in one paragraph from the
@@ -342,7 +350,8 @@ export const Stage = {
       this._briefEl=g;}
     // WHAT WILL BE APPLIED, AND PROCEED, STAY IN REACH: one slim bar pinned just above the chat box at this step
     // (`_planBar`) holds the live list and the plan's one Proceed - not the card, which scrolls away
-    this._planBar(live,b.proceed_ask&&go?go:null);
+    if(replaced)this._briefEl.dataset.cardState='replaced';else delete this._briefEl.dataset.cardState;
+    this._planBar(live&&!replaced,!replaced&&b.proceed_ask&&go?go:null);
     this._partMatches(b.part_matches,parts,'');
     this.scrollBottom();},
 

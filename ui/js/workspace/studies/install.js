@@ -55,11 +55,13 @@ export function installStudies(reg, api, opts = {}) {
   /* a card of ours placed after another one of ours (history catch-up), boxed as the frame boxes a card
      (stage.js _cardEl), drawn through registry.drawCard so its buttons go where a pushed card's go */
   function placeAfter(at, card) {
+    // (the one-card rule: a replaced card redraws the earlier one in its place - registry.replacedCardEl)
+    const was = typeof reg.replacedCardEl === "function" ? reg.replacedCardEl(card) : null;
     const el = document.createElement("div");
     el.className = "im assistant im-card";
     el.dataset.cardKind = "study";
     el.dataset.cardRef = String(card.ref);
-    at.after(el);
+    if (was) was.replaceWith(el); else at.after(el);
     if (typeof reg.drawCard === "function") reg.drawCard(el, card); else render(el, card);
     return el;
   }

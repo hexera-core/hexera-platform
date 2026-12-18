@@ -946,6 +946,14 @@ export function resumeSession(sessionId, history, { watch = true } = {}) {
   if (watch) watchGeometryCheck(sessionId);
 }
 
+/** A REPLY OPUS WAS STILL WRITING WHEN THE PAGE WAS RELOADED (chat history's engineer_reply, pkg 05 0d819a92b): the
+ *  page waits for it again exactly as after a send - the mark under the last message, then the reply in its place
+ *  (session 4605dd21: the poll stopped at a reload and Areen's message looked unanswered). */
+export function resumeEngineerReply(sessionId, key) {
+  if (!sessionId || !key || getState.sessionId() !== sessionId) return;
+  engineerLater(sessionId, key, deps.pending());
+}
+
 /** A FINISHED RUN'S CONVERSATION, REOPENED BY LINK (R-01): the session is this page's again, so a question or a change
  *  goes to it. Its upload is done: no second upload into it. The caller opens the box for the next word. */
 export function continueSession(sessionId) {

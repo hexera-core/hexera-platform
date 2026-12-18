@@ -116,6 +116,23 @@
 }
 .ws-cr-file{text-transform:none;letter-spacing:0;color:var(--text-faint);max-width:30ch;overflow:hidden;text-overflow:ellipsis}
 
+/* THE TOP-LEFT CORNER (Areen, 18 Dec): the console's Show sidebar button and the chat's fold are one pair - the same
+   28 px ghost square with a 16 px mark, on the top row's centre line (22 px down), 6 px apart; the crumbs start 12 px
+   after the fold, chat open or folded, sidebar shown or hidden (the fold sat on the P of PROJECTS) */
+/* flex, not grid: the button's own words ("Hide chat", kept for a screen reader at size 0) made a second grid row and
+   the mark sat 5 px above the row's line */
+#upload-bar #wb-toggle{display:flex;align-items:center;justify-content:center}   /* every page, framed or not */
+#upload-bar #wb-toggle,.rf-pfold{width:28px;height:28px;border-radius:7px}
+#upload-bar #wb-toggle::before,.rf-pfold::before{width:16px;height:16px}
+#app.rf-nopanel .rf-pfold{width:28px;height:28px}
+@media(min-width:901px){
+  .shell--hidden:has(#app.wb.ws-app) .shell__show{top:8px;left:10px;width:28px;height:28px;border:0;border-radius:7px;
+    background:transparent;color:var(--text-faint)}
+  .shell--hidden:has(#app.wb.ws-app) .shell__show:hover{background:var(--hover);color:var(--text)}
+  .shell--hidden #app.wb.ws-app>#upload-bar{padding-left:48px}
+  .shell--hidden #app.wb.ws-app:is(:not(.intake),.wb-collapsed) #workbench>.ws-top{left:84px}
+}
+
 /* the status: said only when the link is down, small, in the top row at the chat column's right; "cannot tell" is
    not said here */
 #app.ws-app>header .chip-status[data-state="unknown"]{display:none!important}

@@ -196,6 +196,20 @@ export function dropPartsHost(el) {
   if (box.dataset.own === "1" && held && held.box === box) endIntake();
 }
 
+/** THE RUN STARTED. In the workspace (Areen, 18 Dec) the page stays exactly as it was - the chat on the left, the part
+ *  in 3D, the panels where the user left them - until the run's own view takes the workbench; only then does the
+ *  intake end (its viewer goes, the split with it). Without the workspace frame the viewer goes now, as before. */
+export function runStarted() {
+  const wb = document.getElementById("workbench"), h = held;
+  if (!(h && wb && wb.classList.contains("ws-on"))) { endIntake(); return; }
+  const replaced = () => [...wb.querySelectorAll(":scope > .viewer")].some((v) => v !== h.box && !v.hidden);
+  const mo = new MutationObserver(() => {
+    if (held !== h) { mo.disconnect(); return; }     // a new part, or the intake ended some other way
+    if (replaced() || !h.box.isConnected) { mo.disconnect(); endIntake(); }
+  });
+  mo.observe(wb, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+}
+
 /** The run started (or the page moved on): the viewer goes, and the conversation has the page back. */
 export function endIntake() {
   const h = held;
