@@ -270,20 +270,18 @@ a.ws-cr:hover{color:var(--text)}
 /* ============================== THE SEE-THROUGH CHAT (Areen, 18 Dec, images/28.webp) ================================ */
 /* "keep it see thru from now on... when the CAD renders, from there on make it what u see in the pic": before a part is
    shown the chat is the page's own solid colour (chat_look.css); from the moment a part is drawn - the CAD stage, a run,
-   its result - the 3D canvas runs under the chat and a dark veil lies behind the conversation, thinning towards the
-   chat's right edge. The text keeps 4.5:1 over the brightest part behind it (test_ws_frame measures it on a white part):
-   the veil is dense where the words are and clears only in the column's right margin (56 px, the box's too, so the
-   box still lines up with the turns). A window (Plot, Checks, Compare)
-   runs its own background under the same veil. The part is framed in the room beside the chat (viewer/scene/gap.js). */
+   its result - the 3D canvas runs under the chat and the chat is the old result view's glass over it (refit.css: a
+   .60 dark wash, blur 26px, saturate 1.3), the part passing under it softly. The words keep 4.5:1 over the parts we
+   draw (test_ws_frame measures it with the part under the chat): inside the glass the quieter text tokens are brighter
+   rather than the glass thicker. A window (Plot, Checks, Compare) runs its own background under the same glass. The
+   part is framed in the room beside the chat (viewer/scene/gap.js). */
 @media(min-width:901px){
-  #app.wb.ws-app{--ws-veil:rgba(12,12,12,.955);--ws-veil-edge:rgba(12,12,12,.42);--ws-veil-fade:56px}
+  #app.wb.ws-app{--ws-veil:var(--rf-glass,rgba(6,6,6,.60))}
   #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas)>:is(#stage,#input-bar),
   #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>:is(#stage,#input-bar){position:relative;z-index:2;border-right:0!important;box-shadow:none!important;
-    background:linear-gradient(90deg,var(--ws-veil) 0,var(--ws-veil) calc(100% - var(--ws-veil-fade)),var(--ws-veil-edge) 100%)!important;
-    backdrop-filter:blur(18px) saturate(1.1);-webkit-backdrop-filter:blur(18px) saturate(1.1)}
-  #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas)>#stage .chat-col,#app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>#stage .chat-col{padding-right:var(--ws-veil-fade);
-    max-width:calc(var(--chat-col) + 20px + var(--ws-veil-fade))}
-  #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas)>#input-bar,#app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>#input-bar{padding-right:calc(var(--ws-veil-fade) + var(--cc-gutter, 0px))}
+    background:var(--ws-veil)!important;background-image:none!important;
+    backdrop-filter:blur(26px) saturate(1.3);-webkit-backdrop-filter:blur(26px) saturate(1.3);
+    --text-muted:#d0cfc5;--text-faint:#bcbbb1}
   /* the CAD stage: the canvas runs under the chat too (the mesh view already does, refit.css); the crumbs ride the
      chat's top row after the fold, as on the mesh view */
   #app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas)>#workbench{grid-column:1/-1;grid-row:2/-1}
