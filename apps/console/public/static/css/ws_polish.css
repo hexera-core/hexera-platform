@@ -3,5 +3,3 @@
    Boundaries: values from tokens.css only; no new colour, size or font. A fix that belongs to one package's own screen
    goes to that package, not here. */
 
-/* One font on screen (checklist 4): the chat's About chip × is a bare button, so it fell back to Arial. */
-.box-chip-x{font-family:var(--sans)}
