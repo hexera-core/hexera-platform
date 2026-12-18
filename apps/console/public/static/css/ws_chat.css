@@ -140,3 +140,13 @@ button.wsx-more:hover{color:var(--text-muted)}
 #cc .wsx-live-steps .wsx-step.wsx-new{animation:wsx-step-in .22s ease-out}
 @keyframes wsx-step-in{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion: reduce){#cc .wsx-live-steps .wsx-step.wsx-new{animation:none}}
+
+/* ONE CARD WAITS (replaced.js): a card a newer one replaced stays where it stood, greyed, "Replaced" beside its title,
+   with no button - any kind of card */
+#cc .im-card[data-card-state="replaced"]{opacity:.55;filter:grayscale(1)}
+#cc .im-card[data-card-state="replaced"] button,
+#cc .im-card[data-card-state="replaced"] [data-button]{display:none!important}
+.wsx-replaced-tag{margin-left:8px;font:400 11px/1.4 var(--sans);color:var(--text-faint);letter-spacing:.02em;white-space:nowrap}
+.sv-card-state>.wsx-replaced-tag{margin-left:0}
+.wsx-replaced-line{margin:0 0 6px}
+.wsx-replaced-line>.wsx-replaced-tag{margin-left:0}
