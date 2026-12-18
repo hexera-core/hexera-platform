@@ -122,8 +122,8 @@ function tieOrder(better, plot, facts) {
 
 /* the best point: [row label, "#14 · 0.23 at 3 mm"], or null.
    - the plotted number is a study's aim: the study's best build (when it is on the plot);
-   - else the first of the builds that pass their checks (all of them when none pass) in the study's own order
-     (tieOrder), so Opus, the study and the card name the same build;
+   - else the first of the builds that pass their checks, in the study's own order (tieOrder), so Opus, the study
+     and the card name the same build; when none passes there is no best (study_pick: only a passing build is one);
    - a part with a study, plotted by another number: "Lowest" / "Highest", so it is never read as a second "best". */
 function bestOf(plot, facts) {
   if (!plot || plot.kind === "histogram" || !plot.y || !facts || !facts.series) return null;
@@ -141,8 +141,11 @@ function bestOf(plot, facts) {
   const better = (study && study.aim.better) || betterOf(plot, facts);
   if (better !== "high" && better !== "low") return null;
   const passing = pts.filter((p) => !(Array.isArray(p.fails) && p.fails.length));
-  const pool = (passing.length ? passing : pts).slice().sort(tieOrder(better, plot, facts));
-  const label = study || !studyList(facts).length ? "Best" : (better === "high" ? "Highest" : "Lowest");
+  const isBest = !!study || !studyList(facts).length;
+  // only a build that passes its checks is "Best" (or "Lowest" / "Highest"); none passing, no row
+  const pool = passing.slice().sort(tieOrder(better, plot, facts));
+  if (!pool.length) return null;
+  const label = isBest ? "Best" : (better === "high" ? "Highest" : "Lowest");
   const text = say(pool[0]);
   return text ? [label, text] : null;
 }
