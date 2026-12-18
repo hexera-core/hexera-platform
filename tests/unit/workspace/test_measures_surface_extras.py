@@ -177,6 +177,23 @@ def test_a_flow_mesh_carries_one_value_per_drawn_face_and_its_wall_measures(tmp_
     assert "first_layer_mm" not in s                                     # no layer was built: no first layer
 
 
+def test_a_ground_plane_is_the_domains_side_not_the_parts(tmp_path):
+    """A hex core's ground is a wall in the solver's words, but no part of the CAD (a real car case read a 1,279 mm
+    'distance to CAD' and a y+ estimate of 4,330 there). The run's own spec names it."""
+    pm = _case(tmp_path, visc=0.01)
+    spec = json.loads((tmp_path / "bodyfit_spec.json").read_text())
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps({**spec, "ground": {"name": "wall"}}))
+    resp = _resp(pm)
+    FQ.attach_quality_fields(resp, pm, non_ortho_limit=70.0)
+    qf = resp["quality_fields"]
+    for key in ("first_layer_mm_b64", "y_plus_est_b64", "layers_b64", "cad_gap_mm_b64"):
+        assert key not in qf["patches"]["wall"]
+    assert "size_b64" in qf["patches"]["wall"]
+    assert "y_plus_est_max" not in qf["summary"] and "cad_gap_max_mm" not in qf["summary"]
+    surf = {"patches": [{"name": "ground", "type": "wall"}, {"name": "car", "type": "wall"}]}
+    assert SX.regions_of(surf) == [{"name": "car", "kind": "part", "patches": ["car"]}]
+
+
 def test_no_viscous_length_held_means_no_y_plus_estimate(tmp_path):
     pm = _case(tmp_path, visc=None)
     resp = _resp(pm)

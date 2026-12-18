@@ -309,6 +309,27 @@ def _manifest(ws: Path) -> dict:
         return {}
 
 
+def _is_domain(name: str, kind: str = "", own: Sequence[str] = ()) -> bool:
+    """A side of the flow domain, not of the part: by its role, by its name, or named so by the run itself."""
+    n, k = str(name).strip().lower(), str(kind or "").strip().lower()
+    return k in _DOMAIN or n in _DOMAIN or n in {str(o).strip().lower() for o in own if o}
+
+
+is_domain_side = _is_domain
+
+
+def _domain_names(ws: Path) -> list[str]:
+    """The domain's sides the run named itself (the hex core's ground and far field, engines/bodyfit's spec)."""
+    try:
+        spec = json.loads((ws / "bodyfit_spec.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(spec, dict):
+        return []
+    ground = spec.get("ground") if isinstance(spec.get("ground"), Mapping) else {}
+    return [str(x) for x in (spec.get("far_name"), ground.get("name")) if x]
+
+
 def _num(v: Any) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
 
@@ -376,10 +397,15 @@ def cfd(resp: dict, polymesh_dir, extras: dict) -> None:
         if vols is not None:
             size_summary(fields, np.cbrt(np.abs(np.asarray(vols, dtype=np.float64))) * k_mm)
         flow = str(manifest.get("flow_topology") or "")
-        walls = [n for n in drawn if roles.get(n, "").lower() == "wall" and n not in enclosing]
+        # the part's walls: wall-typed, not the box around the domain and not one of its sides (a ground plane is a
+        # wall in the solver's words, but no part of the CAD: no distance to it, no y+ of the part)
+        own = _domain_names(ws)
+        walls = [n for n in drawn if roles.get(n, "").lower() == "wall" and n not in enclosing
+                 and not _is_domain(n, "", own)]
         # THE CAD GAP: on the walls (a body's), and on an internal flow's openings too (its fluid boundary has them)
         fc = extras.get("face_centres")
-        gap_on = [n for n in drawn if n in walls or (flow == "internal" and n not in enclosing)]
+        gap_on = [n for n in drawn if n in walls or (flow == "internal" and n not in enclosing
+                                                         and not _is_domain(n, roles.get(n, ""), own))]
         if fc is not None and gap_on:
             ids_all = np.concatenate([drawn[n][0] for n in gap_on])
             cell_m = float(np.median(_flat_mean_edge(mesh.points, mesh.face_flat, mesh.face_off, ids_all))) * k_mm * 1e-3
@@ -538,7 +564,7 @@ def regions_of(surface: Mapping | None) -> list[dict]:
     untyped: list[str] = []
     for p in drawn:
         name, kind = str(p["name"]), str(p.get("type") or "").strip().lower()
-        if p.get("encloses_domain") or kind in _DOMAIN:
+        if p.get("encloses_domain") or _is_domain(name, kind):
             continue
         if kind in _OPENINGS or "inlet" in kind or "outlet" in kind:
             out.append({"name": name, "kind": "opening", "patches": [name]})

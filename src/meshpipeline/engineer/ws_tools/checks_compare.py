@@ -167,11 +167,14 @@ def _ramp(t: np.ndarray, stops: np.ndarray) -> np.ndarray:
 def _triangles_mm(surface: Mapping, measure: str | None) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     """(points mm, triangles, the measure's value on each triangle or None) over every drawn patch."""
     from meshpipeline.render.grid_payload import _faces_of_patch
-    from meshpipeline.render.surface_extras import mm_per, unb64f32
+    from meshpipeline.render.surface_extras import is_domain_side, mm_per, unb64f32
     k = mm_per(surface.get("mesh_units"))
     rows = ((surface.get("quality_fields") or {}).get("patches")) or {}
     Ps, Ts, Vs, base, any_v = [], [], [], 0, False
     for p in surface.get("patches") or ():
+        if not isinstance(p, Mapping) or p.get("encloses_domain") or is_domain_side(str(p.get("name") or ""),
+                                                                                    str(p.get("type") or "")):
+            continue   # the box around a flow and its ground hide the part, as the viewer hides them
         got = _faces_of_patch(p)
         if got is None:
             continue
