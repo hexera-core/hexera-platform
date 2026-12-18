@@ -68,6 +68,24 @@ def sanitised_upload_name(filename: str) -> tuple[str, str]:
     return cleaned, Path(cleaned).suffix.lower()
 
 
+def name_gate(filename: str, suffix: str) -> None:
+    """What the name alone refuses: a suffix no format here has (a native CAD part is told which export to upload
+    instead). A file with NO extension goes on to the content check, which names it by its bytes - a STEP saved as
+    "bracket" is a STEP - or refuses it in the same words (live grid, 18 Dec: every route refused fea_bracket_noext,
+    a STEP, before reading a byte)."""
+    if suffix in ACCEPTED_SUFFIXES:
+        return
+    said = refusal_suffix(filename)
+    if said:
+        raise HTTPException(status_code=422, detail=unsupported_message(said))
+
+
+def named_as_read(filename: str, asked: str, found: str) -> str:
+    """The name an upload is recorded under once its bytes named its format: the file's own name, with the format's
+    suffix put on when its name had none of ours."""
+    return filename if asked in ACCEPTED_SUFFIXES or not found else f"{Path(filename).stem}{found}"
+
+
 def checked_upload(dest: Path, suffix: str) -> tuple[Path, str]:
     """THE content check every upload makes, shared by the multipart and the direct route.
 
@@ -211,8 +229,7 @@ async def upload_step_file(
             "its CAD product or else its file name; the session meshes that one file.")),
 ):
     filename, suffix = sanitised_upload_name(file.filename or "")
-    if suffix not in ACCEPTED_SUFFIXES:
-        raise HTTPException(status_code=422, detail=unsupported_message(refusal_suffix(filename)))
+    name_gate(filename, suffix)
 
     try:
         from meshpipeline.application.job_service import JobService
@@ -263,7 +280,9 @@ async def upload_step_file(
 
     # off the event loop: the check reads the file, and a large one must not stall other requests
     import asyncio as _asyncio
+    asked = suffix
     dest, suffix = await _asyncio.to_thread(checked_upload, dest, suffix)
+    filename = named_as_read(filename, asked, suffix)
 
     step_filename = filename
     unit_stated = True

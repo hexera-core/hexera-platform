@@ -113,6 +113,12 @@ def test_the_browser_never_rejects_when_capabilities_are_unavailable():
         "isOfferable must permit selection when capability data is missing")
 
 
+def test_the_browser_sends_a_file_with_no_extension_for_the_server_to_read():
+    # live grid, 18 Dec: a STEP saved without its extension was refused before a byte was read
+    src = (UI / "js" / "shell" / "intake_formats.js").read_text()
+    assert "if (dot < 0) return true;" in src
+
+
 def test_public_copy_claims_nothing_the_product_does_not_do():
     blob = " ".join((UI / "js" / "shell" / p).read_text()
                     for p in ("composer.js", "intake_formats.js"))

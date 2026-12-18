@@ -220,12 +220,34 @@ async def test_begin_hands_out_a_url_for_one_key_behind_a_held_intent(world):
     assert _store().keys() == []                       # nothing stored yet
 
 
-@pytest.mark.parametrize("name", ["model.dwg", "model", "notes.txt", "../../etc/passwd"])
+@pytest.mark.parametrize("name", ["model.dwg", "notes.txt", "../../etc/passwd.txt"])
 async def test_begin_refuses_a_suffix_the_product_does_not_accept(world, name):
     resp = await _begin(name=name)
     assert resp.status_code == 422
     assert "Accepted geometry formats" in resp.json()["detail"]
     assert world.intents == {}
+
+
+async def test_a_file_with_no_extension_is_read_as_what_its_bytes_are(world):
+    # live grid, 18 Dec: a STEP saved without its extension was refused on every route before a byte was read
+    upload_id = (await _begin(name="bracket")).json()["upload_id"]
+    _put(upload_id, _VALID_STEP)
+    resp = await _finish(upload_id, name="bracket")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["step_filename"] == "bracket.step"
+    (source,) = world.sources
+    assert source.suffix_hint == ".step" and source.original_filename == "bracket.step"
+
+
+@pytest.mark.parametrize("name", ["model", "../../etc/passwd"])
+async def test_a_file_with_no_extension_whose_bytes_say_nothing_is_refused_in_the_same_words(world, name):
+    upload_id = (await _begin(name=name)).json()["upload_id"]
+    _put(upload_id, b"just some words, not geometry. " * 40)
+    resp = await _finish(upload_id, name=name)
+    assert resp.status_code == 422
+    assert "a file without an extension" in resp.json()["detail"]
+    assert "Accepted geometry formats" in resp.json()["detail"]
+    assert world.sources == []
 
 
 @pytest.mark.parametrize("name,tool", [
@@ -501,10 +523,9 @@ def test_the_multipart_route_and_the_direct_route_share_one_set_of_checks():
     import inspect
 
     src = inspect.getsource(direct_mod)
-    for shared in ("sanitised_upload_name", "checked_upload",
+    for shared in ("sanitised_upload_name", "name_gate", "checked_upload", "named_as_read",
                    "_declared_unit_evidence", "_MAX_FILE_BYTES", "UPLOAD_ACKNOWLEDGEMENT"):
         assert f"_multipart.{shared}" in src, f"the direct upload has its own {shared}"
-    assert "ACCEPTED_SUFFIXES" in src
 
 
 # the console sends a large file the direct way
