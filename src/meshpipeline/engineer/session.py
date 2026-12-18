@@ -450,13 +450,16 @@ class EngineerSession:
 
     async def talk(self, words: str, *, picks: list[dict[str, Any]] | None = None,
                    camera: dict[str, Any] | None = None, images: list[dict[str, Any]] | None = None,
-                   running: bool = False, into: str = "") -> TurnOutcome:
+                   running: bool = False, into: str = "", context: dict[str, Any] | None = None) -> TurnOutcome:
         """A chat turn before Proceed (or between runs): the engineer looks, sets the commands it would build with,
         and answers in one reply from the record - never a build. `images`: the pictures the user pasted or
         attached with this message, [{name, mime, data}] (bytes) - the model sees them; the record keeps them.
         `running`: a run is going - the engineer only looks and answers from the record as it stands. `into`: where
-        that message, already kept, goes - "this" mesh or the "next" run (record.decide_midrun); "" = not known."""
-        return await self._turn(words, picks, camera, mode="talk", images=images, running=running, into=into)
+        that message, already kept, goes - "this" mesh or the "next" run (record.decide_midrun); "" = not known.
+        `context`: what the user has open in the workspace (contracts.workspace.Context, dumped without the unset
+        fields); kept as self.t["context"] for the turn ({} when none came)."""
+        return await self._turn(words, picks, camera, mode="talk", images=images, running=running, into=into,
+                                context=context)
 
     def _keep_pictures(self, picks: list[dict[str, Any]], images: list[dict[str, Any]] | None,
                        camera: dict[str, Any] | None, tag: str = "") -> tuple[list[str], list[str]]:
@@ -630,7 +633,8 @@ class EngineerSession:
 
     async def _turn(self, words: str, picks: list[dict[str, Any]] | None, camera: dict[str, Any] | None, *,
                     mode: str, images: list[dict[str, Any]] | None = None, running: bool = False,
-                    notes: list[dict[str, Any]] | None = None, into: str = "") -> TurnOutcome:
+                    notes: list[dict[str, Any]] | None = None, into: str = "",
+                    context: dict[str, Any] | None = None) -> TurnOutcome:
         sc = self._ensure_scene()
         self.s["said"].append(words)
         before = self._last_delivered()
@@ -645,7 +649,8 @@ class EngineerSession:
                   # ...and once a session has been raised it STAYS raised (live run 3, 15 Dec): the model's prompt cache
                   # is kept per effort, so every flip read only the system prompt and tools back (12k of 62k tokens,
                   # 15-27 s a reply); the first reply stays quick, and from the first build on the cache is kept warm
-                  "effort": "" if self.s.get("effort_raised") else _talk_effort(), "effort_raised_by": ""}
+                  "effort": "" if self.s.get("effort_raised") else _talk_effort(), "effort_raised_by": "",
+                  "context": dict(context or {})}
         running = bool(running and mode == "talk")
         self._chat_from = len(self.s["chat"])
         if notes:
