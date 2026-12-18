@@ -69,14 +69,23 @@ def look_sample_points(session, args: dict[str, Any]) -> dict[str, Any]:
      "limits": {"type": "array", "items": _LIMIT}, "vary": {"type": "array", "items": _VARY},
      "worker_mode": {"type": "string", "enum": list(LEAD.MODES)}, "plan": {"type": "string"},
      "budget": {"type": "integer"}, "card_numbers": {"type": "array", "items": {"type": "string"}},
-     "engine": {"type": "string"}},
+     "engine": {"type": "string"},
+     "user_cells": {"type": "integer", "description": "the cell count the user typed, only when they typed one"}},
     ["name", "aim", "limits", "vary", "worker_mode", "plan", "budget", "card_numbers"]))
 def propose_study(session, args: dict[str, Any]) -> dict[str, Any]:
     return _run(LEAD.propose, str(session.session_id), name=args.get("name"), aim=args.get("aim"),
                 limits=list(args.get("limits") or []), vary=list(args.get("vary") or []),
                 worker_mode=str(args.get("worker_mode") or ""), plan=str(args.get("plan") or ""),
                 budget=args.get("budget"), card_numbers=list(args.get("card_numbers") or []),
-                engine_name=args.get("engine") or None)
+                engine_name=args.get("engine") or None, user_cells=_whole(args.get("user_cells")))
+
+
+def _whole(v: Any) -> int | None:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
 
 
 @REG.tool(_tool(

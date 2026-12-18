@@ -316,10 +316,21 @@ def study_builds(study: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------------------------------------------ propose
+def _engine_extras(fn: Any, **kw: Any) -> dict[str, Any]:
+    """The optional arguments `fn` takes, set ones only (04's create_study takes engine and user_cells)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    return {k: v for k, v in kw.items() if v is not None and k in params}
+
+
 def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: list[dict[str, Any]],
             vary: list[dict[str, Any]], worker_mode: str, plan: str, budget: int, card_numbers: list[str],
-            engine_name: str | None = None, kind: str = "study", meta: dict[str, Any] | None = None) -> dict[str, Any]:
-    """create_study, code's estimate added, the card sent. Nothing runs before Proceed."""
+            engine_name: str | None = None, kind: str = "study", meta: dict[str, Any] | None = None,
+            user_cells: int | None = None) -> dict[str, Any]:
+    """create_study, code's estimate added, the card sent. Nothing runs before Proceed. `user_cells`: the cell count
+    the user typed, only when they typed one (04's cell ceiling lets builds past its own limit only then)."""
     if worker_mode not in MODES:
         raise Refused(f"worker_mode must be one of {', '.join(MODES)}")
     try:
@@ -336,7 +347,8 @@ def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: l
     eng = engine()
     study = _dict(eng.create_study(str(session_id), kind=kind, name=str(name).strip(), aim=aim or None,
                                    limits=list(limits or []), vary=list(vary or []), worker_mode=worker_mode,
-                                   plan=str(plan or ""), budget_builds=budget, card_numbers=nums))
+                                   plan=str(plan or ""), budget_builds=budget, card_numbers=nums,
+                                   **_engine_extras(eng.create_study, engine=engine_name, user_cells=user_cells)))
     est: dict[str, Any] | None = None
     try:
         est = dict(eng.estimate(str(session_id), builds=budget, engine=engine_name) or {})
@@ -705,10 +717,19 @@ def end(session: Any, study: dict[str, Any], best: Any, why: str) -> dict[str, A
         v = (by_n[n].get("facts") or {}).get(aim.get("field"))
         value = v if isinstance(v, int | float) and not isinstance(v, bool) else None
     best_row = {"build": n, "value": value, "why": str(why or "")} if n is not None else None
-    ended = _dict(engine().end_study(study["id"], best=best_row, status="ended"))
+    # closed BEFORE the engine ends it: 04's end_study runs hook study_ended at once when no worker is still out, and
+    # a study the lead ends itself must not wake the lead again
     meta = study_meta(study["id"]) or {"session_id": sid}
+    was = bool(meta.get("closed"))
     meta["closed"] = True
     _save_meta(study["id"], meta)
+    try:
+        ended = _dict(engine().end_study(study["id"], best=best_row, status="ended"))
+    except Exception:
+        meta = study_meta(study["id"]) or meta
+        meta["closed"] = was
+        _save_meta(study["id"], meta)
+        raise
     facts: dict[str, Any] = {"study": study["id"], "status": ended.get("status") or "ended",
                              "builds_used": len([b for b in builds if b.get("status") != "building"])}
     if n is not None:
