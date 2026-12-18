@@ -1,0 +1,163 @@
+/* Responsibility: The study screens (package 08): the cards in the chat ("Start a study?", the swarm card of each
+   round, the end card), the study panel in the facts column, the Study window, and the grey line under the composer
+   while a Proceed waits. The version and family cards share the card look defined here.
+   Boundaries: values from tokens.css and the refit glass only; no new colour. Status colour only on the status word and
+   the bar. Loaded by ui/js/workspace/studies/index.js (and versions/index.js) through css(). */
+
+/* ============================== the card in the chat ============================== */
+/* Inside the frame's card box (.im-card.ws-card, workspace.css) the box is the card: its background, edge and radius
+   stay, its padding goes to our rows. On its own (a test page) .sv-card draws the same box itself. */
+.im-card.ws-card:has(>.sv-card){padding:0;overflow:hidden}
+.im-card.ws-card>.sv-card{max-width:none;margin:0;border:0;border-radius:0;background:none;animation:none}
+.ws-chatcard{display:block;animation:ws-in .18s ease-out both}
+.sv-card{width:100%;max-width:680px;align-self:stretch;margin-top:4px;border:1px solid var(--border);border-radius:10px;background:var(--surface-1);
+  color:var(--text);font-size:var(--fs-md);line-height:1.5;overflow:hidden;
+  animation:ws-in .18s ease-out both}
+@keyframes ws-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.sv-card-h{display:flex;align-items:baseline;gap:10px;padding:11px 16px 7px;min-width:0}
+.sv-card-t{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font:600 var(--fs-md)/1.3 var(--sans);color:var(--text)}
+.ws-folded .sv-card-t,.ws-open .sv-card-t{cursor:pointer}
+.sv-card-state{display:flex;align-items:baseline;gap:6px;margin-left:auto;flex:none;font-size:var(--fs-sm);white-space:nowrap}
+.sv-card-state:empty{display:none}
+.ws-done{color:var(--text)}
+.ws-sep{color:var(--text-faint)}
+.ws-quiet{color:var(--text-faint)}
+/* the body folds under the title in 180 ms (a grid row from 1fr to 0fr) */
+.ws-fold{display:grid;grid-template-rows:1fr;transition:grid-template-rows .18s ease-out}
+.ws-fold-in{min-height:0;overflow:hidden}
+.ws-folded .ws-fold{grid-template-rows:0fr}
+.ws-folded .sv-card-h{padding-bottom:11px}
+.sv-card-body{padding:0 0 6px}
+.sv-card-body>.ws-quiet{padding:4px 16px 8px}
+.sv-card-foot{display:flex;justify-content:flex-end;gap:10px;padding:4px 12px 12px}
+.sv-card-foot:empty{display:none}
+
+/* label / value rows, as the plan card's */
+.ws-row{display:grid;grid-template-columns:92px minmax(0,1fr);gap:12px;padding:4px 16px}
+.ws-k{color:var(--text-faint)}
+.ws-v{color:var(--text);overflow-wrap:anywhere}
+.ws-more>summary{padding:4px 16px;color:var(--text-faint);font-size:var(--fs-sm);cursor:pointer;list-style:none}
+.ws-more>summary::-webkit-details-marker{display:none}
+.ws-more>summary:hover{color:var(--text)}
+.ws-more[open]>summary{display:none}
+
+/* a table card (the family) */
+.ws-tablewrap{padding:2px 16px 6px;overflow-x:auto}
+.ws-table{width:100%;margin:0;border-collapse:collapse;font-size:var(--fs-md);font-variant-numeric:tabular-nums}
+.ws-table th,.ws-table td{border:0;background:none}   /* result.css boxes every cell; these tables are open */
+.ws-table th{padding:5px 12px 5px 0;border-bottom:1px solid var(--border-strong);text-align:left;font-weight:500;
+  color:var(--text-faint);white-space:nowrap}
+.ws-table td{padding:5px 12px 5px 0;border-bottom:1px solid var(--divider);color:var(--text);white-space:nowrap;
+  max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.ws-table tr:last-child td{border-bottom:0}
+.ws-table th:first-child,.ws-table td:first-child{color:var(--text-muted)}
+
+/* the one Proceed: the site's polished stone button */
+.ws-proceed{height:30px;padding:0 16px;border:0;border-radius:var(--r-md);cursor:pointer;
+  background:var(--rf-stone,var(--primary));color:var(--rf-stone-ink,var(--primary-ink));font:500 var(--fs-md)/1 var(--sans);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 6px 16px -8px rgba(0,0,0,.7);transition:transform .12s ease-out}
+.ws-proceed:hover:not(:disabled){transform:translateY(-1px)}
+.ws-proceed:disabled{opacity:.5;cursor:default}
+.ws-proceed:focus-visible,.ws-link:focus-visible,.ws-sw-main:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* a quiet text button: "Show the study", a build number */
+.ws-link{padding:0;border:0;background:none;color:var(--text-muted);font:inherit;cursor:pointer;
+  text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}
+.ws-link:hover{color:var(--text);text-decoration-color:var(--accent-line)}
+
+/* "Sending a message replaces the waiting Proceed." under the composer */
+.ws-wait-hint{max-width:1060px;margin:6px auto 0;padding:0 14px;color:var(--text-faint);font-size:var(--fs-xs);
+  animation:ws-in .18s ease-out both}
+.ws-wait-hint[hidden]{display:none}
+
+/* ============================== the swarm card of a round ============================== */
+.ws-swarm-card .sv-card-h{padding-bottom:5px}
+.ws-sw-rows{list-style:none;margin:0;padding:0 6px}
+.ws-sw-row{border-radius:6px}
+.ws-sw-main{display:grid;grid-template-columns:34px minmax(0,1fr) auto auto;align-items:center;column-gap:10px;
+  width:100%;min-height:30px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--text);
+  font:inherit;text-align:left;cursor:pointer}
+.ws-sw-main:hover,.ws-sw-row.ws-open>.ws-sw-main{background:var(--hover)}
+.ws-sw-n{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.ws-sw-doing{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* a finished row: the status word, then its numbers, on one line */
+/* (the numbers wrap under themselves in a narrow chat rather than lose the last one) */
+.ws-sw-done .ws-sw-main,.ws-sw-failed .ws-sw-main{grid-template-columns:34px auto minmax(0,1fr);align-items:baseline;
+  padding-top:6px;padding-bottom:6px}
+.ws-sw-word{white-space:nowrap}
+.ws-sw-nums{min-width:0;color:var(--text-muted);font-variant-numeric:tabular-nums;line-height:1.45}
+.ws-sw-nums .ws-num{white-space:nowrap}
+.ws-st-ok{color:var(--ok)}.ws-st-warn{color:var(--warn)}.ws-st-bad{color:var(--danger)}
+.ws-st-busy{color:var(--text-muted)}.ws-st-idle{color:var(--text-muted)}
+/* the five-step bar: done steps stone, the current one breathing, the rest a faint track */
+.ws-sw-bar{display:flex;gap:2px}
+.ws-sw-bar i{display:block;width:10px;height:3px;border-radius:1px;background:var(--stone-soft)}
+.ws-sw-bar i.on{background:var(--live);opacity:.85}
+.ws-sw-bar i.now{background:var(--live);animation:ws-breathe 1.6s ease-in-out infinite}
+@keyframes ws-breathe{0%,100%{opacity:.35}50%{opacity:.9}}
+.ws-sw-time{min-width:42px;text-align:right;color:var(--text-faint);font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
+.ws-sw-steps{padding:2px 10px 8px 54px;animation:ws-in .16s ease-out both}
+.ws-steps{list-style:none;margin:0;padding:0;font-size:var(--fs-sm);color:var(--text-muted)}
+.ws-steps li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}
+.ws-steps .ws-step-t{flex:none;color:var(--text-faint);font-variant-numeric:tabular-nums}
+.ws-steps .ws-step-now{color:var(--text)}
+.ws-steps .ws-step-sum{margin-top:4px;color:var(--text);display:block}
+.ws-sw-foot{margin-top:4px;padding:8px 16px 11px;border-top:1px solid var(--divider);color:var(--text-muted);
+  font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
+.ws-sw-foot[hidden]{display:none}
+
+/* ============================== the end card ============================== */
+.ws-end-best{display:flex;align-items:baseline;gap:10px;padding:2px 16px 2px;font-variant-numeric:tabular-nums}
+.ws-end-best .ws-k{min-width:80px}
+.ws-end-best .ws-build{color:var(--text);font-weight:500}
+.ws-why{margin:4px 16px 6px;color:var(--text-muted);font-size:var(--fs-sm);line-height:1.5}
+.ws-end-used{padding:2px 16px 4px;color:var(--text-faint);font-size:var(--fs-sm)}
+.ws-end-card .sv-card-foot{justify-content:flex-start;padding:2px 16px 12px}
+.ws-end-card .sv-card-body>.ws-quiet{padding:2px 16px 4px;margin:0}
+
+/* ============================== the study panel (facts column) ============================== */
+.ws-panel{padding:16px}
+.ws-plabel{margin-bottom:8px;color:var(--text-faint);font:500 10.5px/1.2 var(--mono);letter-spacing:.14em;text-transform:uppercase}
+.ws-ph{color:var(--text);font:600 var(--fs-lg)/1.35 var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-pstate{margin-top:2px;color:var(--text-muted);font-size:var(--fs-sm)}
+.ws-pstate-running{color:var(--text)}
+.ws-pfacts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 12px;margin:14px 0 0}
+.ws-prow{display:contents}
+.ws-pfacts dt{color:var(--text-muted);font-size:12.5px}
+.ws-pfacts dd{margin:0;text-align:right;color:var(--text);font-size:12.5px;font-variant-numeric:tabular-nums;min-width:0}
+.ws-pline{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-pfacts .ws-build{color:var(--text);font-weight:500}
+.ws-study-panel .ws-why{margin:12px 0 0}
+.ws-study-panel>.ws-quiet{margin:6px 0 0;font-size:var(--fs-sm)}
+
+/* ============================== the Study window ============================== */
+.ws-studywin{max-width:880px;margin:0 auto;padding:20px 24px 32px;color:var(--text);font-size:var(--fs-md)}
+.ws-win-h{display:flex;align-items:baseline;gap:14px;min-width:0}
+.ws-win-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 var(--fs-xl)/1.3 var(--sans)}
+.ws-win-sub{flex:none;color:var(--text-muted);font-size:var(--fs-sm)}
+.ws-win-best{margin-top:6px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+.ws-win-body{margin-top:18px}
+.ws-round{margin-bottom:18px;padding:12px 6px 6px;border:1px solid var(--border);border-radius:10px;background:var(--surface-1)}
+.ws-round-h{display:flex;align-items:baseline;gap:12px;padding:0 10px}
+.ws-round-h .ws-plabel{margin:0}
+.ws-round-n{color:var(--text-faint);font-size:var(--fs-sm)}
+.ws-round .ws-why{margin:4px 10px 8px}
+.ws-empty{padding:24px 0}
+
+/* ============================== loading placeholders ============================== */
+.ws-skel{border-radius:4px;background:linear-gradient(90deg,var(--stone-soft),rgba(175,174,162,.2),var(--stone-soft));
+  background-size:200% 100%;animation:ws-shimmer 1.4s ease-in-out infinite}
+.ws-skel.ws-ph{height:18px;width:60%;margin:4px 0 10px}
+.ws-skel-row{height:12px;margin:10px 0}
+.ws-skel-block{height:160px;margin-top:18px}
+.ws-skel-h{height:14px;width:50%;margin:6px 0 12px}
+.ws-skel-title{height:20px;width:40%;margin:4px 0 16px}
+@keyframes ws-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+
+@media (prefers-reduced-motion:reduce){
+  .sv-card,.ws-chatcard,.ws-wait-hint,.ws-sw-steps{animation:none}
+  .ws-fold,.ws-proceed{transition:none}
+  .ws-sw-bar i.now{animation:none;opacity:.85}
+  .ws-skel{animation:none}
+}
