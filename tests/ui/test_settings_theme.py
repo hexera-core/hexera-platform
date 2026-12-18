@@ -17,6 +17,10 @@ REPO = Path(__file__).parents[2]
 JOB = "set-job"
 GEAR = "document.getElementById('settings-btn')"
 POP = "document.getElementById('settings-pop')"
+# THE MENU LEFT THE WORKSPACE (Areen, 18 Dec: "keep our theme only"): the workspace hides the gear and wears Hexera's
+# own theme (dark, Charcoal); test_ws_frame checks that. The menu's own tests stay here, skipped, until shell/appearance.js
+# goes; the console's first-paint line and the byte-identical copy still hold and still run.
+GONE = pytest.mark.skip(reason="the Appearance menu left the workspace (Areen, 18 Dec); see test_ws_frame")
 
 
 # the colour sets, in the menu's order: (value, name, viewport top, viewport foot, panel background)
@@ -62,6 +66,7 @@ def _token(live, name: str) -> str:
     return live.evaluate(f"getComputedStyle(document.documentElement).getPropertyValue('{name}').trim()")
 
 
+@GONE
 def test_the_gear_opens_the_menu_and_esc_closes_it(live):
     live.wait_for(GEAR, what="the Settings gear")
     assert live.evaluate(f"{GEAR}.title") == "Settings"
@@ -84,6 +89,7 @@ def test_the_gear_opens_the_menu_and_esc_closes_it(live):
     assert_clean(live, "the Settings menu")
 
 
+@GONE
 def test_light_sets_the_theme_and_changes_the_tokens(live):
     live.wait_for(GEAR, what="the Settings gear")
     assert live.evaluate("document.documentElement.dataset.theme") == "dark"
@@ -99,6 +105,7 @@ def test_light_sets_the_theme_and_changes_the_tokens(live):
     assert_clean(live, "Light")
 
 
+@GONE
 def test_charcoal_is_the_default_and_each_set_paints_its_own_colours(live):
     live.wait_for(GEAR, what="the Settings gear")
     assert live.evaluate("localStorage.getItem('hexera.viewport')") is None
@@ -122,6 +129,7 @@ def test_charcoal_is_the_default_and_each_set_paints_its_own_colours(live):
     assert_clean(live, "every colour set")
 
 
+@GONE
 def test_blueprint_wears_amber_in_dark_and_light_keeps_its_own_accent(live):
     live.wait_for(GEAR, what="the Settings gear")
     assert _token(live, "--accent") == "#d21319"
@@ -133,6 +141,7 @@ def test_blueprint_wears_amber_in_dark_and_light_keeps_its_own_accent(live):
     assert_clean(live, "Blueprint")
 
 
+@GONE
 def test_light_keeps_paper_panels_and_its_own_light_viewport(live):
     live.wait_for(GEAR, what="the Settings gear")
     _choose(live, "theme", "light")
@@ -145,6 +154,7 @@ def test_light_keeps_paper_panels_and_its_own_light_viewport(live):
     assert_clean(live, "Light across the colour sets")
 
 
+@GONE
 @pytest.mark.parametrize("saved,worn,top", [("charcoal", "charcoal", "#0a0a0a"), ("neutral", "neutral", "#0c182a"),
                                             ("ember", "charcoal", "#0a0a0a"), ("cae", "cae", "#1b3a5c")])
 def test_an_old_saved_value_still_applies(live, base_url, saved, worn, top):
@@ -160,6 +170,7 @@ def test_an_old_saved_value_still_applies(live, base_url, saved, worn, top):
     assert_clean(live, f"a saved {saved}")
 
 
+@GONE
 def test_the_choice_survives_a_reload_and_is_worn_before_the_page_script(live, base_url):
     live.wait_for(GEAR, what="the Settings gear")
     _choose(live, "theme", "light")
@@ -176,6 +187,7 @@ def test_the_choice_survives_a_reload_and_is_worn_before_the_page_script(live, b
     assert_clean(live, "a reload in Light and Neutral")
 
 
+@GONE
 def test_an_open_mesh_view_re_reads_its_backdrop_on_a_change(live, tmp_path):
     _open(live, _payload(tmp_path, shear=0.0), JOB)
     live.wait_for(f"window._vdbg['{JOB}'] && window._vdbg['{JOB}'].scene", timeout=30, what="the mesh viewer")

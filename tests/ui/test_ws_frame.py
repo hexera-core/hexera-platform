@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from conftest import REPO, assert_clean
@@ -652,3 +653,435 @@ def test_a_part_with_no_file_keeps_the_top_row_and_its_crumbs(page, base_url, w,
         assert got["part"] and got["toggle"] and got["stageTop"] >= 44, (w, got)
     finally:
         _unsized(page)
+
+
+# ---------------------------------------------------------------- the top row is the frame's, on every screen (18 Dec)
+
+LONG_PART = "Exercise 2 Ong Cheo bracket assembly for the long name test"
+LONG_FILE = "exercise_2_ong_cheo_bracket_assembly_rev_c_final_v7.step"
+WIDTHS = [(1280, 800), (1440, 900), (1920, 1080), (2560, 1440)]
+
+
+def _long_names(page):
+    page.evaluate(f"""(() => {{ document.querySelector('.ws-top .ws-cr-part').textContent = {LONG_PART!r};
+      document.getElementById('file-label').textContent = {LONG_FILE!r}; return true; }})()""")
+
+
+def _cad(page, session="ws-cad"):
+    """The real CAD stage (the intake: the part before meshing, #app.intake, a .gc-stage with its one panel) opened over
+    the demo, as test_geometry_stage opens it: only the network is stood in for."""
+    from test_geometry_stage import _check, _skin
+    page.evaluate("""(async () => {
+      const SKIN = __SKIN__, CHECK = __CHECK__;
+      const real = window.fetch.bind(window);
+      window.fetch = (u, o) => String(u).includes('/check/skin')
+        ? Promise.resolve(new Response(JSON.stringify(SKIN), {status: 200, headers: {'Content-Type': 'application/json'}}))
+        : real(u, o);
+      const { openGeometryStage } = await import('/static/js/viewer/geometry_stage.js');
+      await openGeometryStage('__S__', CHECK, async () => ({message: 'ok'}),
+        {anchorEl: document.getElementById('stage'), fallback: () => {}, amend: async () => ({ok: true})});
+    })()""".replace("__SKIN__", json.dumps(_skin())).replace("__CHECK__", json.dumps({**_check(), "go": True}))
+       .replace("__S__", session), timeout=60)
+    page.wait_for(f"window._vdbg && window._vdbg['gstage:{session}'] && document.getElementById('app').classList.contains('intake')"
+                  " && !!document.querySelector('#workbench > .viewer.gc-stage.info-tab:not([hidden])')",
+                  timeout=90, what="the CAD stage")
+
+
+def _fold_chat(page, folded):
+    if page.evaluate("document.getElementById('app').classList.contains('wb-collapsed')") != folded:
+        page.evaluate("document.getElementById('wb-toggle').click(); true")
+    page.wait_for(f"document.getElementById('app').classList.contains('wb-collapsed') === {str(folded).lower()}",
+                  what="the chat fold")
+
+
+def _show(page, wid):
+    page.evaluate(f"(async () => (await import('/static/js/workspace/registry.js')).openWindow('{wid}', {{}}))()")
+    page.wait_for(f"(document.getElementById('workbench').dataset.wsShow || '').split(' ')[0] === '{wid}'",
+                  what=f"the {wid} window")
+    page.settle(0.4)
+
+
+_TOP_CLEAR = """(() => {
+  const r = (e) => e.getBoundingClientRect(), shown = (e) => !!e && r(e).width > 0 && r(e).height > 0
+    && getComputedStyle(e).visibility !== 'hidden';
+  const hit = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+  const onTop = (e) => { const b = r(e); const t = document.elementFromPoint(b.left + Math.min(b.width / 2, 20), b.top + b.height / 2);
+    return !!t && (t === e || e.contains(t)); };
+  const top = document.querySelector('#workbench > .ws-top');
+  const crumbs = [...top.querySelectorAll('.ws-cr')].filter(shown), icons = [...top.querySelectorAll('.ws-win')].filter(shown);
+  const bars = [...document.querySelectorAll('#workbench .vt')].filter(shown);
+  // every window's own words: the panes, and the shown viewer's panel (the part's facts, the result's)
+  const hosts = [...document.querySelectorAll('#workbench > .ws-pane:not([hidden]), #workbench > .viewer:not([hidden]) > .v-bar')].filter(shown);
+  const texts = hosts.flatMap((p) => [...p.querySelectorAll('*')].filter((e) => !e.children.length && e.textContent.trim() && shown(e)));
+  const bad = [];
+  for (const c of crumbs.concat(icons)) {
+    if (!onTop(c)) bad.push('covered: ' + c.textContent.trim().slice(0, 30));
+    for (const b of bars) if (hit(r(c), r(b))) bad.push('under the tool bar: ' + c.textContent.trim().slice(0, 30));
+    for (const t of texts) if (hit(r(c), r(t))) bad.push('over window text: ' + t.textContent.trim().slice(0, 30));
+  }
+  // nothing of a window above the row's foot
+  for (const t of texts) if (r(t).top < r(top).bottom - 1) bad.push('window text in the top row: ' + t.textContent.trim().slice(0, 30));
+  for (const b of bars) if (r(b).top < r(top).bottom - 1) bad.push('tool bar in the top row');
+  // the row is the page's colour between the crumbs and the icons (no band of its own)
+  const bg = (e) => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor;
+    if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') return c; } return ''; };
+  const lastCrumb = crumbs.length ? r(crumbs[crumbs.length - 1]).right : r(top).left, firstIcon = icons.length ? r(icons[0]).left : r(top).right;
+  const page = getComputedStyle(document.getElementById('app')).backgroundColor;
+  for (const f of [0.25, 0.5, 0.75]) {
+    const x = lastCrumb + (firstIcon - lastCrumb) * f, e = document.elementFromPoint(x, r(top).top + 6);
+    if (e && bg(e) !== page) bad.push('a band in the top row at x=' + Math.round(x) + ': ' + bg(e) + ' (page ' + page + ')');
+  }
+  return { bad, crumbs: crumbs.length, icons: icons.length };
+})()"""
+
+
+@pytest.mark.parametrize("w,h", WIDTHS)
+def test_the_top_row_is_the_frames_on_every_screen(page, base_url, w, h):
+    """Areen, dev, 18 Dec: the CAD stage's tool bar sat on the crumbs, the icons on the part panel's title, the crumbs
+    on Compare's and Pipeline's titles, and folded a grey band ran across the top. Long part and file names, the mesh
+    view and the real CAD stage, chat open and folded, the viewer and every window with an icon: the crumbs and the
+    icons are on top, nothing of a window is in the row, and the row is the page's colour."""
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        _long_names(page)
+        ids = page.evaluate("(async () => (await import('/static/js/workspace/registry.js')).windows()"
+                            ".filter((x) => x.icon).map((x) => x.id))()")
+        problems = []
+        for cad in (False, True):
+            if cad:
+                _show(page, "viewer")
+                _fold_chat(page, False)
+                _cad(page)
+                _long_names(page)
+            for folded in (False, True):
+                _fold_chat(page, folded)
+                for wid in ["viewer"] + [i for i in ids if i != "viewer"]:
+                    _show(page, wid)
+                    got = page.evaluate(_TOP_CLEAR)
+                    if got["bad"] or not got["crumbs"] or not got["icons"]:
+                        problems.append((w, "cad" if cad else "mesh", "folded" if folded else "open", wid, got))
+        assert not problems, problems[:4]
+    finally:
+        _unsized(page)
+
+
+_CORNER = """(() => {
+  const r = (e) => e && e.getBoundingClientRect();
+  const fold = r(document.getElementById('wb-toggle')), side = r(document.querySelector('.shell__show'));
+  const first = r([...document.querySelectorAll('#workbench > .ws-top .ws-cr')].find((e) => r(e).width > 0));
+  const glyph = (e, pseudo) => { const s = getComputedStyle(e, pseudo); return [parseFloat(s.width), parseFloat(s.height)]; };
+  const sideSvg = document.querySelector('.shell__show svg');
+  // the fold's mark is its ::before: where the box puts it (grid rows, flex) decides its line, so it is measured too
+  const tg = document.getElementById('wb-toggle'), ps = getComputedStyle(tg, '::before');
+  const probe = document.createElement('span');
+  probe.style.cssText = `display:block;flex:none;width:${ps.width};height:${ps.height};border:${ps.borderTopWidth} solid transparent`;
+  tg.prepend(probe); const mark = r(probe); probe.remove();
+  return { fold: [fold.left, fold.top, fold.width, fold.height], side: side && [side.left, side.top, side.width, side.height],
+           foldGlyph: glyph(document.getElementById('wb-toggle'), '::before'),
+           sideGlyph: sideSvg ? [r(sideSvg).width, r(sideSvg).height] : null,
+           sideBorder: side ? getComputedStyle(document.querySelector('.shell__show')).borderTopWidth : null,
+           crumb: first ? first.left : null, crumbMid: first ? first.top + first.height / 2 : null,
+           markMid: mark.top + mark.height / 2 };
+})()"""
+
+
+@pytest.mark.parametrize("w,h", WIDTHS)
+def test_the_top_left_corner_lines_up_and_the_crumbs_start_after_the_fold(page, base_url, w, h):
+    """Areen, 18 Dec: the console's Show sidebar button and the « fold were different sizes on different lines, and the
+    fold sat on the P of PROJECTS (chat folded). The console's shell is stood in for: its stylesheet, its class and its
+    button, as apps/console draws them."""
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        page.evaluate("""(async () => {
+          const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/static/css/dashboard.css';
+          await new Promise((ok) => { l.onload = ok; l.onerror = ok; document.head.appendChild(l); });
+          const b = document.createElement('button'); b.className = 'shell__show'; b.type = 'button';
+          b.innerHTML = '<svg aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 16 16"><rect height="10" rx="1.5" width="12" x="2" y="3"/><path d="M6 3v10"/></svg>';
+          document.body.appendChild(b); return true; })()""")
+        problems = []
+        for cad in (False, True):
+            if cad:
+                _fold_chat(page, False)
+                _cad(page)
+            for hidden in (False, True):
+                shown = "''" if hidden else "'none'"
+                page.evaluate(f"document.body.classList.toggle('shell--hidden', {str(hidden).lower()}); "
+                              f"document.querySelector('.shell__show').style.display = {shown}; true")
+                for folded in (False, True):
+                    _fold_chat(page, folded)
+                    page.settle(0.3)
+                    c = page.evaluate(_CORNER)
+                    fx, fy, fw, fh = c["fold"]
+                    where = (w, "cad" if cad else "mesh", "sidebar hidden" if hidden else "sidebar shown",
+                             "folded" if folded else "open")
+                    if abs(fy + fh / 2 - 22) > 1.5 or abs(c["markMid"] - 22) > 1.5:
+                        problems.append((where, "fold off the row's line", c))
+                    # the crumbs after the fold with a normal gap, wherever the crumbs start (the CAD stage with the
+                    # chat open starts them at the chat's edge)
+                    if c["crumb"] is None or (c["crumb"] < fx + fw + 8 and c["crumb"] < 400):
+                        problems.append((where, "crumbs on the fold", c))
+                    if c["crumbMid"] is not None and abs(c["crumbMid"] - 22) > 2:
+                        problems.append((where, "crumbs off the row's line", c))
+                    if hidden:
+                        sx, sy, sw, sh = c["side"]
+                        if [round(sw), round(sh)] != [round(fw), round(fh)] or abs((sy + sh / 2) - (fy + fh / 2)) > 1:
+                            problems.append((where, "the two buttons differ", c))
+                        if not 4 <= fx - (sx + sw) <= 8:
+                            problems.append((where, "uneven gap", c))
+                        if c["sideGlyph"] != c["foldGlyph"] or c["sideBorder"] != "0px":
+                            problems.append((where, "different marks", c))
+        assert not problems, problems[:4]
+    finally:
+        _unsized(page)
+
+
+def test_the_part_panel_folds_like_the_result_panel(page, base_url):
+    """Areen, 18 Dec: the CAD stage's panel (Size, Unit, Check, Your model) had no way to fold it."""
+    _sized(page, 1440, 900)
+    try:
+        _demo(page, base_url)
+        _cad(page)
+        page.settle(0.4)
+        state = """(() => { const b = document.querySelector('#workbench > .rf-pfold'), r = b.getBoundingClientRect();
+          const v = document.querySelector('#workbench > .viewer.gc-stage:not([hidden])'), bar = v.querySelector(':scope > .v-bar');
+          const canvas = v.querySelector(':scope > .v-canvas').getBoundingClientRect(), p = bar.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { shown: r.width > 0, onTop: hit === b, label: b.getAttribute('aria-label'), panel: p.width > 0,
+                   inCorner: p.width > 0 ? (r.right <= p.right && r.right >= p.right - 40 && r.top >= p.top && r.top <= p.top + 30) : null,
+                   canvas: Math.round(canvas.width) }; })()"""
+        before = page.evaluate(state)
+        assert before["shown"] and before["onTop"] and before["panel"] and before["inCorner"], before
+        assert before["label"] == "Hide panel", before
+        page.evaluate("document.querySelector('#workbench > .rf-pfold').click(); true")
+        page.settle(0.4)
+        folded = page.evaluate(state)
+        assert folded["shown"] and folded["onTop"] and not folded["panel"] and folded["label"] == "Show panel", folded
+        assert folded["canvas"] > before["canvas"] + 200, (before, folded)
+        page.evaluate("document.querySelector('#workbench > .rf-pfold').click(); true")
+        page.settle(0.4)
+        assert page.evaluate(state)["panel"] is True
+        assert_clean(page, "the part panel folded and back")
+    finally:
+        page.evaluate("localStorage.removeItem('hexera.panel'); document.getElementById('app').classList.remove('rf-nopanel'); true")
+        _unsized(page)
+
+
+def test_no_appearance_menu_and_hexera_theme_only(page, base_url):
+    """Areen, 18 Dec: the Appearance / Colours menu (the gear) leaves the workspace; a Light or Neutral chosen before
+    goes back to Hexera's own dark Charcoal."""
+    _demo(page, base_url)
+    page.evaluate("localStorage.setItem('hexera.theme', 'light'); localStorage.setItem('hexera.viewport', 'neutral'); true")
+    _demo(page, base_url, fresh=False)
+    got = page.evaluate("""(() => { const g = document.getElementById('settings-btn');
+      return { gear: !!g && g.getBoundingClientRect().width > 0, theme: document.documentElement.dataset.theme,
+               viewport: document.documentElement.dataset.viewport, kept: [localStorage.getItem('hexera.theme'),
+               localStorage.getItem('hexera.viewport')] }; })()""")
+    assert got == {"gear": False, "theme": "dark", "viewport": "charcoal", "kept": ["dark", "charcoal"]}, got
+
+
+@pytest.mark.parametrize("folded", [False, True])
+def test_a_run_starting_keeps_the_layout_until_its_own_view_arrives(page, base_url, folded):
+    """Areen, 18 Dec: after "okay, proceed" the 3D view and everything on the right went and the chat sat alone in the
+    middle. The run starting (main.js attachJob -> intake_view.runStarted) keeps the chat, the part in 3D and the panels
+    as they were; the run's own view, when it opens, takes the workbench and only then does the intake end."""
+    _sized(page, 1440, 900)
+    try:
+        _demo(page, base_url)
+        _cad(page)
+        _fold_chat(page, folded)
+        layout = """(() => { const app = document.getElementById('app'), v = document.querySelector('#workbench > .viewer:not([hidden])');
+          return { wb: app.classList.contains('wb'), intake: app.classList.contains('intake'),
+                   folded: app.classList.contains('wb-collapsed'), stage: !!v && v.classList.contains('gc-stage'),
+                   shown: !!v && v.getBoundingClientRect().width > 300,
+                   top: !!document.querySelector('#workbench.ws-on > .ws-top .ws-win') }; })()"""
+        before = page.evaluate(layout)
+        page.evaluate("(async () => (await import('/static/js/viewer/intake_view.js')).runStarted())()")
+        page.settle(1.0)
+        assert page.evaluate(layout) == before == {"wb": True, "intake": True, "folded": folded, "stage": True,
+                                                   "shown": True, "top": True}, before
+        # the run's own view arrives (the same takeover the mesh viewer makes): the intake ends, that view is shown
+        page.evaluate("""(async () => { const { takeOver } = await import('/static/js/viewer/intake_view.js');
+          const box = document.createElement('div'); box.className = 'viewer'; box.id = 'viewer-run-arrived';
+          box.innerHTML = '<div class="v-canvas"></div>'; takeOver(box, null); return true; })()""")
+        page.wait_for("!document.getElementById('app').classList.contains('intake')", what="the intake to end")
+        after = page.evaluate("""(() => ({ wb: document.getElementById('app').classList.contains('wb'),
+          stage: !!document.querySelector('#workbench > .viewer.gc-stage'),
+          run: !document.getElementById('viewer-run-arrived').hidden }))()""")
+        assert after == {"wb": True, "stage": False, "run": True}, after
+    finally:
+        _unsized(page)
+
+
+@pytest.mark.parametrize("hist_job", [None, "rb-later"])
+def test_a_finished_run_of_the_parts_conversation_keeps_the_chat_open(page, base_url, hist_job):
+    """Areen, dev, 18 Dec: a finished run of the part's own conversation, opened by link, locked the box on "Upload a
+    new part to start again" (its history's job_id came back null), and with no conversation on the page the frame had
+    no part: no crumbs, no window icons, the old result layout. In the workspace the run's conversation is the page's
+    whenever it has one - a null job_id, or a later run of the same part - so the frame has its part and the box takes
+    the next word."""
+    from test_run_in_chat import _history, _job, _stub
+    job, session = "rb-null", "rb-null-sess"
+    said = [{"role": "assistant", "content": "Geometry received. What are you meshing this for?"},
+            {"role": "user", "content": "static stress", "job_id": job}]
+    hist = {**_history(session, said), "job_id": hist_job}
+    cfg = {"jobs": {job: _job(job, session, status="succeeded")}, "history": {session: hist}, "replies": []}
+    sid = page._send("Page.addScriptToEvaluateOnNewDocument", {"source": _stub(cfg)})["identifier"]
+    try:
+        page.open(f"{base_url}/ui?job={job}", ready="!!document.querySelector('#cc .proc')")
+        page.wait_for("!document.getElementById('chat-input').disabled", timeout=30, what="the chat box to open")
+        got = page.evaluate("""(async () => { const st = await import('/static/js/core/state.js');
+          const i = document.getElementById('chat-input');
+          return { session: st.get.sessionId(), disabled: i.disabled, placeholder: i.placeholder }; })()""")
+        assert got == {"session": session, "disabled": False, "placeholder": "Message Opus"}, got
+    finally:
+        page._send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": sid})
+
+
+def _mouse(page, kind, x, y, buttons=1):
+    page._send("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": "left", "buttons": buttons,
+                                            "clickCount": 1})
+
+
+_CHAT_W = """(() => { const e = document.querySelector('.ws-chat-edge'), s = document.getElementById('stage').getBoundingClientRect();
+  const v = document.querySelector('#workbench > .viewer:not([hidden]) > .v-canvas'), er = e.getBoundingClientRect();
+  return { chat: Math.round(s.width), right: Math.round(s.right), edge: !e.hidden && er.width > 0 ? Math.round(er.left + er.width / 2) : null,
+           cursor: getComputedStyle(e).cursor, view: v ? Math.round(v.getBoundingClientRect().left) : null,
+           kept: localStorage.getItem('hexera.chat.width'), win: window.innerWidth }; })()"""
+
+
+@pytest.mark.parametrize("w,h", WIDTHS)
+def test_the_chats_width_is_dragged_on_its_edge_and_kept(page, base_url, w, h):
+    """Areen, 18 Dec: the chat's width set by hand, as in Claude's desktop app - a line on its right edge (col-resize),
+    320 px to 55% of the window, a double-click back to the default, kept on reload; the 3D view follows."""
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        page.settle(0.5)
+        start = page.evaluate(_CHAT_W)
+        assert start["edge"] is not None and abs(start["edge"] - start["right"]) <= 2 and start["cursor"] == "col-resize", start
+        y = h // 2
+
+        def drag_to(x):
+            e = page.evaluate(_CHAT_W)["edge"]
+            _mouse(page, "mouseMoved", e, y, 0)
+            _mouse(page, "mousePressed", e, y)
+            for i in range(1, 6):
+                _mouse(page, "mouseMoved", e + (x - e) * i / 5, y)
+            _mouse(page, "mouseReleased", x, y, 0)
+            page.settle(0.3)
+            return page.evaluate(_CHAT_W)
+
+        small = drag_to(10)
+        assert small["chat"] == 320 and small["kept"] == "320", small
+        big = drag_to(w - 10)
+        assert big["chat"] == round(w * 0.55) and big["kept"] == str(round(w * 0.55)), big
+        # the 3D view starts where the chat ends (the mesh view runs under a glass chat: its canvas's own left is 0,
+        # so the toolbar's gap is what follows) - read the view's own gap
+        gap = page.evaluate("getComputedStyle(document.querySelector('#workbench > .viewer:not([hidden])')).getPropertyValue('--rf-l').trim()")
+        assert gap == f"{big['chat']}px", (gap, big)
+        mid = drag_to(start["edge"] + 60)
+        assert abs(mid["chat"] - (start["chat"] + 60)) <= 2, (start, mid)
+        # kept on reload
+        _demo(page, base_url, fresh=False)
+        page.settle(0.5)
+        again = page.evaluate(_CHAT_W)
+        assert abs(again["chat"] - mid["chat"]) <= 1, (mid, again)
+        # the CAD stage wears the same width
+        _cad(page)
+        page.settle(0.5)
+        cad = page.evaluate(_CHAT_W)
+        assert abs(cad["chat"] - mid["chat"]) <= 1 and abs(cad["edge"] - cad["right"]) <= 2, (mid, cad)
+        assert not page.evaluate("(() => { const d = document.querySelector('.iv-split'); return !!d && d.getBoundingClientRect().width > 0; })()")
+        # a double-click: the default again, and nothing kept
+        e = cad["edge"]
+        page._send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": e, "y": y, "button": "left", "buttons": 1, "clickCount": 1})
+        page._send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": e, "y": y, "button": "left", "buttons": 0, "clickCount": 1})
+        page._send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": e, "y": y, "button": "left", "buttons": 1, "clickCount": 2})
+        page._send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": e, "y": y, "button": "left", "buttons": 0, "clickCount": 2})
+        page.settle(0.4)
+        back = page.evaluate(_CHAT_W)
+        assert back["kept"] is None and abs(back["chat"] - round(w / 3)) <= 2, back     # the CAD stage's default, a third
+        # folded: no line
+        _fold_chat(page, True)
+        page.settle(0.3)
+        assert page.evaluate(_CHAT_W)["edge"] is None
+        assert_clean(page, "the chat's width dragged")
+    finally:
+        page.evaluate("localStorage.removeItem('hexera.chat.width'); true")
+        _unsized(page)
+
+
+def test_a_reply_opus_was_writing_at_a_reload_still_arrives(page, base_url):
+    """Session 4605dd21 (18 Dec): the page stopped waiting for Opus's reply at a reload and Areen's message looked
+    unanswered. The history names the reply still being written (engineer_reply, pkg 05): the reloaded page waits for
+    it again and shows it."""
+    from test_run_in_chat import _history, _job, _stub
+    job, session = "rb-reply", "rb-reply-sess"
+    said = [{"role": "user", "content": "static stress", "job_id": job},
+            {"role": "user", "content": "make the holes finer"}]
+    hist = {**_history(session, said), "job_id": None, "last_job_id": job, "engineer_reply": "rk-1"}
+    cfg = {"jobs": {job: _job(job, session, status="succeeded")}, "history": {session: hist}, "replies": []}
+    reply = r"""(() => { const real = window.fetch.bind(window); let asked = 0;
+      window.fetch = (u, o) => String(u).includes('/api/v1/chat/engineer/rb-reply-sess/rk-1')
+        ? Promise.resolve(new Response(JSON.stringify(++asked < 2 ? {status: 'working'} : {status: 'done', reply: 'Finer holes it is: 0.6 mm on every hole wall.'}),
+            {status: 200, headers: {'Content-Type': 'application/json'}}))
+        : real(u, o); })();"""
+    ids = [page._send("Page.addScriptToEvaluateOnNewDocument", {"source": _stub(cfg)})["identifier"],
+           page._send("Page.addScriptToEvaluateOnNewDocument", {"source": reply})["identifier"]]
+    try:
+        page.open(f"{base_url}/ui?job={job}", ready="!!document.querySelector('#cc .proc')")
+        page.wait_for("document.getElementById('cc').innerText.includes('Finer holes it is')", timeout=40,
+                      what="the reply Opus was writing")
+        assert page.evaluate("document.getElementById('chat-input').placeholder") == "Message Opus"
+    finally:
+        for i in ids:
+            page._send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": i})
+
+
+def test_a_replaced_card_is_redrawn_in_place_grey_with_nothing_to_press(page, base_url):
+    """The one-card rule (pkg 05, merged 80c4c128b): a card pushed again with the same kind and ref and state
+    "replaced" redraws the earlier one where it is - one card, its title as sent, marked replaced, no button - never a
+    grey copy at the end. The same for one drawn again from a reloaded message, and for the plan card."""
+    pushed = json.loads((Path(REPO) / "tests" / "fixtures" / "workspace" / "push_card_replaced.json").read_text())
+    first = {**pushed["card"], "state": None, "buttons": ["proceed"]}
+    _demo(page, base_url)
+    got = page.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      const reg = await import('/static/js/workspace/registry.js');
+      const FIRST = __FIRST__, PUSHED = __PUSHED__;
+      const cc = document.getElementById('cc');
+      const sel = '.im-card[data-card-kind="study"][data-card-ref="st_77a1"]';
+      reg.emitPush({ status: 'card', card: FIRST });
+      await new Promise((r) => setTimeout(r, 300));
+      const before = cc.querySelector(sel), at = [...cc.children].indexOf(before);
+      const live = before && [...before.querySelectorAll('button')].some((b) => b.getBoundingClientRect().width > 0);
+      Stage.chat('assistant', 'Something said after the card.');
+      reg.emitPush(PUSHED);
+      await new Promise((r) => setTimeout(r, 300));
+      const all = cc.querySelectorAll(sel), now = all[0];
+      const shown = (e) => e.getBoundingClientRect().width > 0;
+      // the same again from a reloaded message: still one card
+      Stage.chat('assistant', 'A reloaded message.', undefined, { msg: { role: 'assistant', content: 'x', cards: [PUSHED.card] } });
+      await new Promise((r) => setTimeout(r, 200));
+      return { liveButton: live, count: all.length, again: cc.querySelectorAll(sel).length, sameSpot: [...cc.children].indexOf(now) === at,
+               state: now && now.dataset.cardState, title: now && now.innerText.includes('Study · Bracket base size'),
+               buttons: now ? [...now.querySelectorAll('button, [data-button]')].filter(shown).length : -1 };
+    })()""".replace("__FIRST__", json.dumps(first)).replace("__PUSHED__", json.dumps(pushed)))
+    assert got == {"liveButton": True, "count": 1, "again": 1, "sameSpot": True, "state": "replaced", "title": True,
+                   "buttons": 0}, got
+    plan = page.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      const b = { purpose: 'structural', proceed_ask: 'Shall I proceed?', mesh_plan: { element: 'tet' }, checks: [] };
+      Stage._briefEl = null; Stage._briefSig = '';
+      Stage.brief(b, null, null, () => {});
+      const el = Stage._briefEl;
+      Stage.brief({ ...b, mesh_plan: { ...b.mesh_plan, state: 'replaced' } }, null, null, () => {});
+      const bar = document.querySelector('.plan-bar, #plan-bar, .pb');
+      return { same: Stage._briefEl === el, state: el.dataset.cardState,
+               cards: [...document.querySelectorAll('#cc .req-card')].length,
+               proceed: [...document.querySelectorAll('#input-bar button, .plan-bar button')].filter((x) => /proceed/i.test(x.textContent)
+                 && x.getBoundingClientRect().width > 0).length };
+    })()""")
+    assert plan["same"] and plan["state"] == "replaced" and plan["proceed"] == 0, plan

@@ -82,11 +82,14 @@ def test_hiding_the_chat_keeps_the_top_row_where_it_was(live, tmp_path, width):
         again = live.evaluate(BOXES)
     finally:
         live._send("Emulation.clearDeviceMetricsOverride", {})
-    assert shown["tabs"]["shown"] and shown["gear"]["shown"] and shown["stage"]["shown"], shown
-    # the tab bar and the gear: same place, same height, chat shown or hidden
-    for part in ("tabs", "gear"):
+    # (the Appearance gear left the workspace, Areen 18 Dec - test_ws_frame; where a page still has it, it holds still)
+    gear = shown["gear"]["shown"]
+    assert shown["tabs"]["shown"] and shown["stage"]["shown"], shown
+    # the tab bar (and the gear): same place, same height, chat shown or hidden
+    for part in ("tabs", "gear") if gear else ("tabs",):
         assert (hidden[part]["y"], hidden[part]["h"]) == (shown[part]["y"], shown[part]["h"]), (part, shown, hidden)
-    assert hidden["gear"]["x"] == shown["gear"]["x"], (shown, hidden)
+    if gear:
+        assert hidden["gear"]["x"] == shown["gear"]["x"], (shown, hidden)
     assert hidden["tabNames"] == shown["tabNames"], (shown, hidden)          # the Mesh / Repair tabs did not move
     # the file bar stays one row in the chat's column: Show chat and Upload geometry where they were
     for part in ("bar", "upload"):
@@ -95,7 +98,7 @@ def test_hiding_the_chat_keeps_the_top_row_where_it_was(live, tmp_path, width):
     assert [hidden["toggle"][k] for k in ("x", "y", "h")] == [shown["toggle"][k] for k in ("x", "y", "h")], (shown, hidden)
     assert hidden["bar"]["y"] == hidden["tabs"]["y"] and hidden["bar"]["h"] == hidden["tabs"]["h"], hidden
     # Upload geometry never runs into the gear
-    for s in (shown, hidden):
+    for s in (shown, hidden) if gear else ():
         assert not _overlap(s["upload"], s["gear"]), s
     # only the conversation went: the viewer grew left into its room, its top where it was
     assert not hidden["stage"]["shown"], hidden

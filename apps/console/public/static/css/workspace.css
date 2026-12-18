@@ -8,7 +8,7 @@
    word, its bar and a failed-check count. */
 
 /* ============================== the top row: crumbs left, window icons right ============================== */
-#workbench>.ws-top{position:absolute;z-index:9;top:0;left:calc(var(--chat-w,0px) + 10px);right:48px;height:44px;
+#workbench>.ws-top{position:absolute;z-index:9;top:0;left:calc(var(--chat-w,0px) + 10px);right:10px;height:44px;
   display:flex;align-items:center;gap:12px;pointer-events:none}
 #workbench>.ws-top>*{pointer-events:auto}
 #app.wb.wb-collapsed #workbench>.ws-top{left:calc(var(--chat-w,0px) + 10px)}
@@ -56,8 +56,6 @@ a.ws-cr:hover{color:var(--text)}
 @media(min-width:901px){
   #app.wb:not(.wb-collapsed):not(.intake) #workbench>.ws-pane{margin-left:var(--chat-w)}
 }
-/* with the chat folded its file-name bar stays over the work area's top left (44 px): a pane's head row starts below it */
-#app.wb.wb-collapsed #workbench>.ws-pane{padding-top:44px}
 /* THE STATUS CHIP NEVER COVERS A WINDOW: with the chat folded it sits in the file-name bar, just before the Show chat
    button, in a slot the bar keeps for it (the file name gives way); no longer in the work area's corner */
 #app.wb.wb-collapsed:has(>#workbench.ws-on):has(>header .chip-status:is([data-state="down"],[data-state="unknown"]))>#upload-bar::after{
@@ -225,3 +223,56 @@ a.ws-cr:hover{color:var(--text)}
    foot of the view said the same again, so it goes, and the hint and the count drop back to the foot */
 #workbench.ws-on .viewer .v-heatctl{display:none!important}
 #workbench.ws-on .viewer:has(.v-heatctl) .v-hint,#workbench.ws-on .viewer:has(.v-heatctl) .v-count{bottom:12px}
+
+/* ============================== THE TOP ROW IS THE FRAME'S, ON EVERY SCREEN (Areen, dev, 18 Dec) ======================= */
+/* the crumbs (left) and the window icons (right) own the work area's first 44 px, in the mesh view and in the CAD stage
+   (the part before meshing, #app.intake), chat open or folded: every window - the 3D view, Compare, Plot, Pipeline,
+   Checks, Versions, the part's panel - starts below it, and nothing of a window is drawn in it. The row is the page's
+   own colour, never a band of its own (it showed the canvas's grey across the top with the chat folded). */
+@media(min-width:901px){
+  #app.wb.intake>#workbench.ws-on{padding-top:44px}
+  #app.wb.ws-app>#workbench.ws-on{background:var(--background)}
+  /* the file bar holds only the chat's fold: see-through, no edge, in every state (it hid the crumbs, folded) */
+  #app.wb.ws-app>#upload-bar{background:transparent!important;background-image:none!important;box-shadow:none!important;
+    border-right:0!important;backdrop-filter:none;-webkit-backdrop-filter:none}
+  /* the CAD stage with the chat open: the work area starts at the chat's edge, so the crumbs start just inside it */
+  #app.wb.ws-app.intake:not(.wb-collapsed) #workbench>.ws-top{left:16px}
+}
+
+/* ============================== the part's panel folds like the result's (Areen, 18 Dec) ============================== */
+/* the CAD stage's one panel (Size, Unit, Check, Your model) gets the same quiet double arrow in its top right corner as
+   the result panel (shell/refit.js's .rf-pfold, one choice for both); folded, the part has the whole width and the
+   arrow sits in the view's corner pointing back in */
+@media(min-width:901px){
+  #app.wb #workbench.ws-on:has(>.viewer:is(.gc-stage,.tm-stage).info-tab:not([hidden])>.v-bar)>.rf-pfold{display:grid}
+  #app.wb #workbench.ws-on:has(>.viewer:is(.gc-stage,.tm-stage).info-tab:not([hidden]))>.rf-pfold{top:54px;right:14px}
+  #app.wb #workbench.ws-on>.viewer:is(.gc-stage,.tm-stage).info-tab>.v-bar :is(.v-titlerow,.fea-head,.tm-head){padding-right:34px}
+  #app.rf-nopanel #workbench.ws-on>.viewer:is(.gc-stage,.tm-stage).info-tab{grid-template-columns:minmax(0,1fr)!important}
+  #app.rf-nopanel #workbench.ws-on>.viewer:is(.gc-stage,.tm-stage).info-tab>.v-bar{display:none!important}
+  #app.rf-nopanel #workbench.ws-on:has(>.viewer:is(.gc-stage,.tm-stage).info-tab:not([hidden]))>.rf-pfold{top:54px;right:12px}
+}
+
+/* ============================== the chat's width, set by hand (Areen, 18 Dec; frame/chat_width.js) ===================== */
+/* a width dragged on the chat's edge is the chat's column in every layout - the mesh view and the CAD stage - until a
+   double-click gives the default back (the CAD stage's own divider steps aside for this one line) */
+@media(min-width:901px){
+  #app.wb.ws-app.ws-chat-sized{--drawer-w:var(--ws-chat-w)!important;--intake-w:var(--ws-chat-w)!important}
+  #app.wb.ws-app .iv-split{display:none}
+  .ws-chat-edge{position:fixed;z-index:40;top:0;bottom:0;width:8px;cursor:col-resize;touch-action:none;outline:none}
+  .ws-chat-edge[hidden]{display:none}
+  .ws-chat-edge::before{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:transparent;transition:background .15s}
+  .ws-chat-edge:hover::before,.ws-chat-edge:focus-visible::before,#app.ws-chat-dragging .ws-chat-edge::before{
+    background:var(--border-bright,var(--border-strong))}
+  #app.ws-chat-dragging,#app.ws-chat-dragging *{cursor:col-resize!important;user-select:none}
+}
+@media(max-width:900px){.ws-chat-edge{display:none!important}}
+
+/* ============================== a replaced card offers nothing to press (the one-card rule, pkg 05) =================== */
+/* (02 gives it its grey look in ws_chat.css; buttons a package adds to it after it is drawn go too) */
+#cc [data-card-state="replaced"] :is(button,[data-button],.ws-proceed,a.ws-link){display:none!important}
+#cc [data-card-state="replaced"] .sv-card-foot:empty{display:none}
+
+/* ============================== no Appearance menu (Areen, 18 Dec): Hexera's theme only ============================== */
+/* the gear held only Dark/Light and the colour sets (shell/appearance.js); in the workspace it goes, and the window icons
+   take its place at the top row's right end (frame/index.js puts the theme back to Hexera's own) */
+#app>header .h-settings{display:none!important}

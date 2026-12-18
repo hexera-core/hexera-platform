@@ -26,7 +26,7 @@ import { Stage, closeLightbox, openLightbox, setCancelHandler, setPlanCostHandle
 import { configure as configureStream, lastSeq, replay, start as startStream, terminalResult }
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
-import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer,
+import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer, resumeEngineerReply,
   REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, say,
   setPlaceholder, showRunFile }
   from "./shell/composer.js";
@@ -36,7 +36,7 @@ import { mountSettings } from "./shell/appearance.js";
 import { adoptChange, configureDispute, revisionEnded, revisionOf } from "./viewer/dispute.js";
 import { offerReview, openParked } from "./review/review.js";
 import { openGeometryStage } from "./viewer/geometry_stage.js";
-import { dropPartsHost, endIntake, partsHost } from "./viewer/intake_view.js";
+import { dropPartsHost, partsHost, runStarted } from "./viewer/intake_view.js";
 import { mountPartsView } from "./viewer/parts_view.js";
 import { keepMarks } from "./viewer/face_pick.js";
 import { savedUp } from "./viewer/view_controls.js";
@@ -104,7 +104,7 @@ configureStream({
     if (!session || session !== own) {
       if (!session) {
         disableInput();
-        setPlaceholder(NEW_SESSION_PROMPT);
+        setPlaceholder(lockedPrompt());
       }
       return;
     }
@@ -145,6 +145,12 @@ configureStream({
    wording, live and reopened alike (R-01: a finished run opened by link read "Upload a geometry file to begin…"). */
 const NEXT_PROMPT = "Message Opus";
 const NEW_SESSION_PROMPT = "Upload a new part to start again";
+/* THE WORKSPACE (Areen, 18 Dec): a part's conversation is open whenever its run is on the page, so the box never locks
+   on it; only a run with no conversation at all says where talking happens, and a new part starts from Projects or
+   the composer's + - never "upload a new part" while he is still talking about this one */
+const inWorkspace = () => !!globalThis.__hexeraWorkspacePackages;
+const NO_CONVERSATION_PROMPT = "Open its part to talk about this run";
+const lockedPrompt = () => (inWorkspace() ? NO_CONVERSATION_PROMPT : NEW_SESSION_PROMPT);
 function openForNext() {
   enableInput();
   setPlaceholder(NEXT_PROMPT);
@@ -244,8 +250,9 @@ setResultHandler((data, anchor) => {
    conversation the run belongs to: the page's own session for a run the chat started, the
    disputed run's conversation for a re-review. */
 function attachJob(id, { replayHistory = false, message = "", origin = getState.sessionId(), change = false } = {}) {
-  // THE INTAKE'S VIEWER GOES as the mesher starts: the run's own view takes over from here
-  endIntake();
+  // THE INTAKE'S VIEWER GOES as the mesher starts: the run's own view takes over from here (in the workspace the
+  // page stays as it was until that view arrives - intake_view.js runStarted)
+  runStarted();
   if (message) Stage.chat("assistant", message);
   // THE CONVERSATION STAYS: the box joins it, under the message that started the run
   openBox(id, { sessionId: origin });
@@ -431,6 +438,7 @@ async function openSession(sessionId) {
   if (history.job_id) { openRun(history.job_id); return; }
   for (const item of intakeOrder(history.messages)) Stage.chat(item.role, item.text, undefined, withSid(item, sessionId));
   resumeSession(sessionId, history);
+  if (history.engineer_reply) resumeEngineerReply(sessionId, history.engineer_reply);
 }
 
 /* what a stored turn carried, with the conversation its files belong to (their thumbnails are fetched from it) */
@@ -468,7 +476,11 @@ async function openRun(runId) {
   const [history] = await Promise.all([job.session_id ? getChatHistory(job.session_id) : null, packagesReady()]);
   // THE CONVERSATION IS THIS PAGE'S AGAIN when the run is its latest: a finished run takes the next word as it did
   // live (R-01); an earlier run of it, or a run with no conversation, says a new upload is the way on
-  const latest = !!(job.session_id && history && String(history.job_id || "") === String(runId));
+  // (in the workspace the run's conversation is the page's whenever it has one: an earlier run of it included, and a
+  // history whose job_id came back empty - dev, 18 Dec: a finished run of the part's own conversation locked the box)
+  // (the conversation's latest run is last_job_id: job_id goes null once a word is typed after a run ends)
+  const lastRun = history ? String(history.last_job_id || history.job_id || "") : "";
+  const latest = !!(job.session_id && history && (inWorkspace() || lastRun === String(runId)));
   for (const item of runOrder(history?.messages, runId)) {
     if (item.current) await showRun(runId, job, latest ? job.session_id : null);
     else if (item.run) await showPastRun(item.run);
@@ -478,13 +490,16 @@ async function openRun(runId) {
   Stage.approvedCard(history?.brief, runId);
   // the conversation is the page's at once, the run still going included: a message sent while it runs goes to it,
   // and its end opens the box for the next word exactly as live (Areen's propeller run, 15 Dec)
-  if (latest && getState.jobId() === runId) continueSession(job.session_id);
+  if (latest && (getState.jobId() === runId || inWorkspace())) continueSession(job.session_id);
+  if (latest && history.engineer_reply) resumeEngineerReply(job.session_id, history.engineer_reply);
   if (!isTerminalStatus(job.status) || getState.jobId() !== runId) {
     if (latest && getState.jobId() === runId) holdForRun();
+    // an earlier run of the part, a later one of it drawn after: the conversation still takes the next word
+    else if (latest && inWorkspace() && isTerminalStatus(job.status)) openForNext();
     return;
   }
   if (latest) openForNext();
-  else { disableInput(); setPlaceholder(NEW_SESSION_PROMPT); }
+  else { disableInput(); setPlaceholder(lockedPrompt()); }
 }
 
 /* THIS RUN, read back from the server rather than this page's memory: the file it meshes, how long it has been
