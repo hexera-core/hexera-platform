@@ -204,6 +204,22 @@ def engineer_talk(**kwargs) -> dict:
 
 
 @celery_app.task(
+    name="worker.tasks.study_worker_turn",
+    bind=False,
+    max_retries=0,
+    # acknowledged on receipt (celery_app.task_acks_late=False): a lost worker is never re-run by the broker; the study
+    # records it as stalled (application/study_service.reap). NO TIME LIMIT (Areen, 16 Dec): a build stops only on the
+    # engineer's own stall rule (engineer/routes/base.STALL_S).
+)
+def study_worker_turn(**kwargs) -> dict:
+    # A STUDY WORKER OPUS BUILDS ONE POINT (workspace package 04, spec 6.2): the lead's brief, built by a full engineer
+    # with its own record, on the study queue so studies never slow another user's chat (application/study_workers).
+    # (not marked as a running geometry check: the study queue's fleet is sized apart, deploy/gcp/worker/study_workers)
+    from meshpipeline.application.study_workers import run_worker
+    return run_worker(str(kwargs.get("study_id") or ""), int(kwargs.get("build") or 0))
+
+
+@celery_app.task(
     name="worker.tasks.engineer_preread",
     bind=False,
     max_retries=0,
