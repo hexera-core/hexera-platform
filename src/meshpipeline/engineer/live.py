@@ -110,8 +110,13 @@ class LiveReply:
         self._sent_at = -1e9
         self._sent: dict[str, Any] = {}
         self.calls: list[dict[str, float | None]] = []
+        self._asked: float | None = None
 
     # ------------------------------------------------------------------------------------------- the watcher
+    def asked(self) -> None:
+        """The session asks the model now: from here to `started` is the way there (phases' open_s)."""
+        self._asked = self.clock()
+
     def started(self) -> None:
         """A model call (or its retry) began: its own lines and clock start afresh; the turn's earlier lines stay."""
         if self.calls and self.calls[-1].get("first") is None:
@@ -124,7 +129,9 @@ class LiveReply:
             self._pool = [float(v) for v in self.allowed()]
         except Exception:      # noqa: BLE001 - no pool: no line with a number passes
             self._pool = []
-        self.calls.append({"start": self.clock(), "first": None, "words": None, "end": None})
+        now = self.clock()
+        self.calls.append({"asked": now if self._asked is None else self._asked,
+                           "start": now, "first": None, "words": None, "end": None})
 
     def ended(self) -> None:
         """The model call returned (the session says so): its clock stops, and the last of its text is sent."""
@@ -196,13 +203,15 @@ class LiveReply:
 
     # ------------------------------------------------------------------------------------------- the clock
     def phases(self) -> list[dict[str, float]]:
-        """Each model call's seconds by phase: wait (to its first output), think (to the first word of a tool's
+        """Each model call's seconds by phase: open (from the asking to the model's stream: the place in the model's
+        pool, the connection, any failed try with its pause), wait (to its first output), think (to the first word of a tool's
         input), write (to the call's end), then tools (to the next call's start: the tools it asked for ran)."""
         out = []
         for i, c in enumerate(self.calls):
             stop = c["end"] if c["end"] is not None else self.clock()
             first, words = c["first"], c["words"]
-            row = {"wait_s": round((first or stop) - c["start"], 2),
+            row = {"open_s": round(c["start"] - c["asked"], 2),
+                   "wait_s": round((first or stop) - c["start"], 2),
                    "think_s": round(((words or stop) - first) if first else 0.0, 2),
                    "write_s": round((stop - words) if words else 0.0, 2)}
             if i + 1 < len(self.calls):
