@@ -24,7 +24,8 @@ BOXES = r"""(() => {
   const rr = document.getElementById('repair-__JOB__');
   const q = (s) => rr && rr.querySelector(s);
   const out = {app: document.getElementById('app').className, wb: (document.getElementById('workbench') || {}).className,
-    tabs: box(document.querySelector('#rr-tabs-__JOB__')), box: box(rr), canvas: box(q('.rr-canvas')),
+    tabs: box(document.querySelector('#rr-tabs-__JOB__')), box: box(rr),
+    tabBtns: [...document.querySelectorAll('#rr-tabs-__JOB__ [role=tab]')].map(box), canvas: box(q('.rr-canvas')),
     hint: box(q('.rpv-hint')), legend: box(q('.rpv-legend')), dev: box(q('.rpv-dev')), panel: box(q('.v-bar')),
     sw: [...(rr ? rr.querySelectorAll('.rpv-sw') : [])].map(box), why: [...(rr ? rr.querySelectorAll('.rpv-why') : [])].map(box),
     top: box(document.querySelector('#workbench > .ws-top')), crumbs: box(document.querySelector('#workbench > .ws-top .ws-crumbs-host')),
@@ -139,9 +140,12 @@ def test_the_repair_window_is_laid_out_like_the_3d_view(page, base_url, width):
             _fold(page)
         b = _boxes(page, job)
         tag = f"{width} {'folded' if folded else 'open'}"
-        # below the frame's top row
-        assert b["top"] and b["box"]["y"] >= b["top"]["bottom"], (tag, b)
+        # the Mesh | Repair tabs are the window's own first row: under the frame's top row (crumbs left, icons right),
+        # never in it, their words in the open gap; the window below them
+        assert b["top"] and b["tabs"] and b["tabs"]["y"] >= b["top"]["bottom"], (tag, b)
+        assert b["box"]["y"] >= b["tabs"]["bottom"], (tag, b)
         l, r = b["canvas"]["x"] + b["gap"][0], b["canvas"]["right"] - b["gap"][1]
+        assert len(b["tabBtns"]) == 2 and all(t and t["x"] >= l and t["right"] <= r for t in b["tabBtns"]), (tag, b)
         if not folded:
             assert b["gap"][0] > 0, (tag, b)
         parts = {"switch 1": b["sw"][0], "switch 2": b["sw"][1], "foot": b["foot"], "hint": b["hint"], "legend": b["legend"]}
