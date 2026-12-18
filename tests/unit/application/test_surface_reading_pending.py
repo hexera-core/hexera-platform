@@ -96,7 +96,7 @@ def test_an_open_triangle_surface_keeps_its_words():
         {"code": "open_boundary", "severity": "error", "message": "open edges"}]}
     facts = {"source_format": "stl", "solids": 1, "validity": tri}
     blocked, kind, way_out = fea_check.blocker(facts, MSGS)
-    assert kind == "surface" and "shell meshes for surfaces like this are coming" in blocked
+    assert kind == "surface" and "no solid can be meshed from it as it is" in blocked and "coming" not in blocked
     assert way_out == fea_check.WAY_OUT_SOLID
 
 

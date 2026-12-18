@@ -75,7 +75,7 @@ def test_a_port_into_nothing_meshable_is_refused_before_the_run_with_the_way_out
         write_stl_binary(tmp_path / f"{name}.stl", tris)
         srcs[name] = str(tmp_path / f"{name}.stl")
     st = _stage_passages(tmp_path, srcs, "wall", [{"name": "inlet", "type": "inlet"}])
-    assert "outlet_2" in st["error"] and "not an opening" in st["error"] and "verbatim" in st["next"]
+    assert "outlet_2" in st["error"] and "not an opening" in st["error"] and "way on" in st["next"] and "Do NOT retry" not in st["next"]
 
 
 class _Proc:

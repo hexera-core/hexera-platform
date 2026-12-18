@@ -1078,8 +1078,9 @@ class EngineSpec:
             return ("[GEOMETRY_UNSUITABLE] the input surface self-intersects"
                     + _crossing_words(analysis.get("self_intersection"))
                     + f": there its triangles pass through each other, so it encloses no single "
-                    f"volume and {_label(self.name)} cannot fill it. No mesh parameter changes "
-                    "that. Fix the surface where it crosses - in a mesh tool, delete the crossing "
+                    f"volume and {_label(self.name)} cannot fill it - no setting of it changes that. "
+                    "A mesher that wraps the surface does not need it to be clean. To mesh it on this "
+                    "one, fix the surface where it crosses - in a mesh tool, delete the crossing "
                     "triangles and close the gap (MeshLab's self-intersecting-face selection, "
                     "then Close Holes) - or export it again from the source model.")
         if ic.min_thickness_ratio <= 0:

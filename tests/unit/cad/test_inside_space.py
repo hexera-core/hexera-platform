@@ -188,7 +188,8 @@ def test_a_broken_surface_is_told_it_needs_cad_repair_not_asked_about_flow_aroun
     assert flow_question(none, [], clean) == NO_INSIDE_QUESTION
     assert flow_question(none, [], rims_only) == NO_INSIDE_QUESTION      # open pipe ends are openings
     q = flow_question(none, [], torn)
-    assert "needs CAD repair" in q and "12 open edges" in q and "flow around" not in q
+    assert "upload a version with those gaps closed" in q and "12 open edges" in q and "flow around" not in q
+    assert "CAD repair first" not in q          # NODE-2: the way on, never a stop with nothing to do
     assert "3 loose pieces" in flow_question(none, [], loose)
     assert needs_cad_repair(None) == "" and needs_cad_repair(clean) == ""
     # a part with a way through is never told this here: the question is not asked at all
