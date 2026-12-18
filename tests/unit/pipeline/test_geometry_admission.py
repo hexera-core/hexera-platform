@@ -121,11 +121,33 @@ def _tripwired(monkeypatch) -> dict:
     return tripped
 
 
+def _cad_only_fea(monkeypatch) -> None:
+    """The roster as it was before 18 Dec: gmsh took a CAD solid only for a structural part. No real (engine, flow,
+    form) is refused by design any more, so the refusal machinery is pinned on this roster."""
+    import dataclasses
+
+    from meshpipeline.engines.base import FlowSupport
+    from meshpipeline.engines.registry import ENGINE_CATALOG
+    spec = ENGINE_CATALOG["gmsh"]
+    accepts = tuple(FlowSupport("structural", ("cad",)) if fs.flow == "structural" else fs for fs in spec.accepts)
+    monkeypatch.setitem(ENGINE_CATALOG, "gmsh", dataclasses.replace(spec, accepts=accepts))
+
+
+def test_a_structural_part_from_a_triangle_file_passes_the_form_check(tmp_path, monkeypatch):
+    # 18 Dec: gmsh takes a closed STL for FEA (cad/triangle_solid makes it a solid); it is not refused here
+    monkeypatch.setattr("meshpipeline.cad.staging.prepare_surface", _fake_prepare)
+    out = _run({"job_id": "t", "engine": "gmsh", "purpose": "structural",
+                "input_kind": "solid-body", "dimensionality": "3D", "intake_patches": [],
+                "engine_params": ec.resolve_engine_params("gmsh", {}),
+                "geometry": geometry_state(tmp_path, filename="bracket.stl")})
+    assert out.get("executor_success") is not False, out
+
+
 def test_a_file_no_engine_takes_is_refused_by_design_before_anything_is_built(
         tmp_path, monkeypatch):
-    # a surface for a structural part: Gmsh (the one structural engine) needs the CAD solid's
-    # faces, so it refuses it HERE - nothing staged, nothing built - with the facts the message
-    # is told from. (The aorta STL of 2026-10-03, internal flow, is taken now: see below.)
+    # a file no engine takes for its flow (pinned on the old cad-only FEA roster) is refused HERE -
+    # nothing staged, nothing built - with the facts the message is told from
+    _cad_only_fea(monkeypatch)
     tripped = _tripwired(monkeypatch)
     out = _run({"job_id": "t", "engine": "gmsh", "purpose": "structural",
                 "input_kind": "solid-body", "dimensionality": "3D", "intake_patches": [],

@@ -182,18 +182,18 @@ def triangle_part(rec: Mapping) -> dict[str, Any]:
     return out
 
 
-async def _triangle_words(ws: Path, publish: Any, rec: Mapping) -> None:
-    """A triangle file made to close (holes filled, or wrapped) is said once in the chat and kept as a remark on the
-    result; a file that closed as it was says nothing."""
+def _triangle_words(ws: Path, rec: Mapping) -> str:
+    """The line a triangle file made to close (holes filled, or wrapped) is said once in the chat with, kept here as a
+    remark on the result; "" for a file that closed as it was (it says nothing). drive_with says it."""
     words = " ".join(str(w) for w in rec.get("words") or [] if w)
     if not words:
-        return
-    await _say(publish, words, OP_TRIANGLES, [])
+        return ""
     try:
         from meshpipeline.contracts.user_notes import record_remark
         record_remark(ws, words, by="triangle_solid", whole=True)
     except Exception:  # noqa: BLE001
         logger.info("fea engineer: the triangle file's line was not kept as a remark", exc_info=True)
+    return words
 
 
 def mm_factor(scene_diag_mm: float, metre_diag: float) -> float:
@@ -682,6 +682,9 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
     from meshpipeline.engines import fea_driver as FD
     from meshpipeline.engines.mark_measure import change_job_of
 
+    async def _tell(words: str, op_id: str) -> None:
+        await _say(publish, words, op_id, [])
+
     async def _stop(words: str, why: str):
         logger.warning("%s engineer: no mesh (%s) - job_id=%s", kind.purpose, why, job_id)
         await _say(publish, words, OP_STOPPED, [])
@@ -701,8 +704,8 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         why = str(triangles.get("error") or triangles.get("solid_note") or "its surface has open edges")
         why = why.split(": ", 1)[-1] if why.startswith(("ValueError", "RuntimeError")) else why
         return await _stop(kind.triangles_open.format(why=why), "the triangle file does not close")
-    if triangles:
-        await _triangle_words(ws, publish, triangles)
+    if triangles and (said := _triangle_words(ws, triangles)):
+        await _tell(said, OP_TRIANGLES)
     solid = await asyncio.to_thread(kind.prepare, ws) if kind.staged(ws) is not None else {}
     step = kind.staged(ws)
     if step is None:
