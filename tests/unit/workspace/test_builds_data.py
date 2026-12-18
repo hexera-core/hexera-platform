@@ -62,6 +62,26 @@ def test_a_bar_of_builds_by_number():
     assert [(p["x"], p["y"]) for p in got["points"]] == [(5, 9_000_000), (6, 3_400_000), (7, 3_500_000)]
 
 
+def test_a_check_not_measured_does_not_pass_and_is_told_apart():
+    """A study's judge never passes a check that was not measured, so the plot must not either: the build is not a
+    clean point (fails), and `unmeasured` says which of its fails were never measured."""
+    def build(n, shape, result):
+        return {"number": n, "facts": {"base_size_mm": float(n), "worst_shape": shape},
+                "checks": [{"name": "Worst shape", "field": "worst_shape", "op": ">=", "limit": 0.1,
+                            "value": shape, "result": "passed"},
+                           {"name": "y+", "field": "y_plus_est_max", "op": "<=", "limit": 1.0, "value": None,
+                            "result": result}]}
+    got = WD.series_of({"kind": "scatter", "x": "base_size_mm", "y": "worst_shape"},
+                       [build(1, 0.3, "not_measured"), build(2, 0.2, "passed"), build(3, 0.25, "failed")])
+    one, two, three = got["points"]
+    assert one["fails"] == ["y+"] and one["unmeasured"] == ["y+"]
+    assert two["fails"] == [] and "unmeasured" not in two
+    assert three["fails"] == ["y+"] and "unmeasured" not in three
+    W.Series.model_validate(got)
+    assert WD.series_of({"kind": "scatter", "x": "base_size_mm", "y": "worst_shape", "checks": False},
+                        [build(1, 0.3, "not_measured")])["points"][0]["fails"] == []
+
+
 def test_checks_off_leaves_out_fails_and_limits():
     got = WD.series_of({"kind": "scatter", "x": "base_size_mm", "y": "worst_shape", "checks": False}, BUILDS)
     assert got["limits"] == [] and all(p["fails"] == [] for p in got["points"])

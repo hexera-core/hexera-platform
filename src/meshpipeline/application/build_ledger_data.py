@@ -91,10 +91,16 @@ def _fmt(v: Any) -> str:
     return f"{v:.4g}"
 
 
+#: the check results that do not pass: a check not measured is no pass (as the study's judge reads it)
+NOT_PASSING = ("failed", "not_measured")
+
+
 def series_of(spec: Mapping, builds: Sequence[Mapping]) -> dict[str, Any]:
     """THE POINTS OF ONE PLOT (PlotSpec -> Series): one point per chosen build (every build when none is named) that
-    has the numbers the plot needs, its colour and line keys, and the names of its failed checks; the limits of the
-    plotted fields from the builds' checks; and, when the same settings were built more than once, the spread of y."""
+    has the numbers the plot needs, its colour and line keys, and the names of the checks it does not pass; the limits
+    of the plotted fields from the builds' checks; and, when the same settings were built more than once, the spread
+    of y. A check that was not measured does not pass (a study's judge never passes one), so it is in `fails` too, and
+    named again in `unmeasured` (only when there is one) so a page can tell "not measured" from "failed"."""
     kind = str(spec.get("kind") or "scatter")
     want = {int(n) for n in spec.get("builds") or [] if isinstance(n, int) and not isinstance(n, bool)}
     chosen = [b for b in builds if not want or int(b.get("number") or 0) in want]
@@ -107,10 +113,14 @@ def series_of(spec: Mapping, builds: Sequence[Mapping]) -> dict[str, Any]:
         x, y = _value(b, x_key), _value(b, y_key)
         if x is None or (kind != "histogram" and y is None):
             continue
-        points.append({"build": int(b["number"]), "x": x, "y": y if kind != "histogram" else None,
-                       "c": _value(b, spec.get("colour_by")), "line": _value(b, spec.get("lines_by")),
-                       "fails": [str(c.get("name")) for c in b.get("checks") or []
-                                 if with_checks and c.get("result") == "failed"]})
+        checks = list(b.get("checks") or []) if with_checks else []
+        point = {"build": int(b["number"]), "x": x, "y": y if kind != "histogram" else None,
+                 "c": _value(b, spec.get("colour_by")), "line": _value(b, spec.get("lines_by")),
+                 "fails": [str(c.get("name")) for c in checks if c.get("result") in NOT_PASSING]}
+        unmeasured = [str(c.get("name")) for c in checks if c.get("result") == "not_measured"]
+        if unmeasured:
+            point["unmeasured"] = unmeasured
+        points.append(point)
     out: dict[str, Any] = {"points": points, "limits": limits_of(chosen, (x_key, y_key)) if with_checks else []}
     spread = spread_of(chosen, x_key, y_key) if kind in ("scatter", "line") else []
     if spread:

@@ -72,7 +72,10 @@ class SeriesPoint(_Shape):
     y: Fact | None
     c: Fact | None = None
     line: Fact | None = None
+    # the checks the build does not pass: failed or not measured
     fails: list[str] = PField(default_factory=list)
+    # of those, the ones not measured (left out when none)
+    unmeasured: list[str] = PField(default_factory=list)
 
 
 class SeriesLimit(_Shape):
