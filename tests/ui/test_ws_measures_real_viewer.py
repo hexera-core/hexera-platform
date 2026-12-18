@@ -49,7 +49,8 @@ def _api(expr):
 def test_rows_key_turns_and_range_on_the_real_viewer(live):
     _open(live)
     rows = live.evaluate(f"[...document.querySelectorAll('#v-heatctl-{JOB} a[data-ext]')].map((a) => a.textContent)")
-    assert rows == ["Cell size", "First layer", "y+ estimate", "Layers", "Distance to CAD"], rows
+    # (no "Cell size": the viewer lists its own "size")
+    assert rows == ["First layer", "y+ estimate", "Layers", "Distance to CAD"], rows
 
     live.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-ext=first_layer_mm]').click(); true")
     live.settle(0.3)
