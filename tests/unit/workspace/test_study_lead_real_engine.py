@@ -88,7 +88,7 @@ def test_a_study_runs_on_the_real_engine_from_card_to_best(real):
                               "plan": "a map of 3, then refine", "budget": 6, "card_numbers": ["cells", "worst_shape"]})
     sid = got["study"]
     card = real.cards[-1]
-    assert card["title"] == "Start a study?" and card["buttons"] == ["proceed"]
+    assert card["title"].startswith("Study · ") and card["buttons"] == ["proceed"]
     assert SS.get_study(sid).status == "waiting_proceed"
     assert "Proceed" in T.study_round(says(s, "go"), {"why": "map", "points": [{"commands": []}]})["refused"]
     a, b, c = T.study_round(says(s, "Proceed", {"study": sid}), {"why": "A map of 3", "points": [

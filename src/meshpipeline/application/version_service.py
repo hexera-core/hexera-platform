@@ -658,7 +658,8 @@ async def propose(session_id: str, *, name: str, build: int, number: str, note: 
 
 
 def version_card(pid: str, payload: Mapping, prev: Mapping | None) -> dict:
-    """The "Save as version?" card (kind "version", one Proceed), every row from the proposal's record."""
+    """The version card (kind "version", one Proceed; its title starts "Version", application/card_rule), every row
+    from the proposal's record."""
     num = number_words(payload["major"], payload["minor"])
     rows = [["Name", payload["name"]],
             ["Version", f"v{num}" + (f" (follows v{number_words(prev['major'], prev['minor'])})" if prev else "")],
@@ -669,7 +670,9 @@ def version_card(pid: str, payload: Mapping, prev: Mapping | None) -> dict:
     kn = payload.get("key_numbers") or {}
     if kn:
         rows.append(["Key numbers", " · ".join(f"{label(k)} {value_words(k, v)}" for k, v in kn.items())])
-    return {"kind": "version", "ref": pid, "title": "Save as version?", "rows": rows, "more": 0,
+    from meshpipeline.application import card_rule as CR
+    return {"kind": "version", "ref": pid, "title": CR.title("version", f"{payload['name']} v{num}"), "rows": rows,
+            "more": 0,
             "buttons": ["proceed"]}
 
 

@@ -24,12 +24,16 @@ from meshpipeline.engineer.tools import _tool
 logger = logging.getLogger(__name__)
 
 _NUMS = {"type": "array", "items": {"type": "number"}}
+#: the user's words Opus judged a clear yes to the card (application/card_rule.approved)
+_SAID = {"type": "string", "description": "only when the user approved in words, not with the Proceed button: their "
+                                          "words that you judged a clear yes, exactly as they typed them"}
 
 PROPOSE_VERSION = _tool(
     "propose_version",
-    "Offer to save a build as a version (a tagged mesh to hand off). Sends the 'Save as version?' card with a Proceed "
-    "button; nothing is saved until the user proceeds. Then the message 'Proceed' arrives with context.version = the "
-    "proposal, and you call make_version(proposal). You choose: the name (the part's or the user's word for it, e.g. "
+    "Offer to save a build as a version (a tagged mesh to hand off). Sends the 'Version' card with a Proceed button; "
+    "it replaces any older card still waiting. Nothing is saved until the user approves: the message 'Proceed' "
+    "arrives with context.version = the proposal, or they say a clear yes in words; then you call "
+    "make_version(proposal) (with said = their words when they approved in words). You choose: the name (the part's or the user's word for it, e.g. "
     "'Wing'), the number (a minor step such as 1.1 -> 1.2 for a settings change, a major step such as 1.2 -> 2.0 for "
     "a new CAD revision; the user can say otherwise), a one-line note of what changed and why, the bundle and the key "
     "numbers. The card's rows come from the record.",
@@ -46,18 +50,21 @@ PROPOSE_VERSION = _tool(
 
 MAKE_VERSION = _tool(
     "make_version",
-    "Save the version a proposal describes, after the user pressed Proceed on its card (the message's "
-    "context.version is that proposal). Copies the chosen files to the version's own storage, so cleaning up builds "
+    "Save the version a proposal describes, after the user approved its card: Proceed (the message's "
+    "context.version is that proposal) or words you judged a clear yes, passed as said. Copies the chosen files to the version's own storage, so cleaning up builds "
     "never removes them, and labels the build.",
-    {"proposal": {"type": "string", "description": "the proposal id from propose_version (context.version)"}},
+    {"proposal": {"type": "string", "description": "the proposal id from propose_version (context.version)"},
+     "said": _SAID},
     ["proposal"])
 
 PROPOSE_FAMILY = _tool(
     "propose_family",
     "Offer a mesh family for a mesh-independence check: coarse, medium and fine meshes of one build with one "
     "refinement ratio per direction (1.3 or more is the usual: about 2.2 x the cells per step in 3D). Sends the family "
-    "card with a Proceed button and makes a waiting study of kind 'family'; nothing builds until Proceed. Then "
-    "'Proceed' arrives with context.study = this study, and you call start_family(study). The three are built "
+    "card with a Proceed button and makes a waiting study of kind 'family'; it replaces any older card still waiting. "
+    "Nothing builds until the user approves: 'Proceed' arrives with context.study = this study, or they say a clear "
+    "yes in words; then you call start_family(study) (with said = their words when they approved in words). For "
+    "several tries of one mesh, this ONE card holds all of them, built together. The three are built "
     "'as set' (only the count target changes), and when they finish they are saved as one version set "
     "('<name> family v1': coarse, medium, fine). You choose the ratio and what stays fixed (for CFD usually the "
     "first-layer height, so the y+ estimate does not move).",
@@ -76,8 +83,9 @@ PROPOSE_FAMILY = _tool(
 
 START_FAMILY = _tool(
     "start_family",
-    "Start the three builds of a mesh family, after the user pressed Proceed on its card (context.study).",
-    {"study": {"type": "string"}}, ["study"])
+    "Start the builds of a mesh family, after the user approved its card: Proceed (context.study) or words you "
+    "judged a clear yes, passed as said.",
+    {"study": {"type": "string"}, "said": _SAID}, ["study"])
 
 COMPUTE_GCI = _tool(
     "compute_gci",
@@ -91,9 +99,11 @@ COMPUTE_GCI = _tool(
 R.prompt(
     "Versions. A version is a build saved under a name and number to hand off (its mesh files, report, settings and "
     "pictures, kept even when builds are cleaned up). Offer one with propose_version when the user asks to tag, save "
-    "or hand off a mesh, and at the end of a study for its winner. It saves only after the user's Proceed on the card: "
-    "then call make_version with the proposal from context.version. For a mesh-independence check, propose_family "
-    "(coarse, medium, fine of one build); after Proceed on that card call start_family with context.study. If the user "
+    "or hand off a mesh, and at the end of a study for its winner. It saves only after the user approves the card (Proceed, or a "
+    "clear yes in words): then call make_version with the proposal from context.version. For a mesh-independence "
+    "check, or when the user asks for several tries of one mesh, propose_family: ONE card for all of them (coarse, "
+    "medium, fine of one build), never one mesh first and the rest later; after the user approves that card call "
+    "start_family with context.study. If the user "
     "gives one solver result per family mesh, call compute_gci with them; never invent a solver number.",
     roles=("lead",))
 
@@ -112,6 +122,14 @@ def proceeded(session: Any, kind: str, ref: str) -> bool:
     return bool(ref) and str(_context(session).get(kind) or "") == str(ref)
 
 
+def _not_approved(session: Any, kind: str, ref: str, said: Any) -> str:
+    """"" when the user approved the card (its Proceed, or `said`: application/card_rule.approved), else why not."""
+    if not ref:
+        return "no card was named"
+    from meshpipeline.application import card_rule as CR
+    return CR.approved(session, kind, ref, said)
+
+
 def _refused(text: str) -> dict:
     return {"error": text}
 
@@ -125,20 +143,26 @@ async def propose_version(session: Any, args: dict) -> dict:
     except VS.VersionError as e:
         return _refused(str(e))
     R.emit_card(session.session_id, got["card"])
-    return {"sent": "the 'Save as version?' card", "proposal": got["proposal"], "warnings": got["warnings"],
-            "next": "nothing is saved yet: wait for the user's Proceed (context.version), then make_version"}
+    from meshpipeline.application import card_rule as CR
+    CR.put_up(str(session.session_id), "version", got["proposal"], got["card"]["title"])
+    return {"sent": "the 'Version' card", "proposal": got["proposal"], "warnings": got["warnings"],
+            "next": "nothing is saved yet: wait for the user's approval (Proceed, or a clear yes in words), then "
+                    "make_version"}
 
 
 @R.tool(MAKE_VERSION, lists=("talk",), roles=("lead",))
 async def make_version(session: Any, args: dict) -> dict:
     proposal = str(args.get("proposal") or "")
-    if not proceeded(session, "version", proposal):
-        return _refused("the user has not pressed Proceed on that version card: nothing was saved. Wait for their "
-                        "Proceed (it arrives with context.version)")
+    why = _not_approved(session, "version", proposal, args.get("said"))
+    if why:
+        return _refused(f"the user has not pressed Proceed on that version card: nothing was saved. Wait for their "
+                        f"approval: Proceed (it arrives with context.version) or a clear yes in words ({why})")
     try:
         v = await VS.make(session.session_id, proposal)
     except VS.VersionError as e:
         return _refused(str(e) + "; nothing was saved")
+    from meshpipeline.application import card_rule as CR
+    CR.started(str(session.session_id), "version", proposal)
     return {"saved": f"{v['name']} v{v['number']}", "version": v,
             "say": f"Saved {v['name']} v{v['number']}. It is in the Versions window."}
 
@@ -153,19 +177,25 @@ async def propose_family(session: Any, args: dict) -> dict:
     except (VS.VersionError, ValueError) as e:
         return _refused(str(e))
     R.emit_card(session.session_id, got["card"])
+    from meshpipeline.application import card_rule as CR
+    CR.put_up(str(session.session_id), "family", got["study"], got["card"]["title"])
     return {"sent": "the mesh family card", "study": got["study"], "warnings": got["warnings"],
-            "next": "nothing builds yet: wait for the user's Proceed (context.study), then start_family"}
+            "next": "nothing builds yet: wait for the user's approval (Proceed, or a clear yes in words), then "
+                    "start_family"}
 
 
 @R.tool(START_FAMILY, lists=("talk",), roles=("lead",))
 async def start_family(session: Any, args: dict) -> dict:
     study = str(args.get("study") or "")
-    if not proceeded(session, "study", study):
-        return _refused("the user has not pressed Proceed on that family card: nothing was started")
+    why = _not_approved(session, "family", study, args.get("said"))
+    if why:
+        return _refused(f"the user has not pressed Proceed on that family card: nothing was started ({why})")
     try:
         got = await VS.start_family(session.session_id, study)
     except VS.VersionError as e:
         return _refused(str(e))
+    from meshpipeline.application import card_rule as CR
+    CR.started(str(session.session_id), "family", study)
     return {"started": got["builds"], "round": got["round"],
             "next": "the three build as set; when they finish the set is saved and the family card shows the table"}
 

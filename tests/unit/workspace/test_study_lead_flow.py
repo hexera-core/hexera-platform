@@ -223,7 +223,7 @@ def test_each_round_sends_its_card_where_the_round_began(lead):
     assert [(c["kind"], c["ref"], c["round"]) for c in rounds] == [("study", study, 1), ("study", study, 2)]
     assert rounds[0]["title"] == "Study · Best shape under 20 M · round 1 · 2 workers"
     assert rounds[1]["title"] == "Study · Best shape under 20 M · round 2 · 3 workers"
-    assert lead.cards[0]["title"] == "Start a study?" and "round" not in lead.cards[0]
+    assert lead.cards[0]["title"].startswith("Study · ") and "round" not in lead.cards[0]
 
 
 def test_no_round_card_on_a_contract_without_round(lead, monkeypatch):
@@ -247,4 +247,4 @@ def test_no_round_card_on_a_contract_without_round(lead, monkeypatch):
     study = _propose(s)["study"]
     got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(2)})
     assert got["round"] == 1
-    assert [c["title"] for c in lead.cards] == ["Start a study?"]
+    assert [c["title"].split(" · ")[0] for c in lead.cards] == ["Study"]

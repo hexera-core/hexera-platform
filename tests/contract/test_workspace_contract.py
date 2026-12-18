@@ -32,6 +32,7 @@ SHAPES = {
     "push_card.json": W.PushCard,
     "push_card_compare.json": W.PushCard,
     "push_card_round.json": W.PushCard,
+    "push_card_replaced.json": W.PushCard,
     "push_study.json": W.PushStudy,
     "push_worker.json": W.PushWorker,
     "history_message.json": W.HistoryAdditions,

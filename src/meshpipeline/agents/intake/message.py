@@ -431,8 +431,9 @@ CARD_KEYS = ("study", "version")
 async def card_turn(inbound: InboundMessage, locked) -> str:
     """WHY THIS MESSAGE IS A CARD'S AND NOT THE MESH PLAN'S, in a few words for the log; "" when it is not.
     - It carries a card's context ({"study": id} or {"version": id}): the Proceed on that card.
-    - Or, on the engineer's session, a study of the part waits for Proceed or runs: the old plan's Proceed is withdrawn
-      while it is open, so a bare "Proceed" or "go" is Opus's to read (application/study_lead.card_waits).
+    - Or, on the engineer's session, another kind of card is in front (a study, family or version: one card waits,
+      Areen 18 Dec) or a study runs: the old plan's Proceed is withdrawn, so a bare "Proceed", "looks good" or "go" is
+      Opus's to read (application/card_rule.holds_plan).
     Dev, 18 Dec: Proceed on the study card was taken as the plan's approval and started a plain mesh job; the study
     stayed waiting and Opus never saw the turn."""
     ctx = inbound.context or {}
@@ -443,11 +444,10 @@ async def card_turn(inbound: InboundMessage, locked) -> str:
         return ""
     import asyncio
     try:
-        from meshpipeline.application import study_lead as LEAD
-        held = await asyncio.to_thread(LEAD.card_waits, str(inbound.session_id))
+        from meshpipeline.application import card_rule as CR
+        return await asyncio.to_thread(CR.holds_plan, str(inbound.session_id))
     except Exception:  # noqa: BLE001 - unknown: the plan's own path stands
         return ""
-    return f"study {held} open" if held else ""
 
 
 def _to_engineer(revision: str) -> MessageOutcome:

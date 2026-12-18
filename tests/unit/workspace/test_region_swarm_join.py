@@ -57,7 +57,7 @@ def test_far_apart_areas_are_tried_at_once_and_joined_by_one_build(lead):
     sid = plan["study"]
     st = lead.engine.get_study(sid)
     assert st["kind"] == "region_swarm" and st["budget"]["builds"] == 3 and st["status"] == "waiting_proceed"
-    assert lead.cards[-1]["title"] == "Start a study?"
+    assert lead.cards[-1]["title"].startswith("Study · ")
     # nothing runs before Proceed
     assert "Proceed" in T.study_round(says(s, "ok"), {"why": "trials"})["refused"]
     trials = T.study_round(says(s, "Proceed", {"study": sid}), {"why": "Trying both areas at once"})
