@@ -3781,6 +3781,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     from meshpipeline.application import mark_intent as _MI
     _MI.resolve(ws, state, route="solid" if mesh_as_of(state) == "solid" else "shell")
     if staged_solid(ws) is None:
+        # FEA FROM A TRIANGLE FILE (cad/triangle_solid, 18 Dec): its faceted solid, when it closes
+        from meshpipeline.cad import triangle_solid as TS
+        await asyncio.to_thread(TS.stage, ws)
+    if staged_solid(ws) is None:
         logger.warning("fea driver: no staged solid in %s - job_id=%s", ws, job_id)
         await run.fence("deliver builder outcome")
         outcome = run.outcome(produced_deliverable=False, failure_marker=NO_SOURCE)

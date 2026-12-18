@@ -23,6 +23,8 @@ ENGINEER_DIR = "engineer"
 OP_PLAN = "fea:engineer:plan"
 OP_REPORT = "fea:engineer:report"
 OP_STOPPED = "fea:engineer:stopped"
+#: the line saying how a triangle file was made to close (cad/triangle_solid)
+OP_TRIANGLES = "fea:engineer:triangles"
 #: the engineer's thread restored for a change is looked for under the parent job's workspace on this machine
 _ATTEMPT_GLOB = "generation_*/attempt_*"
 
@@ -154,6 +156,46 @@ def _rename_commands(folder: Path, ids: dict[str, str]) -> None:
 
 
 # ------------------------------------------------------------------------------------------------------- units
+def staged_box(step: Path) -> tuple[list[float], float]:
+    """The staged part's box and diagonal in its own unit (metres for FEA): a CAD solid's as gmsh reads it
+    (engines/fea_driver._metre_box), a triangle surface's from its corners."""
+    from meshpipeline.engines import fea_driver as FD
+    if Path(step).suffix.lower() != ".stl":
+        return FD._metre_box(step)
+    from meshpipeline.cad.triangle_solid import read_triangles
+    pts = read_triangles(Path(step)).reshape(-1, 3)
+    box = [*map(float, pts.min(axis=0)), *map(float, pts.max(axis=0))]
+    return box, math.dist(box[:3], box[3:])
+
+
+def triangle_part(rec: Mapping) -> dict[str, Any]:
+    """What the scene says of a part read from a triangle file (engineer/part_input.READINGS[SURFACE]) and what was
+    done to close it, for Opus to read and say."""
+    from meshpipeline.engineer.part_input import READINGS, SURFACE
+    out: dict[str, Any] = {"read_as": SURFACE, "reading": READINGS[SURFACE],
+                           "triangles": int(rec.get("triangles") or 0), "bodies": int(rec.get("bodies") or 0)}
+    if rec.get("cavities"):
+        out["sealed_cavities"] = int(rec["cavities"])
+    words = [str(w) for w in rec.get("words") or [] if w]
+    if words:
+        out["closed_here"] = " ".join(words)
+    return out
+
+
+async def _triangle_words(ws: Path, publish: Any, rec: Mapping) -> None:
+    """A triangle file made to close (holes filled, or wrapped) is said once in the chat and kept as a remark on the
+    result; a file that closed as it was says nothing."""
+    words = " ".join(str(w) for w in rec.get("words") or [] if w)
+    if not words:
+        return
+    await _say(publish, words, OP_TRIANGLES, [])
+    try:
+        from meshpipeline.contracts.user_notes import record_remark
+        record_remark(ws, words, by="triangle_solid", whole=True)
+    except Exception:  # noqa: BLE001
+        logger.info("fea engineer: the triangle file's line was not kept as a remark", exc_info=True)
+
+
 def mm_factor(scene_diag_mm: float, metre_diag: float) -> float:
     """Millimetres per unit of the engineer's reading so its frame is the product's metres x 1000 (snapped to a power
     of ten, as engines/fea_driver.staged_mm_per_unit does)."""
@@ -573,16 +615,37 @@ class EngineerJob:
                   "usually fixes this.")
     no_mesh = ("gmsh could not mesh this part, not even with one plain size everywhere. That usually means the CAD has "
                "a defect, such as faces that overlap or do not close. Repairing or re-exporting it should fix it.")
+    #: a triangle file that could be neither closed nor wrapped (cad/triangle_solid): the reason follows
+    triangles_open = ("Your triangle file does not close into a solid, and I could not close it here: {why}. Export it "
+                      "again as a closed (watertight) STL, or as a STEP, and upload it in this chat.")
+
+    def stage(self, ws: Path) -> dict | None:
+        """FEA FROM A TRIANGLE FILE (cad/triangle_solid, 18 Dec): with no CAD solid staged, the staged triangle surface
+        is checked for closing, made to close (holes filled, else wrapped) and built into its solid. Its record, or
+        None for a CAD part (nothing done)."""
+        if self.purpose != "fea":
+            return None
+        from meshpipeline.cad import triangle_solid as TS
+        return TS.stage(ws)
 
     def staged(self, ws: Path) -> Path | None:
+        """The staged part: a CAD solid, or - for a closed triangle file - the triangle surface itself, which the
+        engineer reads as the chat read it (its faces split at the surface's folds, the same F numbers the talk used);
+        the faceted solid built from it serves the run's other readers."""
+        from meshpipeline.cad import triangle_solid as TS
         from meshpipeline.engines import fea_driver as FD
+        if TS.reads_triangles(ws):
+            return Path(ws) / TS.SURFACE_FILE
         return FD.staged_solid(ws)
 
     def prepare(self, ws: Path) -> dict[str, Any]:
         """MESH-1 on the staged solid before the engineer reads it, as engines/fea_driver.drive does (17 Dec: a
         SolidWorks IGES is loose faces - the engineer's run read them with no solid and could fill nothing): the
-        scene's facts say what it found (engineer/part_input.faces_to_solid)."""
+        scene's facts say what it found (engineer/part_input.faces_to_solid). A triangle file has no loose faces."""
+        from meshpipeline.cad import triangle_solid as TS
         from meshpipeline.engineer.part_input import faces_to_solid
+        if TS.reads_triangles(ws):
+            return {}
         return faces_to_solid(ws)
 
     def to_metres(self, ws: Path) -> float:
@@ -632,15 +695,26 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         return False, (outcome.terminal_value or kind.failure_marker), outcome
 
     ws = Path(workspace)
+    # FEA FROM A TRIANGLE FILE (18 Dec): an STL, OBJ, GLB or mesh 3DM is closed and made a solid here, never refused
+    triangles = await asyncio.to_thread(kind.stage, ws)
+    if triangles is not None and not triangles.get("closed"):
+        why = str(triangles.get("error") or triangles.get("solid_note") or "its surface has open edges")
+        why = why.split(": ", 1)[-1] if why.startswith(("ValueError", "RuntimeError")) else why
+        return await _stop(kind.triangles_open.format(why=why), "the triangle file does not close")
+    if triangles:
+        await _triangle_words(ws, publish, triangles)
     solid = await asyncio.to_thread(kind.prepare, ws) if kind.staged(ws) is not None else {}
     step = kind.staged(ws)
     if step is None:
         return await _stop(kind.no_part, "no staged part")
+    read_triangles = triangles is not None and step.suffix.lower() == ".stl"
 
     def make_route(cad: Path, k: float) -> Any:
         route = kind.route(cad, k, ws=ws, state=state, job_id=str(job_id or ""))
         if solid and hasattr(route, "part"):
             route.part = {**(route.part or {}), **solid}
+        if read_triangles and triangles and hasattr(route, "part"):
+            route.part = {**(route.part or {}), **triangle_part(triangles)}
         return route
     here = ws / ENGINEER_DIR
     parent = change_job_of(state)
@@ -653,7 +727,7 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         if got is not None:
             await asyncio.to_thread(carry_over, got, here)
     try:
-        _box, metre_diag = await asyncio.to_thread(FD._metre_box, step)
+        _box, metre_diag = await asyncio.to_thread(staged_box, step)
         # (the staged file's own unit: FEA stages in metres; the hex core keeps the file's unit and records it)
         metre_diag *= kind.to_metres(ws)
     except Exception:  # noqa: BLE001

@@ -170,15 +170,78 @@ def load_surface(gmsh, path: str | Path, unit_to_mm: float = 1.0) -> dict[str, A
         out["geometry_note"] = f"{type(exc).__name__}: {exc}"[:200]
     if closed:
         try:
-            surfs = [t for _d, t in gmsh.model.getEntities(2)]
-            gmsh.model.geo.addVolume([gmsh.model.geo.addSurfaceLoop(surfs)])
-            gmsh.model.geo.synchronize()
+            bodies, cavities = surface_volumes(gmsh, tris)
+            if bodies > 1 or cavities:
+                out["bodies"], out["sealed_cavities"] = bodies, cavities
         except Exception as exc:      # noqa: BLE001 - faces only, said
             out["volume_note"] = f"{type(exc).__name__}: {exc}"[:200]
     else:
         out["volume_note"] = "the surface does not close, so there is no volume inside it to fill"
     out["volumes"] = len(gmsh.model.getEntities(3))
     return out
+
+
+def surface_volumes(gmsh, tris: np.ndarray) -> tuple[int, int]:
+    """The volumes a closed triangle surface's faces bound, one per BODY (18 Dec: every face went into one volume, so a
+    file of two bodies, or one with a sealed cavity, was one volume bounded by all of them): the faces joined across
+    their shared curves are one closed piece; a piece nested inside another (cad/triangle_solid.pieces, read on the
+    triangles) is a sealed cavity of the smallest piece round it, a hole in that volume. Returns (bodies, cavities)."""
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.cad import triangle_solid as TS
+
+    surfs = [t for _d, t in gmsh.model.getEntities(2)]
+    parent = {s: s for s in surfs}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    by_curve: dict[int, list[int]] = {}
+    for s in surfs:
+        for _d, c in gmsh.model.getBoundary([(2, s)], oriented=False):
+            by_curve.setdefault(abs(int(c)), []).append(s)
+    for group in by_curve.values():
+        for s in group[1:]:
+            parent[find(s)] = find(group[0])
+    shells: dict[int, list[int]] = {}
+    for s in surfs:
+        shells.setdefault(find(s), []).append(s)
+    groups = list(shells.values())
+    if len(groups) == 1:
+        gmsh.model.geo.addVolume([gmsh.model.geo.addSurfaceLoop(groups[0])])
+        gmsh.model.geo.synchronize()
+        return 1, 0
+    # how deep each piece sits, read on the triangles; each shell is the piece its faces' nodes lie on
+    xyz, f = TS.weld(tris)
+    comp, _vol, depth = TS.pieces(xyz, f)
+    vert_piece = np.zeros(len(xyz), dtype=np.int64)
+    vert_piece[f.reshape(-1)] = np.repeat(comp, 3)
+    tree = cKDTree(xyz)
+    info = []
+    for g in groups:
+        pts = np.concatenate([np.asarray(gmsh.model.mesh.getNodes(2, s, includeBoundary=True)[1]).reshape(-1, 3)
+                              for s in g])
+        piece = int(np.bincount(vert_piece[tree.query(pts)[1]]).argmax())
+        box = np.concatenate([pts.min(axis=0), pts.max(axis=0)])
+        info.append({"surfs": g, "depth": int(depth[piece]), "box": box})
+    outer = [i for i, d in enumerate(info) if d["depth"] % 2 == 0]
+    holes: dict[int, list[int]] = {i: [] for i in outer}
+    for j, d in enumerate(info):
+        if d["depth"] % 2 == 0:
+            continue
+        holds = [i for i in outer if info[i]["depth"] == d["depth"] - 1
+                 and np.all(info[i]["box"][:3] <= d["box"][:3]) and np.all(info[i]["box"][3:] >= d["box"][3:])]
+        if holds:
+            holes[min(holds, key=lambda i: float(np.prod(info[i]["box"][3:] - info[i]["box"][:3])))].append(j)
+    for i in outer:
+        loops = [gmsh.model.geo.addSurfaceLoop(info[i]["surfs"])]
+        loops += [gmsh.model.geo.addSurfaceLoop(info[j]["surfs"]) for j in holes[i]]
+        gmsh.model.geo.addVolume(loops)
+    gmsh.model.geo.synchronize()
+    return len(outer), sum(len(v) for v in holes.values())
 
 
 def _tri_areas(X: np.ndarray, T: np.ndarray) -> np.ndarray:
