@@ -277,7 +277,8 @@ ACT = [
           "(gmsh's parallel Delaunay: faster on big parts), 'frontal' (often better shapes, slower).",
           {"algorithm": {"type": "string", "enum": ["delaunay", "hxt", "frontal"]}}, ["algorithm"]),
     _tool("set_mesh_faces_as_one", "Mesh two or more touching faces as one surface (the CAD is unchanged): a "
-          "sliver face between them then no longer forces tiny, badly shaped elements along its edges.",
+          "sliver face between them then no longer forces tiny, badly shaped elements along its edges. Faces that "
+          "do not join through shared edges are not merged, and the build's row says so.",
           {"faces": {"type": "array", "items": {"type": "string"}}}, ["faces"]),
     _tool("remove_commands", "Take commands out of the plan by their ids (look_plan lists them).",
           {"ids": {"type": "array", "items": {"type": "string"}}}, ["ids"]),

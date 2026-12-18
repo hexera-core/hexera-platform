@@ -138,3 +138,30 @@ def test_merges_that_crash_the_mesher_are_built_again_as_drawn(tmp_path, monkeyp
     assert not route.build(tmp_path, "b2", controls).ok and calls == [1, 1]
     calls.clear()
     assert not route.build(tmp_path, "b3", controls[:1]).ok and calls == [1]
+
+
+def test_on_the_shell_route_set_commands_are_refused_and_earlier_ones_named(tmp_path):
+    # clean-out E11: a shell build dropped every set_* command and Opus was not told
+    from meshpipeline.engineer import session as S
+    s = S.EngineerSession(tmp_path / "run", purpose="fea", routes={}, engineer=None, checker=None)
+    s.s["controls"] = [{"id": "C1", "op": "size", "size_mm": 2.0}, {"id": "C2", "op": "engine", "engine": "gmsh"}]
+    assert S._not_for_shell(s.s["controls"]) == ["C1 size"]
+    s.s["engine"] = "shell"
+    got = s._add({"op": "size", "where": ["all"], "size_mm": 3.0})
+    assert "refused" in got and "shell route" in got["refused"] and len(s.s["controls"]) == 2
+
+
+def test_a_rework_whose_base_no_longer_matches_is_refused_before_a_rebuild_is_spent(tmp_path):
+    # clean-out E5: it quietly became a full remesh; now Opus is told why and chooses
+    from meshpipeline.engineer import session as S
+    s = S.EngineerSession(tmp_path / "run", purpose="fea", routes={}, engineer=None, checker=None)
+    s.s["engine"] = "gmsh"
+    size = {"id": "C1", "op": "size", "where": ["all"], "size_mm": 2.0}
+    s.s["builds"]["b1"] = {"ok": True, "controls": [size]}
+    rework = {"id": "C2", "op": "rework", "base": "b1", "tool": "remesh_size", "where": {"faces": ["F1"]}}
+    s.s["controls"] = [size, rework]
+    assert s._rework_blocked() == ""
+    s.s["controls"] = [{**size, "size_mm": 3.0}, rework]
+    assert "commands changed since b1" in s._rework_blocked()
+    s.s["controls"] = [size, {**rework, "base": "b7"}]
+    assert "no mesh b7" in s._rework_blocked()

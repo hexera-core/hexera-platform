@@ -152,7 +152,7 @@ def _scene(job: dict[str, Any]) -> None:
 
 #: C (16 Dec): an FEA mesh is quadratic unless the engineer asks for linear (the product's own default)
 DEFAULT_ORDER = 2
-#: the volume meshers by the engineer's name -> gmsh's Mesh.Algorithm3D (fTetWild is its own program)
+#: the volume meshers by the engineer's name -> gmsh's Mesh.Algorithm3D
 VOLUME_MESHERS = {"delaunay": 1, "frontal": 4, "hxt": 10}
 
 
@@ -213,69 +213,22 @@ def _worst_linear(gmsh) -> float | None:
 
 
 def _volume_mesher(gmsh, controls: list[dict[str, Any]], applied: list[dict[str, Any]]) -> str:
-    """The volume mesher the engineer chose (the last one set): gmsh's algorithm set here; "ftetwild" returned for
-    the build to run fTetWild in place of gmsh's volume pass. "" = gmsh's default (Delaunay)."""
+    """The volume mesher the engineer chose (the last one set), set on gmsh. "" = gmsh's default (Delaunay)."""
     c = next((c for c in reversed(controls) if c.get("op") == "volume_mesher"), None)
     if c is None:
         return ""
     name = str(c.get("algorithm") or "")
-    if name == "ftetwild":
-        from meshpipeline.engines import fea_tetwild as TW
-
-        if not TW.binary():
-            applied.append({"id": c.get("id"), "op": "volume_mesher", "done": False,
-                            "note": "fTetWild is not installed on this machine; gmsh's Delaunay filled the volume"})
-            return ""
-        return "ftetwild"
+    if name not in VOLUME_MESHERS:
+        applied.append({"id": c.get("id"), "op": "volume_mesher", "done": False,
+                        "note": f"{name or 'that'} is not a volume mesher here (" + ", ".join(VOLUME_MESHERS)
+                                + "); gmsh's Delaunay filled the volume"})
+        return ""
     gmsh.option.setNumber("Mesh.Algorithm3D", VOLUME_MESHERS.get(name, 1))
     applied.append({"id": c.get("id"), "op": "volume_mesher", "done": True,
                     "note": {"delaunay": "gmsh's Delaunay filled the volume", "frontal": "gmsh's Frontal mesher "
                              "filled the volume", "hxt": "gmsh's HXT (parallel Delaunay) filled the volume"}
                     .get(name, name)})
     return name
-
-
-def _ftetwild(gmsh, ws: Path, cad: str, size_mm: float, order: int, applied: list[dict[str, Any]],
-              c_id: Any) -> bool:
-    """fTetWild's mesh of the part written into the gmsh model in place of gmsh's own (one solid: an assembly's
-    shared faces are gmsh's to keep). Its edge is the part's size; its envelope a thousandth of the part. False (with
-    the row) when it could not, and the caller fills the volume with gmsh as usual."""
-    from meshpipeline.engines import fea_tetwild as TW
-
-    vols = [int(t) for _d, t in gmsh.model.getEntities(3)]
-    if len(vols) != 1:
-        applied.append({"id": c_id, "op": "volume_mesher", "done": False,
-                        "note": f"fTetWild on this route meshes one solid; this file has {len(vols)} (they share "
-                                "faces gmsh keeps conformal), so gmsh's Delaunay filled them"})
-        return False
-    x0, y0, z0, x1, y1, z1 = gmsh.model.getBoundingBox(-1, -1)
-    diag = float(((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) ** 0.5)
-    faces = [int(t) for _d, t in gmsh.model.getEntities(2)]
-    cfg = {"edge_length_m": min(float(size_mm), diag), "epsilon_m": TW.EPS_DIAG_SHARE * diag, "diag_m": diag}
-    plan = {"mesh": {"ftetwild": {"per_part": {"whole": cfg}}}}
-    try:
-        gmsh.model.mesh.clear()
-        gmsh.model.mesh.generate(1)
-        info = TW.mesh_into(gmsh, ws, plan, Path(cad), vols, volume_index={vols[0]: 0},
-                            surface_tag_of=dict(enumerate(sorted(faces))),
-                            names=[f"Face_{t}" for t in sorted(faces)], order=order)
-    except Exception as exc:      # noqa: BLE001 - gmsh fills the volume instead, said
-        gmsh.model.mesh.clear()
-        applied.append({"id": c_id, "op": "volume_mesher", "done": False,
-                        "note": f"fTetWild could not mesh the part ({str(exc)[:200]}); gmsh's Delaunay filled it"})
-        return False
-    try:
-        per = [p for p in info.get("per_part") or [] if isinstance(p, dict)]
-        # (its record is written for a model in metres: this one is in millimetres, so its "_mm" figures are a
-        # thousand times too big)
-        gap = per[0].get("mesh_to_cad_mm") if per else None
-        gap = round(float(gap) / 1e3, 4) if gap is not None else None
-    except (TypeError, ValueError):      # the record is words only; the mesh stands
-        gap = None
-    applied.append({"id": c_id, "op": "volume_mesher", "done": True,
-                    "note": f"fTetWild filled the volume: edge {cfg['edge_length_m']:.3g} mm, the surface within "
-                            f"{cfg['epsilon_m']:.3g} mm of the CAD" + (f" (furthest {gap} mm)" if gap else "")})
-    return True
 
 
 def _optimise(gmsh, controls: list[dict[str, Any]], result: dict[str, Any]) -> None:
@@ -468,6 +421,13 @@ def _compounds(gmsh, controls: list[dict[str, Any]], result: dict[str, Any]) -> 
         if c.get("op") != "mesh_faces_as_one":
             continue
         tags = [int(str(f)[1:]) for f in c.get("faces") or [] if str(f).startswith("F") and str(f)[1:].isdigit()]
+        apart = _apart(gmsh, tags)
+        if apart:
+            # NOT APPLIED UNLESS THEY TOUCH (clean-out E4, 18 Dec): faces with no edge in common cannot carry one
+            # surface mesh; gmsh took them without a word and the row said "meshed as one"
+            result["applied"].append({"id": c.get("id"), "op": "mesh_faces_as_one", "done": False,
+                                      "note": "not applied: " + apart + "; each face was meshed on its own"})
+            continue
         try:
             gmsh.model.mesh.setCompound(2, tags)
             result["applied"].append({"id": c.get("id"), "op": "mesh_faces_as_one", "done": True,
@@ -475,6 +435,29 @@ def _compounds(gmsh, controls: list[dict[str, Any]], result: dict[str, Any]) -> 
         except Exception as exc:      # noqa: BLE001
             result["applied"].append({"id": c.get("id"), "op": "mesh_faces_as_one", "done": False,
                                       "note": f"gmsh could not mesh them as one: {exc}"})
+
+
+def _apart(gmsh, tags: list[int]) -> str:
+    """Why these faces cannot be meshed as one, or "": fewer than two, a face not in the part, or faces that do not
+    all join through edges they share."""
+    have = {t for _d, t in gmsh.model.getEntities(2)}
+    missing = [t for t in tags if t not in have]
+    if missing:
+        return "the part has no face " + ", ".join(f"F{t}" for t in missing)
+    if len(set(tags)) < 2:
+        return "it takes two or more faces"
+    edges = {t: {abs(e) for _d, e in gmsh.model.getBoundary([(2, t)], oriented=False)} for t in set(tags)}
+    seen, todo = set(), [tags[0]]
+    while todo:
+        t = todo.pop()
+        if t in seen:
+            continue
+        seen.add(t)
+        todo += [u for u in edges if u not in seen and edges[u] & edges[t]]
+    alone = sorted(set(tags) - seen)
+    if alone:
+        return ", ".join(f"F{t}" for t in alone) + " share no edge with " + ", ".join(f"F{t}" for t in sorted(seen))
+    return ""
 
 
 def _plain(controls: list[dict[str, Any]]) -> str:
@@ -486,8 +469,9 @@ def _plain(controls: list[dict[str, Any]]) -> str:
 def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]], scene: dict[str, Any],
             result: dict[str, Any]) -> bool:
     """Mark and send back: the reworks on their base build's mesh (the last rework's base), each one area changed
-    with the product's region tools and every element outside it kept as it was. True when the mesh was made here;
-    False (rows said) when the base cannot be reworked, and the part is meshed from the CAD as usual."""
+    with the product's region tools and every element outside it kept as it was. Always True: the mesh was made
+    here, or the base cannot be reworked and the build fails with the reason (clean-out E5, 18 Dec: it quietly
+    became a full remesh) - Opus chooses then: a full rebuild without the rework, or a rework on another build."""
     import numpy as np
 
     from meshpipeline.engineer import gmsh_facts as GF
@@ -501,28 +485,28 @@ def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]]
     def refuse(why: str) -> bool:
         for c in reworks:
             result["applied"].append({"id": c.get("id"), "op": "rework", "done": False, "note": why})
-        return False
+        result["error"] = (f"the rework could not run: {why}. Nothing was built. Drop the rework for a full rebuild "
+                           "from the CAD, or rework another build")
+        return True
     try:
         base_job = json.loads((bdir / "job.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return refuse(f"there is no build {base} to rework; the part was meshed from the CAD")
+        return refuse(f"there is no build {base} to rework")
     if _plain(base_job.get("controls") or []) != _plain(controls):
-        return refuse(f"the commands changed since {base}, so the part was meshed again from the CAD; mark the area "
-                      "again on this mesh to rework it")
+        return refuse(f"the commands changed since {base} (a rework keeps every other command as it was)")
     k = float(job.get("unit_to_mm") or 1.0)
     gmsh.model.add("rework_base")
     try:
         gmsh.merge(str(bdir / "mesh.msh"))
         mesh = from_gmsh(gmsh, [int(t) for _d, t in gmsh.model.getEntities(3)], by_tag=True)
-    except Exception as exc:      # noqa: BLE001 - not a mesh the tools take (hexahedra): said, meshed from the CAD
-        return refuse(f"the region tools work on tetrahedra; {base} could not be read for them ({str(exc)[:160]}); "
-                      "the part was meshed from the CAD")
+    except Exception as exc:      # noqa: BLE001 - not a mesh the tools take (hexahedra): said, nothing built
+        return refuse(f"the region tools work on tetrahedra; {base} could not be read for them ({str(exc)[:160]})")
     finally:
         gmsh.model.remove()
     from meshpipeline.engines.gmsh.abaqus_deck import non_tet
     if non_tet(mesh):
-        return refuse(f"{base} holds hexahedra, prisms or pyramids and the region tools rework tetrahedra only, so "
-                      "the part was meshed from the CAD; set a size on those faces to refine them in a full rebuild")
+        return refuse(f"{base} holds hexahedra, prisms or pyramids and the region tools rework tetrahedra only "
+                      "(a size on those faces refines them in a full rebuild)")
     mesh.xyz = np.asarray(mesh.xyz, dtype=float) * 1e-3          # the tools work in metres
     cad = RT.Cad(job["cad"], scale=k * 1e-3)
     try:
@@ -598,10 +582,10 @@ def _merge_words(asked: float, merges: dict[str, Any]) -> str:
     return "; ".join(out)
 
 
-def _cusps(gmsh, loaded: dict[str, Any], mesher: str, merges: dict[str, Any]) -> list[dict[str, Any]]:
+def _cusps(gmsh, loaded: dict[str, Any], merges: dict[str, Any]) -> list[dict[str, Any]]:
     """CUSP-1 (18 Dec): the cusps at split lines (engines/gmsh/fea_cusp), on a CAD part gmsh meshes itself; never a
     face or curve a tiny-face merge already meshes as one."""
-    if loaded.get("surface") or mesher == "ftetwild":
+    if loaded.get("surface"):
         return []
     from meshpipeline.engines.gmsh import fea_cusp as CUSP
     from meshpipeline.engines.gmsh import fea_tiny as TINY
@@ -694,6 +678,55 @@ def _joints(gmsh, controls: list[dict[str, Any]], facts: dict[str, Any], result:
                                                                               else ""))
 
 
+def _limits(controls: list[dict[str, Any]], facts: dict[str, Any], applied: list[dict[str, Any]]) -> None:
+    """set_quality_limits on an FEA solid mesh (clean-out E2, 18 Dec: it got no row): each limit measured on the
+    built mesh and said met or not; a CFD face measure is said to be one. Done = every measured limit met."""
+    c = next((c for c in reversed(controls) if c.get("op") == "quality_limits"), None)
+    if c is None:
+        return
+    shape, q, g = facts.get("shape") or {}, facts.get("quality") or {}, facts.get("growth") or {}
+    words, measured, met = [], {}, []
+    for key, got, what, most in (("min_quality", q.get("min"), "worst element shape (scaled Jacobian)", False),
+                                 ("max_aspect_ratio", shape.get("max_aspect"), "largest aspect ratio", True),
+                                 ("max_growth", g.get("max"), "largest size ratio of two neighbours", True)):
+        if c.get(key) is None:
+            continue
+        want = float(c[key])
+        if got is None:
+            words.append(f"{what}: could not be measured on this mesh")
+            met.append(False)
+            continue
+        ok = float(got) <= want if most else float(got) >= want
+        measured[key] = got
+        met.append(ok)
+        words.append(f"{what} {got:g}, asked {'at most' if most else 'at least'} {want:g}: "
+                     + ("met" if ok else "not met"))
+    for key, what in (("max_non_ortho", "non-orthogonality"), ("max_skewness", "skewness")):
+        if c.get(key) is not None:
+            words.append(f"{what} is a flow-mesh (CFD) face measure, not measured on an FEA solid; min_quality is "
+                         "the shape limit here")
+    if c.get("min_quality") is not None and measured.get("min_quality") is not None \
+            and float(measured["min_quality"]) < float(c["min_quality"]):
+        words.append("the route meshes to its own floor and takes no shape target: set_optimise (netgen, mend) or a "
+                     "local size at the bad spots lifts the worst shape")
+    applied.append({"id": c.get("id"), "op": "quality_limits", "done": bool(met) and all(met),
+                    "measured": measured, "note": "; ".join(words)})
+
+
+def _rest_rowed(controls: list[dict[str, Any]], applied: list[dict[str, Any]]) -> None:
+    """EVERY COMMAND GETS A ROW (clean-out E2, 18 Dec: set_domain and set_ground were set and never heard of): one
+    the FEA route has no setting for is said, never dropped."""
+    rowed = {r.get("id") for r in applied}
+    for c in controls:
+        if c.get("id") in rowed or c.get("op") == "engine":
+            continue
+        op = str(c.get("op"))
+        note = ("an FEA solid mesh has no far-field box or ground; they are for external CFD"
+                if op in ("domain", "ground") else
+                f"the FEA route has no setting for {op.replace('_', ' ')}; nothing changed for it")
+        applied.append({"id": c.get("id"), "op": op, "done": False, "note": note})
+
+
 def _worst_tet10(gmsh) -> float | None:
     """The worst minSICN over the 10-node tetrahedra (None when there are none)."""
     tags, _n = gmsh.model.mesh.getElementsByType(11)
@@ -747,7 +780,7 @@ def _build(job: dict[str, Any]) -> None:
             _compounds(gmsh, controls, into)
             merges = _small_features(gmsh, controls, sizer, field, into["applied"])
             structured = _structured(gmsh, controls, into["applied"])
-            cusps = _cusps(gmsh, loaded, mesher, merges)
+            cusps = _cusps(gmsh, loaded, merges)
             return loaded, sizer, field, order, mesher, merges, structured, cusps
 
         loaded, sizer, field, order, mesher, merges, structured, cusps = setup(result)
@@ -791,17 +824,9 @@ def _build(job: dict[str, Any]) -> None:
         target = next((int(c["elements"]) for c in reversed(controls) if c.get("op") == "count_target"), None)
         factor = 1.0
         tries: list[tuple[float, int]] = []
-        filled = False
         cusps_done: list[dict[str, Any]] = []
-        tried = mesher == "ftetwild"      # fTetWild clears the mesh before its own pass
-        if mesher == "ftetwild":
-            c_v = next(c for c in reversed(controls) if c.get("op") == "volume_mesher")
-            filled = _ftetwild(gmsh, out, str(job["cad"]), sizer._owner_base(), order, result["applied"], c_v.get("id"))
-            if filled and target:
-                result["notes"].append("the element count target is not used with fTetWild (its edge is the "
-                                       "part's size)")
-                target = None
-        for _i in range(0 if filled else (COUNT_TRIES if target else 1)):
+        tried = False
+        for _i in range(COUNT_TRIES if target else 1):
             gmsh.option.setNumber("Mesh.MeshSizeFactor", factor)
             loaded, sizer, field, order, mesher, merges, structured, cusps = fresh_mesh(tried)
             tried = True
@@ -822,18 +847,15 @@ def _build(job: dict[str, Any]) -> None:
                                       "note": f"every size scaled by {best_f:.3g} to reach {best_n:,} elements "
                                               f"(asked {target:,}; counts are never exact)"})
             result["size_factor"] = round(best_f, 4)
-        if not filled:
-            # NO SHAPE PASS UNASKED (the audit, 16 Dec): the worst linear shape is said; a pass is the engineer's
-            worst = _worst_tet4(gmsh)
-            if worst is not None:
-                result["worst_linear_shape"] = round(worst, 4)
-                if worst < SLIVER_FLOOR:
-                    result["notes"].append(f"worst element shape {worst:.3g} before any shape pass (set_optimise "
-                                           "netgen can lift it, moving nodes off the sizes asked)")
-            _optimise(gmsh, controls, result)
-        if filled:
-            pass                 # fTetWild wrote its elements at the order asked
-        elif order >= 2 and straight:
+        # NO SHAPE PASS UNASKED (the audit, 16 Dec): the worst linear shape is said; a pass is the engineer's
+        worst = _worst_tet4(gmsh)
+        if worst is not None:
+            result["worst_linear_shape"] = round(worst, 4)
+            if worst < SLIVER_FLOOR:
+                result["notes"].append(f"worst element shape {worst:.3g} before any shape pass (set_optimise "
+                                       "netgen can lift it, moving nodes off the sizes asked)")
+        _optimise(gmsh, controls, result)
+        if order >= 2 and straight:
             # the engineer chose straight midside nodes: every quadratic element keeps its linear shape
             gmsh.option.setNumber("Mesh.SecondOrderLinear", 1)
             gmsh.model.mesh.setOrder(2)
@@ -865,7 +887,7 @@ def _build(job: dict[str, Any]) -> None:
             if order >= 2:
                 TINY.curve_midsides(gmsh, merges)
             TINY.fold_in(gmsh, merges)
-        if cusp_rows and not filled:
+        if cusp_rows:
             from meshpipeline.engines.gmsh import fea_cusp as CUSP
 
             if cusps_done and order >= 2 and not gmsh.option.getNumber("Mesh.SecondOrderLinear"):
@@ -882,6 +904,8 @@ def _build(job: dict[str, Any]) -> None:
         if walls:
             facts["through_wall"] = walls
         _joints(gmsh, controls, facts, result)
+        _limits(controls, facts, result["applied"])
+        _rest_rowed(controls, result["applied"])
         result["elements"] = int(facts["elements"])
         if facts["elements"] == 0:
             raise RuntimeError("gmsh made no volume elements")

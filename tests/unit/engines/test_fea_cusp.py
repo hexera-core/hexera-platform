@@ -188,9 +188,8 @@ def test_a_cusp_that_cannot_be_closed_is_left_as_drawn(model):
 
 def test_the_route_plans_cusps_only_on_a_cad_part_gmsh_meshes(model):
     _plate()
-    assert gmsh_fea._cusps(gmsh, {"surface": True}, "hxt", {}) == []          # a part read from triangles
-    assert gmsh_fea._cusps(gmsh, {}, "ftetwild", {}) == []                     # fTetWild fills it itself
-    assert len(gmsh_fea._cusps(gmsh, {}, "delaunay", {})) == 2
+    assert gmsh_fea._cusps(gmsh, {"surface": True}, {}) == []          # a part read from triangles
+    assert len(gmsh_fea._cusps(gmsh, {}, {})) == 2
 
 
 def test_a_mesh_the_cusps_break_is_made_again_as_drawn(model, monkeypatch):
