@@ -381,6 +381,11 @@ def _card_emitted(session_id: str, card: dict[str, Any]) -> None:
     CX.keep_card(str(session_id), card)
 
 
+@WR.hook("view_emitted")
+def _view_emitted(session_id: str, show: dict[str, Any]) -> None:
+    CX.keep_view(str(session_id), show)
+
+
 @WR.hook("turn_end")
 def _turn_end(session, outcome) -> None:
     t = getattr(session, "t", None) or {}

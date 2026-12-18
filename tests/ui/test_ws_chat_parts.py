@@ -1,6 +1,7 @@
 # Responsibility: Verify package 02's chat pieces in a real browser, in the page a user is served: a build card draws
-#   its rows with the failed word only on a failed check, "N more" and at most two buttons; step lines show when three
-#   or fewer and fold into one line that opens when more; the answer and the "About" line; Send during a turn queues
+#   its rows with the failed word only on a failed check, "N more in Outputs" and at most two buttons; step lines show
+#   when three or fewer and fold into one bar that opens when more; the question card and the "About" line; the viewer
+#   card for what Opus showed, live and from the history, and its button shows it again; Send during a turn queues
 #   the message (greyed, in place) and it goes after the turn, in order; Send now stops the turn and sends; Stop stops.
 #   Screenshots at 1280, 1440, 1920 and 2560 px when FEATURE_SHOTS names a folder.
 # Boundaries: the modules are loaded into the served page (ui/js/workspace/chat/*); the registry's `chat` is stood in
@@ -31,11 +32,14 @@ LOAD = """(async () => {
   const fc = await import('/static/js/workspace/chat/fact_card.js');
   const sl = await import('/static/js/workspace/chat/step_lines.js');
   const ct = await import('/static/js/workspace/chat/controls.js');
-  window.__X = {fc, sl, ct};
-  if (!document.querySelector('link[href$="ws_chat.css"]')) {
-    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/static/css/ws_chat.css';
-    document.head.appendChild(l); await new Promise((r) => { l.onload = r; l.onerror = r; });
-  }
+  const vc = await import('/static/js/workspace/chat/view_card.js');
+  const reg = await import('/static/js/workspace/registry.js');
+  window.__X = {fc, sl, ct, vc, reg};
+  // the sheet, loaded before anything is measured (the package may have added its link a moment ago)
+  let l = document.querySelector('link[href$="ws_chat.css"]');
+  if (!l) { l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/static/css/ws_chat.css';
+    document.head.appendChild(l); }
+  for (let i = 0; i < 100 && !(l.sheet && l.sheet.cssRules.length); i++) await new Promise((r) => setTimeout(r, 50));
   const cc = document.getElementById('cc'); cc.innerHTML = '';
   return true;
 })()"""
@@ -99,7 +103,7 @@ def test_a_build_card_draws_its_rows_its_more_and_two_buttons(live):
         valueNotRed: getComputedStyle(c.querySelector('.wsx-row dd')).color !== want,
         cellsNotRed: getComputedStyle(c.querySelectorAll('.wsx-row dd')[1]).color !== want}; })()""")
     assert got["title"] == "Build #6Notes"
-    assert got["more"] == "2 more" and got["moreButton"] == "more"
+    assert got["more"] == "2 more in Outputs" and got["moreButton"] is None     # (Open outputs is the card's button)
     assert got["buttons"] == [["open_outputs", "Open outputs"], ["show_in_viewer", "Show in Viewer"]]
     assert got["failRed"] and got["valueNotRed"] and got["cellsNotRed"]   # status colour only on the failed word
 
@@ -127,12 +131,13 @@ def test_three_steps_show_and_more_fold_into_one_line_that_opens(live):
       const f = b.querySelector('details.wsx-fold');
       const before = f.open;
       const shown = (el) => [...el.querySelectorAll('.wsx-step')].filter((s) => s.checkVisibility()).length;
-      return {a: shown(a), aFold: !!a.querySelector('details'), summary: f.querySelector('summary').textContent,
+      return {a: shown(a), aFold: !!a.querySelector('details'),
+              summary: [f.querySelector('.wsx-first').textContent, f.querySelector('.wsx-count').textContent],
               before, bShown: shown(b), stepsAboveWords: b.querySelector('.wsx-steps').nextElementSibling.className,
               count: b.querySelectorAll('.wsx-steps').length};
     })()""")
     assert got["a"] == 3 and not got["aFold"]
-    assert got["summary"] == "Read the part · 4 more" and got["before"] is False and got["bShown"] == 0
+    assert got["summary"] == ["Read the part", "4 more"] and got["before"] is False and got["bShown"] == 0
     assert got["stepsAboveWords"] == "txt md" and got["count"] == 1
     live.evaluate("document.querySelectorAll('details.wsx-fold summary')[0].click()")
     assert live.evaluate("[...document.querySelectorAll('details.wsx-fold .wsx-step')]"
@@ -145,8 +150,64 @@ def test_the_answer_and_the_about_line_are_said_in_words(live):
         "About #14 · Volume & layers · growth"
     assert live.evaluate("__X.sl.aboutWords({version: 'v_9c41', study: 'st_41'})") == "About the version"
     assert live.evaluate("__X.sl.aboutWords({})") == ""
-    assert "Best shape" in live.evaluate("__X.sl.answeredHtml('Best shape')")
+    got = live.evaluate("""(() => { const d = document.createElement('div');
+      d.innerHTML = __X.sl.answeredHtml('Best shape', 'Aim for fewest cells or best shape?');
+      return [d.querySelector('.wsx-q').textContent, d.querySelector('.wsx-answered').textContent]; })()""")
+    assert got == ["Aim for fewest cells or best shape?", "You answered: Best shape"]
     assert live.evaluate("__X.sl.answeredHtml(null)") == ""
+
+
+VIEW = {"window": "viewer", "builds": [14], "colour_by": "y_plus_est", "range": [0, 1.5], "parts": ["Wing"]}
+PLOT = {"window": "plot", "builds": [5, 6, 7, 8], "plot": {"kind": "scatter", "x": "base_size_mm", "y": "worst_shape",
+                                                          "colour_by": "growth", "builds": [5, 6, 7, 8], "checks": True}}
+
+
+def test_the_viewer_card_says_what_opus_showed_and_shows_it_again(live):
+    _load(live)
+    got = live.evaluate(f"""(() => [__X.vc.viewTitle({json.dumps(VIEW)}), __X.vc.viewRows({json.dumps(VIEW)}),
+      __X.vc.viewTitle({json.dumps(PLOT)}), __X.vc.viewRows({json.dumps(PLOT)})])()""")
+    assert got[0] == "Build #14 in the Viewer"
+    assert got[1] == [["Colour by", "y+ estimate"], ["Range", "0 to 1.5"], ["Parts", "Wing"]]
+    assert got[2] == "#5, #6, #7 and #8 in the Plot"
+    assert got[3] == [["Builds", "#5, #6, #7 and #8"], ["Plot", "Worst shape against Base size"], ["Colour by", "Growth"]]
+    # live: a view push draws one card where the conversation is; its button sends the same view again to the windows
+    got = live.evaluate(f"""(() => {{
+      const seen = []; __X.reg.onPush('view', (m) => seen.push(m.show));
+      __X.reg.emitPush({{status: 'view', show: {json.dumps(VIEW)}}});
+      const cards = () => document.querySelectorAll('#cc .wsx-view-card');
+      const c = cards()[cards().length - 1];
+      const btn = c.querySelector('[data-button="show_again"]');
+      const before = cards().length; btn.click();
+      return {{title: c.querySelector('.wsx-head').textContent, btn: btn.textContent, seen: seen.length,
+              cardsAfterClick: cards().length - before,
+              rows: [...c.querySelectorAll('.wsx-kv-row')].map((r) => [r.querySelector('dt').textContent,
+                                                                     r.querySelector('dd').textContent])}}; }})()""")
+    assert got == {"title": "Build #14 in the Viewer", "btn": "Show in the Viewer", "seen": 2, "cardsAfterClick": 0,
+                   "rows": [["Colour by", "y+ estimate"], ["Range", "0 to 1.5"], ["Parts", "Wing"]]}
+    # reload: the history's views come back after their message, once (one already drawn live is not drawn again)
+    got = live.evaluate(f"""(() => {{
+      const cc = document.getElementById('cc'); cc.innerHTML = '';
+      const a = document.createElement('div'); a.className = 'im assistant';
+      a.innerHTML = '<div class="who">Hexera</div><div class="txt md">Here it is.</div>'; cc.appendChild(a);
+      __X.reg.emitHistoryMessage({{role: 'assistant', content: 'Here it is.', steps: [], cards: [],
+                                  views: [{json.dumps(PLOT)}]}}, a);
+      const n = a.nextElementSibling;
+      return [n && n.classList.contains('wsx-view-card'), n && n.querySelector('.wsx-head').textContent,
+              cc.querySelectorAll('.wsx-view-card').length]; }})()""")
+    assert got == [True, "#5, #6, #7 and #8 in the Plot", 1]
+
+
+def test_plain_names_are_hidden_and_a_name_that_says_something_stays(live):
+    _load(live)
+    got = live.evaluate("""(async () => {
+      const cc = document.getElementById('cc');
+      const mk = (cls, who) => { const g = document.createElement('div'); g.className = 'im ' + cls;
+        g.innerHTML = `<div class="who">${who}</div><div class="txt">x</div>`; cc.appendChild(g); return g; };
+      const a = mk('assistant', 'Hexera'), u = mk('user', 'You'), k = mk('assistant', 'Hexera · your request, as understood');
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+      const shown = (g) => g.querySelector('.who').checkVisibility();
+      return [shown(a), shown(u), shown(k)]; })()""")
+    assert got == [False, False, True]
 
 
 def test_send_during_a_turn_queues_and_goes_after_it_in_order(live):
@@ -230,9 +291,11 @@ SCENE = """(() => {
                        'Opened the Viewer']);
   for (const card of __CARDS__) { const el = document.createElement('div'); el.className = 'im assistant im-card';
     cc.appendChild(el); __X.fc.renderFactCard(el, card); }
+  const v = document.createElement('div'); v.className = 'im assistant im-card wsx-view-card';
+  cc.appendChild(v); __X.vc.renderViewCard(v, __VIEW__);
   const q = document.createElement('div'); q.className = 'im assistant';
-  q.innerHTML = '<div class="who">Hexera</div><div class="txt md"><p>Should the study aim for fewest cells or best shape?</p></div>'
-    + __X.sl.answeredHtml('Best shape');
+  q.innerHTML = '<div class="who">Hexera</div>'
+    + __X.sl.answeredHtml('Best shape', 'Should the study aim for fewest cells or best shape?');
   cc.appendChild(q);
   return true;
 })()"""
@@ -245,7 +308,7 @@ def test_pictures_at_every_width(live):
     _load(live)
     out = Path(folder)
     out.mkdir(parents=True, exist_ok=True)
-    live.evaluate(SCENE.replace("__CARDS__", json.dumps([CARD, STEP, LONG])))
+    live.evaluate(SCENE.replace("__CARDS__", json.dumps([CARD, STEP, LONG])).replace("__VIEW__", json.dumps(VIEW)))
     live.evaluate(CHAT)
     live.evaluate("__CHAT.typed('show me the worst build'); __CHAT.typed('then plot shape against base size');"
                   "const i = document.getElementById('chat-input'); i.value = 'stop, compare #6 and #9';"
@@ -255,7 +318,7 @@ def test_pictures_at_every_width(live):
         live._send("Emulation.setDeviceMetricsOverride", {"width": w, "height": 900, "deviceScaleFactor": 1,
                                                           "mobile": False})
         live.settle(0.4)
-        clipped = live.evaluate("""[...document.querySelectorAll('.wsx-card, .wsx-ctl, .wsx-steps')].filter((e) => {
+        clipped = live.evaluate("""[...document.querySelectorAll('.wsx-card, .wsx-ctl, .wsx-steps, .wsx-asked')].filter((e) => {
           const r = e.getBoundingClientRect(); return r.width > 0 && (r.right > innerWidth + 0.5 || r.left < -0.5); }).length""")
         assert clipped == 0, f"something is cut off at {w} px"
         live.evaluate("document.getElementById('cc').lastElementChild.scrollIntoView({block: 'end'})")

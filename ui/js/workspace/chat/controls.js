@@ -1,5 +1,5 @@
 // Responsibility: Stop, Send now and Send while Opus works (spec F2). While a turn runs the composer shows Stop; with
-// words in the box it also shows Send now (stops the turn, then sends). The send hexagon stays Send: during a turn it
+// words in the box it also shows Send now (stops the turn, then sends). Send stays Send: during a turn it
 // queues the message, drawn greyed at the foot of the chat, and sends it when the turn ends - in the order typed.
 // With no turn but a study running, Stop stops the study.
 // Boundaries: it talks to the chat only through the registry's `chat` (send, turnRunning, onTurnState, stopTurn,
@@ -7,7 +7,6 @@
 
 import { esc } from "../../core/format.js";
 
-const STOP_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="4.5" y="4.5" width="7" height="7" rx="1"/></svg>';
 
 /* deps: {chat, getContext, stopStudy(sid, id), currentPart(), input() -> the chat box, list() -> the chat column,
           labelNext(context) -> marks the next user bubble drawn with what it was about} */
@@ -15,14 +14,14 @@ export function mountControls(deps) {
   const { chat } = deps;
   const host = chat.controlsHost && chat.controlsHost();
   if (!host) return null;
+  // (the frame's rule: plain <button> children of the host, in the order they sit before Send - Stop, Send now)
   const box = document.createElement("div");
-  box.className = "wsx-ctl";
-  box.innerHTML = `<button type="button" class="wsx-ctl-btn wsx-stop" data-ctl="stop" hidden aria-label="Stop Opus">`
-    + `${STOP_ICON}<span>Stop</span></button>`
-    + `<button type="button" class="wsx-ctl-btn wsx-now" data-ctl="now" hidden>Send now</button>`;
-  host.appendChild(box);
+  box.innerHTML = `<button type="button" class="wsx-ctl wsx-ctl-btn wsx-stop" data-ctl="stop" hidden aria-label="Stop Opus">`
+    + `<span>Stop</span></button>`
+    + `<button type="button" class="wsx-ctl wsx-ctl-btn wsx-now" data-ctl="now" hidden>Send now</button>`;
   const stopBtn = box.querySelector('[data-ctl="stop"]');
   const nowBtn = box.querySelector('[data-ctl="now"]');
+  host.append(stopBtn, nowBtn);
   const queue = [];          // [{text, context, el}] in the order typed
   let study = null;          // the study running now ({id}) - Stop stops it when no turn runs
   let stopping = false;
@@ -38,7 +37,8 @@ export function mountControls(deps) {
     stopBtn.querySelector("span").textContent = stopping ? "Stopping…" : "Stop";
     stopBtn.setAttribute("aria-label", busy ? "Stop Opus" : "Stop the study");
     nowBtn.hidden = !(busy && words());
-    box.classList.toggle("wsx-on", !stopBtn.hidden || !nowBtn.hidden);
+    stopBtn.classList.toggle("wsx-on", !stopBtn.hidden);
+    nowBtn.classList.toggle("wsx-on", !nowBtn.hidden);
   }
 
   /* a queued message, greyed at the foot of the chat until it goes */
@@ -47,7 +47,7 @@ export function mountControls(deps) {
     if (!col) return;
     const el = document.createElement("div");
     el.className = "im user wsx-queued";
-    el.innerHTML = `<div class="who">You <span class="wsx-wait">· sends when Opus finishes</span>`
+    el.innerHTML = `<div class="who"><span class="wsx-wait">Sends when Opus finishes</span>`
       + `<button type="button" class="wsx-unqueue" aria-label="Don't send this" title="Don't send this">×</button></div>`
       + `<div class="bub">${esc(item.text)}</div>`;
     el.querySelector(".wsx-unqueue").addEventListener("click", () => {
@@ -128,7 +128,7 @@ export function mountControls(deps) {
   if (inp) inp.addEventListener("input", sync);
   sync();
   return {
-    el: box,
+    el: host,
     queue,
     sync,
     setStudy(s) { study = s && s.status === "running" ? { id: s.id } : (study && s && s.id !== study.id ? study : null); sync(); },
