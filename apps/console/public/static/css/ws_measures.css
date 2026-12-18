@@ -96,6 +96,19 @@
 .ws-reg-f button:disabled{color:var(--text-faint);cursor:default}
 .ws-reg-eye:focus-visible,.ws-reg-n:focus-visible,.ws-reg-f button:focus-visible{outline:1px solid var(--focus);outline-offset:-1px}
 
+/* ---------- the same menus inside a viewer option panel: the panel's own rows (.vo-h, .vo-opt, .vo-seg) ---------- */
+.ws-menu--inline{display:block}
+.ws-menu--inline .ws-menu-p{position:static;min-width:0;width:auto;max-height:none;overflow:visible;padding:0 6px 6px;
+  border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;animation:none}
+.ws-menu--inline .vo-seg .ws-menu-i{display:inline-flex;width:auto;height:22px;padding:0 9px;border-radius:4px;
+  color:var(--text-faint);font:var(--fs-xs)/1 var(--sans);white-space:nowrap}
+.ws-menu--inline .vo-seg .ws-menu-i::before{content:none}
+.ws-menu--inline .vo-seg .ws-menu-i:hover{background:transparent;color:var(--text)}
+.ws-menu--inline .vo-seg .ws-menu-i[aria-pressed="true"],
+.ws-menu--inline .vo-seg .ws-menu-i[aria-pressed="true"]:hover{background:var(--overlay-on);color:var(--text)}
+.ws-menu--inline .vo-seg .ws-menu-i:focus-visible{background:transparent;outline:2px solid var(--accent-line);outline-offset:1px}
+.ws-menu--inline .ws-reg-h{padding:6px 6px 4px;color:var(--text-faint);font:var(--fs-xs)/1 var(--sans);letter-spacing:0;text-transform:none}
+
 /* ---------- the orbit hint, once per session ---------- */
 .ws-orbit-hint{position:absolute;left:50%;bottom:14px;z-index:5;transform:translate(-50%,6px);padding:6px 12px;border-radius:var(--r-md);
   background:var(--rf-glass,rgba(6,6,6,.6));-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);

@@ -45,6 +45,9 @@ export function surfaceDriver(api) {
 export function mountSurfaceMenu(api) {
   const drv = surfaceDriver(api);
   if (!drv || !api.menuHost) return null;
+  // the viewer's own Surface choice in the same panel already does this (Section has its own button): never a second
+  const panel = api.menuHost.closest && api.menuHost.closest(".v-ov");
+  if (panel && panel.querySelector('.vo-seg[data-seg="surface"]')) return null;
   const items = MODES.filter((m) => m.value !== "section" || drv.canSection);
   const current = () => (drv.section() ? "section" : drv.surface());
   const menu = mountMenu(api.menuHost, {

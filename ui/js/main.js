@@ -143,7 +143,7 @@ configureStream({
 
 /* A FINISHED RUN'S CONVERSATION TAKES THE NEXT WORD: a question about the mesh, a change, or the same run again. One
    wording, live and reopened alike (R-01: a finished run opened by link read "Upload a geometry file to begin…"). */
-const NEXT_PROMPT = "Ask for a change, or upload a new part";
+const NEXT_PROMPT = "Message Opus";
 const NEW_SESSION_PROMPT = "Upload a new part to start again";
 function openForNext() {
   enableInput();

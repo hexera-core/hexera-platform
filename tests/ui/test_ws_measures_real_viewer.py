@@ -8,15 +8,17 @@ import json
 
 import pytest
 from conftest import assert_clean
-from test_ws_measures_kit import mesh_payload
+from test_ws_measures_kit import mesh_payload, set_width, shot
 
 pytestmark = pytest.mark.ui
 
 JOB = "ms07real"
 
 
-def _open(live):
+def _open(live, sj_limit=None):
     payload = mesh_payload(limits={"first_layer_mm": 0.05})
+    if sj_limit is not None:
+        payload["quality_fields"]["metrics"]["scaled_jacobian"]["limit"] = sj_limit
     # (the kit's payload is laid out as the viewer's own route sends it: the new measures in workspace_metrics)
     live.evaluate("""(async () => {
       try { sessionStorage.setItem('ws.orbitHint.seen', '1'); } catch (e) {}
@@ -47,7 +49,8 @@ def _api(expr):
 def test_rows_key_turns_and_range_on_the_real_viewer(live):
     _open(live)
     rows = live.evaluate(f"[...document.querySelectorAll('#v-heatctl-{JOB} a[data-ext]')].map((a) => a.textContent)")
-    assert rows == ["Cell size", "First layer", "y+ estimate", "Layers", "Distance to CAD"], rows
+    # (no "Cell size": the viewer lists its own "size")
+    assert rows == ["First layer", "y+ estimate", "Layers", "Distance to CAD"], rows
 
     live.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-ext=first_layer_mm]').click(); true")
     live.settle(0.3)
@@ -68,3 +71,57 @@ def test_rows_key_turns_and_range_on_the_real_viewer(live):
     ends = live.evaluate(_api("[a.keyHost.querySelector('.t-lo').textContent, a.keyHost.querySelector('.t-hi').textContent]"))
     assert ends == ["0.01", "0.04"], ends
     assert_clean(live, "measures on the real viewer")
+
+
+def test_one_list_of_faces_in_the_parts_panel(live):
+    _open(live)
+    # the Parts panel lists the patches with their own eyes (and Show all): no Regions section repeats them there
+    got = live.evaluate("""({regions: !!document.querySelector('.ws-menu--regions'),
+      patches: document.querySelectorAll('.v-ov-parts [id^="v-bnd-chips-"] > *').length,
+      bands: !!document.querySelector('.v-ov-parts .ws-menu--bands')})""")
+    assert got["regions"] is False and got["patches"] >= 3, got
+    # the picture: the Parts panel open, coloured by a size measure (its Bands row)
+    set_width(live, 1440, 1000)
+    live.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-ext=first_layer_mm]').click(); true")
+    live.settle(0.6)
+    shot(live, "real_viewer_first_layer_1440")
+    live.evaluate("""(() => { const b = [...document.querySelectorAll('.viewer button')].find((x) => x.textContent.trim() === 'Parts');
+      b.click(); return true; })()""")
+    live.settle(0.6)
+    shot(live, "real_viewer_parts_inline_1440")
+    assert live.evaluate("!!document.querySelector('.v-ov-parts .ws-menu--bands')") is True
+    assert_clean(live, "the Parts panel on the real viewer")
+
+
+@pytest.mark.parametrize("limit", [0.1, 0.01])
+def test_the_compare_key_limit_is_the_viewers_limit_for_the_same_build(live, limit):
+    _open(live, sj_limit=limit)
+    viewer = live.evaluate("""(() => { const s = [...document.querySelectorAll('.rc-big span')].map((x) => x.textContent).join(' ');
+      const m = s.match(/limit ([0-9.]+)/); return m ? m[1] : null; })()""")
+    # the same build's payload through the Compare window (its key reads the record's limit)
+    live.evaluate("""(async () => {
+      const PAYLOAD = await (await window.fetch('/api/v1/simulation/__JOB__/surface')).json();
+      const { compareWindow } = await import('/static/js/workspace/compare/window.js');
+      const { loadVtk } = await import('/static/js/viewer/scene/vtk_load.js');
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:600px;z-index:99';
+      document.body.appendChild(host);
+      const win = compareWindow({ gridSurface: async () => PAYLOAD, listBuilds: async () => ({builds: []}),
+        currentPart: () => ({sid: 's1'}), openWindow: () => {}, loadVtk });
+      win.mount(host, {sid: 's1'});
+      await win.show({builds: [1, 2], colour_by: 'scaled_jacobian'}, {sid: 's1'});
+      return true;
+    })()""".replace("__JOB__", JOB), timeout=90)
+    live.wait_for("document.querySelector('.ws-cmp-key .t-lim')", timeout=60, what="the compare key")
+    compare = live.evaluate("document.querySelector('.ws-cmp-key .t-lim').textContent")
+    assert viewer == str(limit), viewer
+    assert compare == f"limit {limit}", (compare, viewer)
+
+
+def test_no_second_surface_choice_beside_the_viewers_own(live):
+    _open(live)
+    # the Parts panel has the viewer's own Surface choice (Solid, Solid + edges, Wire) and Section its own button
+    got = live.evaluate("""({ours: !!document.querySelector('.ws-menu--surface'),
+      own: !!document.querySelector('.v-ov-parts .vo-seg[data-seg=surface]')})""")
+    assert got == {"ours": False, "own": True}, got
+    assert_clean(live, "the Parts panel on the real viewer")

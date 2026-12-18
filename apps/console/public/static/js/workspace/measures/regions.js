@@ -45,14 +45,26 @@ export const regionOn = (r, shown) => !shown || r.patches.every((p) => shown.has
 
 export function mountRegions(api) {
   if (typeof api.showPatches !== "function" || !api.menuHost) return null;
+  // one list of faces: a viewer panel that lists the patches with their own eyes (the Parts panel) needs no second one
+  const panel = api.menuHost.closest && api.menuHost.closest(".v-ov");
+  if (panel && panel.querySelector('[id^="v-bnd-chips-"], .vo-rows')) return null;
   const all = Array.isArray(api.patches) ? api.patches.slice()
     : (typeof api.patches === "function" ? api.patches() : ((api.surf && api.surf.patches) || []).map((p) => p.name));
   const regions = usableRegions(api.surf, all);
-  if (!regions.length) return null;
+  if (regions.length < 2) return null;   // one region is the whole part: the Parts list already shows and hides it
   let shown = null;           // null = all
   const picked = new Set();   // region names picked for Show / Only
 
+  // the Parts panel's own eyes hide patches too: read what is drawn now, when the viewer can say
+  function sync() {
+    if (typeof api.visiblePatches !== "function") return;
+    try {
+      const vis = new Set(api.visiblePatches() || all);
+      shown = all.every((p) => vis.has(p)) ? null : vis;
+    } catch (e) { /* keep ours */ }
+  }
   function act(action, which) {
+    sync();
     shown = nextShown(action, shown, which, all);
     api.showPatches(shown ? [...shown] : null);
     if (api.render) api.render();
@@ -64,6 +76,8 @@ export function mountRegions(api) {
     menu.el.querySelector(".ws-menu-l").textContent = shown ? `Regions · ${n} of ${regions.length}` : "Regions";
   }
   function body(panel) {
+    sync();
+    if (menu) label();
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Regions");
     const groups = KIND_ORDER.map((k) => [k, regions.filter((r) => r.kind === k)]).filter(([, rs]) => rs.length);
@@ -89,9 +103,10 @@ export function mountRegions(api) {
       b.onclick = () => act(b.dataset.a, regions.filter((r) => picked.has(r.name)));
     });
   }
-  const menu = mountMenu(api.menuHost, { label: "Regions", body, cls: "ws-menu--regions" });
+  let menu = null;
+  menu = mountMenu(api.menuHost, { label: "Regions", body, cls: "ws-menu--regions" });
   return { menu, act: (a, names) => act(a, regions.filter((r) => (names || []).includes(r.name))),
-           shown: () => (shown ? [...shown] : null), regions, destroy: () => menu.destroy() };
+           shown: () => { sync(); return shown ? [...shown] : null; }, regions, destroy: () => menu.destroy() };
 }
 
 const EYE = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>`;
