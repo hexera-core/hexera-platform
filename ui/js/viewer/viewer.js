@@ -41,7 +41,7 @@ import { makeOverlay } from "./scene/overlay.js";
 import { bindFreshDownloads } from "../render/download.js";
 import { MOUSE_HINT, UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, shield, upScope, upVector } from "./view_controls.js";
 // the floating toolbar (View, Section, Parts, Measure, Snapshot) and the part's theme colours
-import { ICONS, axesHtml, bindSeg, bindToolbar, cssRgb, drawAxes, onTheme, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
+import { ICONS, axesHtml, bindSeg, bindToolbar, cssRgb, drawAxes, onTheme, optRow, savePng, segHtml, setSeg, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
 // a delivered thermal model (an ECXML upload) is read part by part, with slices and its own files
 import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml } from "./thermal_results.js";
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
@@ -432,7 +432,7 @@ function initViewer(job,surf,uiCfg){
   let partsApi=null,sliceOn=null;
   // the parts panel's own repaint: the heatmap hands edges back through the panel, so a selected
   // part keeps its selection edge - and a listener on it, so the problem areas follow what is shown
-  let repaintParts=null,onPartsPainted=null;
+  let repaintParts=null,onPartsPainted=null,partsShowOnly=null;
   // SECTION THROUGH A SOLID (section_volume.js): while it draws whole elements the surface actors step aside (volCut);
   // the parts panel says which parts are shown (patchShown), the heatmap how an element is coloured (heatTet), and
   // either repaints the cut when it changes (sectionRepaint)
@@ -743,6 +743,10 @@ function initViewer(job,surf,uiCfg){
       if(onPartsPainted)onPartsPainted();
     }
     repaintParts=paint;
+    // a package's region (viewerApi.showPatches): the eyes of every other part go off, as if pressed; null: all on
+    partsShowOnly=names=>{let any=false;
+      parts.forEach(p=>{const s=p.renderable?st[p.id]:null;if(!s)return;any=true;s.hidden=!!(names&&!names.has(p.entity));});
+      if(any)paint();return any;};
     // a part hidden (or left out of an isolated view) keeps its faces out of the section too
     patchShown=name=>{const p=parts.find(x=>x.renderable&&x.entity===name),s=p?st[p.id]:null;if(!s)return true;
       const selPart=sel?parts.find(x=>x.id===sel):null;
@@ -2154,7 +2158,22 @@ function initViewer(job,surf,uiCfg){
           cam.setViewUp(...c.up);if(c.angle)cam.setViewAngle(c.angle);if(c.scale)cam.setParallelScale(c.scale);}
         finally{_clamping=false;}
         clampCam();canvas.touched=true;ren.resetCameraClippingRange();rw.render();},
-      chainMetric:fn=>{const prev=onMetric;onMetric=m=>{try{fn(m);}catch(e){console.warn('colour by',e);}if(prev)prev(m);};}});
+      chainMetric:fn=>{const prev=onMetric;onMetric=m=>{try{fn(m);}catch(e){console.warn('colour by',e);}if(prev)prev(m);};},
+      // a package's region (viewerApi.showPatches): only the patches named are drawn and picked; the Parts panel's own
+      // hide/isolate still applies on top
+      showPatches:names=>{const next=names?new Set(names):null;
+        // through the Parts panel's own eyes; a patch with no row there is hidden directly. Hidden ones are not picked.
+        const viaParts=partsShowOnly?partsShowOnly(next):false;
+        entries.forEach(en=>{const on=!next||next.has(en.patch);en.actor.setPickable(on);
+          if(viaParts)return;
+          if(!on){en.actor.setVisibility(false);en._wsHid=true;}else if(en._wsHid){en.actor.setVisibility(true);en._wsHid=false;}});
+        rw.render();},
+      // Parts > Show > Surface, and the Section switch, as if pressed
+      surface:()=>surfaceMode,
+      setSurface:m=>{if(!['solid','edges','wire'].includes(m)||m===surfaceMode)return;surfaceMode=m;
+        setSeg(ov('parts'),'surface',m);if(repaintParts)repaintParts();else rw.render();},
+      section:()=>cut.on,
+      setSection:on=>{if(!!on===cut.on)return;cut.on=!!on;applyCut();}});
 
     /* MEASURE: two clicks on the part draw a thin line between the points, a dot at each end and
        the distance beside it, in the mesh's own unit. A third click starts again. It changes

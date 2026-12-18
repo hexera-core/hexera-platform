@@ -393,3 +393,46 @@ def test_a_registered_row_leaves_the_shape_heatmap_pixel_identical(page, base_ur
     assert a["png"] and a["png"] == b["png"], "the heatmap picture changed with a registered row"
     assert a["key"] and a["key"] == b["key"], "the colour key changed"
     assert a["card"] == b["card"], "the measure's card changed"
+
+
+# ---------------------------------------------------------------- regions: only some patches drawn
+
+
+def test_show_patches_surface_and_section_answer_like_the_viewers_own_controls(page, base_url):
+    _mock(page, base_url)
+    _open_mock_viewer(page)
+    page.wait_for("(async () => (await import('/static/js/workspace/registry.js')).openViewers()"
+                  ".some((a) => a.job === 'mockjob-14'))()", what="the viewerApi")
+    got = page.evaluate("""(async () => {
+      const r = await import('/static/js/workspace/registry.js');
+      const v = r.openViewers().find((a) => a.job === 'mockjob-14');
+      const all = v.patches.slice(), first = all[0];
+      const out = { all, before: v.visiblePatches() };
+      v.showPatches([first]);
+      out.one = v.visiblePatches();
+      v.showPatches([first]);
+      out.again = v.visiblePatches();
+      v.showPatches(null);
+      out.back = v.visiblePatches();
+      // the Parts panel's eyes follow
+      v.showPatches([first]);
+      out.eyesOff = document.querySelectorAll('#viewer-mockjob-14 .vo-row.off').length;
+      v.showPatches(null);
+      out.eyesOffAfter = document.querySelectorAll('#viewer-mockjob-14 .vo-row.off').length;
+      // the surface style and the Section switch, as if pressed
+      out.surface0 = v.surface();
+      v.setSurface('wire'); out.surface1 = v.surface();
+      out.wirePressed = !!document.querySelector('#viewer-mockjob-14 .vo-seg[data-seg="surface"] button[data-v="wire"][aria-pressed="true"]');
+      v.setSurface('edges');
+      v.setSection(true); out.section1 = v.section();
+      v.setSection(false); out.section0 = v.section();
+      return out;
+    })()""")
+    assert len(got["all"]) >= 2, got
+    assert got["before"] == got["all"]
+    assert got["one"] == [got["all"][0]] and got["again"] == got["one"]
+    assert got["back"] == got["all"]
+    assert got["eyesOff"] == len(got["all"]) - 1 and got["eyesOffAfter"] == 0, got
+    assert got["surface0"] == "edges" and got["surface1"] == "wire" and got["wirePressed"], got
+    assert got["section1"] is True and got["section0"] is False, got
+    assert_clean(page, "a region shown and cleared")
