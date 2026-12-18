@@ -2,7 +2,8 @@
 #   repair it said "no steps recorded yet"): after every event of a run with a repair and of one without, its cards are
 #   the run box's rows - same steps, order, states, times and words; the CAD repair has a box only when it was chosen,
 #   with each problem and what was done; a repair that stops for an approval says so; a finished build keeps the box,
-#   with the part before and after when they were kept, and a number the record does not have is not there.
+#   with the part before and after when they were kept, and a number the record does not have is not there. The step at
+#   work stays in view until the user scrolls for themselves, and again once the window is opened anew.
 # Boundaries: the run's events go through the one dispatch (core/events.js) into the real run box (render/stage.js) on
 #   the shipped page; the workspace api and the 3D view are stood in for by recorders. No network.
 from __future__ import annotations
@@ -207,6 +208,77 @@ def test_a_repair_that_stops_for_an_approval_says_so(live):
     assert_clean(live, "a repair waiting for an approval")
 
 
+# the step at work, against the window it is in
+SEEN = """(() => { const h = document.getElementById('t-host'), c = h.querySelector('.wpl-box[data-state=active]');
+  const a = h.getBoundingClientRect(), b = c.getBoundingClientRect();
+  return { id: c.dataset.box, at: h.scrollTop, seen: b.bottom <= a.bottom + 1 && (b.top >= a.top - 1 || b.height > a.height) };
+})()"""
+
+
+def _short(live):
+    """A narrow, low window, as on a small screen: the steps stand in one column, taller than the window."""
+    live.evaluate("(() => { const h = document.getElementById('t-host'); h.style.width = '700px'; h.style.height = '420px'; "
+                  "h.style.minHeight = '0'; })()")
+    live.settle(0.8)
+
+
+def _wheel_up(live, el):
+    """The user's own wheel, turned up to the top."""
+    x, y = live.evaluate(f"(() => {{ const r = {el}.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()")
+    for _ in range(2):
+        live._send("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": -3000})
+    live.settle(0.6)
+
+
+def _glide(live, where):
+    live.wait_for(f"(() => {{ window.__view.follow(); return {SEEN}.seen; }})()", what=f"the step at work in view, {where}")
+    live.settle(0.6)
+    return live.evaluate(SEEN)
+
+
+def test_the_step_at_work_stays_in_view_until_the_user_scrolls(live):
+    _open(live, REPAIR)
+    _short(live)
+    _glide(live, "in the repair")
+    _feed(live, [*DONE, *MESH[:7]])
+    at = _glide(live, "in the mesh")
+    assert at["id"] == "run:build" and at["at"] > 0, at
+    # still there: nothing moves while the step at work is in view
+    for _ in range(3):
+        live.evaluate("window.__view.follow()")
+    live.settle(0.5)
+    assert live.evaluate(SEEN)["at"] == at["at"]
+    # the user scrolls back up, and the run goes on: the window stays where they put it
+    _wheel_up(live, "document.getElementById('t-host')")
+    _feed(live, MESH[7:])
+    live.settle(1.2)
+    assert live.evaluate("document.getElementById('t-host').scrollTop") == 0
+    # put away and opened again: it follows the run again
+    live.evaluate("document.getElementById('t-host').style.display = 'none'")
+    live.settle(0.3)
+    live.evaluate("document.getElementById('t-host').style.display = ''")
+    live.settle(0.3)
+    at = _glide(live, "opened again")
+    assert at["at"] > 0, at
+    assert_clean(live, "the pipeline keeping the step at work in view")
+
+
+def test_a_list_the_user_opened_is_not_taken_away(live):
+    many = [e for i in range(1, 8) for e in (
+        _rp(60 + i, "repairing", "", problem_type="close_faces", problem_index=i, problem_total=9),
+        _rp(60 + i + .5, "repairing", "", problem_type="close_faces", problem_index=i, problem_total=9, result="fixed"))]
+    _open(live, [*REPAIR[:2], _rp(60, "checking", "Found 9 problems to fix", problem_total=9), *many,
+                 _rp(70, "repairing", "", problem_type="close_faces", problem_index=8, problem_total=9)])
+    _short(live)
+    _glide(live, "in the repair")
+    live.evaluate("document.querySelector('#t-host [data-box=repair] .wpl-more').click()")
+    at = live.evaluate("document.getElementById('t-host').scrollTop")
+    live.evaluate("window.__view.follow()")
+    live.settle(0.8)
+    assert live.evaluate("document.getElementById('t-host').scrollTop") == at
+    assert_clean(live, "a list opened in the repair's box")
+
+
 RECORD = {"choice": "meshing", "ran": True, "outcome": "partly_repaired", "needs_review": False, "applied": True,
           "max_change_mm": 0.0421, "seconds": 227, "counts": {"found": 3, "fixed": 2, "not_fixed": 0, "left_as_is": 1},
           "problems": [{"id": "p1", "type": "close_faces", "status": "fixed", "change_mm": 0.0421, "reason_text": ""},
@@ -297,6 +369,22 @@ def test_in_the_workspace_a_running_build_follows_the_run_and_a_finished_one_sho
     live.wait_for(f"/3 of 3 problems/.test({pane}.querySelector('[data-box=repair] .wpl-now p').textContent)",
                   what="the line the run box says")
     live.wait_for(f"{pane}.querySelector('[data-box=cad] .wpl-engine')?.textContent === 'seat_belt.step'", what="the file")
+
+    # in the workspace's own window: scrolled by hand it stays, and opened again it is back at the step at work
+    live.evaluate(f"{pane}.style.maxHeight = '260px'")
+    top = f"{pane}.querySelector('.wpl').scrollTop"
+    live.wait_for(f"{top} > 0", what="the repair brought into view")
+    # ... even while the window is still gliding there
+    _wheel_up(live, f"{pane}.querySelector('.wpl')")
+    live.settle(1.6)
+    assert live.evaluate(top) == 0, live.evaluate(f"[{top}, {pane}.querySelector('.wpl').scrollHeight, "
+                                                  f"{pane}.querySelector('.wpl').clientHeight]")
+    live.evaluate("window.__reg.openWindow('viewer', {})")
+    live.wait_for(f"{pane}.hidden", what="the pipeline put away")
+    live.settle(0.3)
+    live.evaluate("window.__reg.openWindow('pipeline', {builds: [13]})")
+    live.wait_for(f"{top} > 0", what="the repair in view again")
+    live.evaluate(f"{pane}.style.maxHeight = ''")
 
     live.evaluate("window.__reg.openWindow('pipeline', {builds: [14]})")
     live.wait_for(f"!!{pane}.querySelector('.wpl-compare')", timeout=20, what="the before and after button")
