@@ -13,6 +13,7 @@
  */
 import { esc, fmtBytes } from "../core/format.js";
 import { getSurface } from "../api/endpoints.js";
+import { attachWorkspace } from "./ws_viewer.js";
 import { headers } from "../api/client.js";
 import { acceptMesh } from "./dispute.js";
 import { bindMeshPick } from "./mesh_pick.js";
@@ -126,7 +127,7 @@ const upStore = (job) => upScope(job, getState.runOrigin(job));
 
 /* A REVISED MESH TAKES THE OLD ONE'S PLACE: each open view lends its camera, and the run that
    revised it opens on that camera, the old view going as it opens (openViewer opts.replaces). */
-const _views={},_carried={},_openOpts={};
+const _views={},_carried={},_openOpts={},_wsOpts={};
 // RESULT-7: the solver each open result is checked against ("": the run's own limits)
 const _checks={};
 /** The camera of the open view of `job`, or null. */
@@ -311,6 +312,10 @@ export async function openViewer(job,anchorEl,opts){
   // lazy: fetch + init only once the panel is actually on screen - until
   // then (and while fetching) the viewport shows the loading screen
   const start=async()=>{
+    // A BUILD WITH NO MESH TO SHOW (still building, or not delivered: its mesh was not kept): the canvas says so in
+    // words, and nothing is fetched
+    if(opts.noMesh){const l=document.getElementById('v-load-'+job);if(l)l.innerHTML=`<div>${esc(opts.noMesh)}</div>`;
+      const st=document.getElementById('v-status-'+job);if(st)st.textContent='';return;}
     try{
       await loadVtk();
       // policy values come from the backend (single source of truth in settings, served by
@@ -318,7 +323,12 @@ export async function openViewer(job,anchorEl,opts){
       const uiCfg={...VIEWER_FALLBACK};
       const cr=await fetch('/api/v1/client-config',{headers:headers()}).catch(()=>null);
       if(cr&&cr.ok)Object.assign(uiCfg,(await cr.json()).viewer||{});
-      const surf=await getSurface(job);
+      // a build of the workspace reads its own surface through api/workspace.js (opts.loadSurface: buildSurface)
+      const surf=opts.loadSurface?await opts.loadSurface():await getSurface(job);
+      if(!surf)throw new Error('surface 404');
+      // another result took this one's place while it loaded (a build picked from the list): nothing left to draw into
+      if(!box.isConnected)return;
+      _wsOpts[job]={sid:opts.sid||null,build:opts.build==null?null:opts.build};
       initViewer(job,surf,uiCfg);
       fillResult(surf);
       document.getElementById('v-load-'+job)?.remove();
@@ -329,10 +339,12 @@ export async function openViewer(job,anchorEl,opts){
       // and the owner-scoped 404 hint below had never once reached a user. The figures belong
       // to the SUCCESS path and are rendered by initViewer, which is where the copy that works
       // has always been.
+      if(!box.isConnected)return;
       const l=document.getElementById('v-load-'+job);
       if(l)l.innerHTML='<div>The 3D view could not load</div>';
       // PLAIN WORDS, never a status code; and with no view there is nothing to mark or pick on
-      document.getElementById('v-status-'+job).textContent=String(e.message).includes('404')
+      const vst=document.getElementById('v-status-'+job);
+      if(vst)vst.textContent=String(e.message).includes('404')
         ? 'The 3D view could not load. This run may belong to another account.'
         : 'The 3D view could not load. The downloads have the full mesh.';}};
   const io=new IntersectionObserver(es=>{
@@ -2130,6 +2142,19 @@ function initViewer(job,surf,uiCfg){
         else if(v!==activeMetric)heatApi.set(v);});
       onMetric=m=>{colourBox.querySelectorAll('[data-colour]').forEach(b=>{
         b.setAttribute('aria-pressed',String(b.dataset.colour===(m||'part')));});};}
+
+    /* THE WORKSPACE'S VIEW OF THIS VIEWER (workspace/registry: onViewer, registerColourBy, viewer/ws_viewer.js): the
+       Colour by rows packages registered join both lists, and every onViewer listener gets this viewer's viewerApi.
+       The built-in measures above are untouched; with no package nothing is added. */
+    attachWorkspace({job,surf,host,entries,rw,cam,colourBox,opts:_wsOpts[job]||{},
+      metrics:()=>heatApi?heatApi.metrics.map(x=>x[0]):[],activeMetric:()=>activeMetric,
+      setMetric:m=>{if(heatApi)heatApi.set(m);},sceneBg:()=>sceneBg,
+      setCamera:c=>{_clamping=true;
+        try{cam.setParallelProjection(!!c.parallel);cam.setFocalPoint(...c.focal);cam.setPosition(...c.position);
+          cam.setViewUp(...c.up);if(c.angle)cam.setViewAngle(c.angle);if(c.scale)cam.setParallelScale(c.scale);}
+        finally{_clamping=false;}
+        clampCam();canvas.touched=true;ren.resetCameraClippingRange();rw.render();},
+      chainMetric:fn=>{const prev=onMetric;onMetric=m=>{try{fn(m);}catch(e){console.warn('colour by',e);}if(prev)prev(m);};}});
 
     /* MEASURE: two clicks on the part draw a thin line between the points, a dot at each end and
        the distance beside it, in the mesh's own unit. A third click starts again. It changes

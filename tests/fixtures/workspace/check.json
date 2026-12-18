@@ -1,0 +1,2 @@
+{"name": "Cells", "field": "cells", "op": "<=", "limit": 20000000, "value": 3400000,
+ "result": "passed", "measure": null}
