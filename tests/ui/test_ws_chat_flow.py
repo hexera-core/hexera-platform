@@ -280,3 +280,29 @@ def _plot_cards(page):
     if FEATURE_SHOTS:
         _shots(page, "flow_plot")
 
+
+def test_the_chats_fills_are_see_through_and_match_the_solid_look(page, base_url):
+    """The see-through chat (01, Areen's 28.webp): the user's bubble, a card, the question card and the folded steps
+    are lifts of the text colour, not solid fills, so a part drawn under the chat shows through them; over the solid
+    chat (#0c0c0c) they still read as the old --surface-raised (#1c1c1b) and --surface-1 (#111110)."""
+    _open(page, base_url)
+    got = page.evaluate("""(() => {
+      const cc = document.getElementById('cc');
+      const fold = document.createElement('details'); fold.className = 'wsx-steps wsx-fold';
+      fold.innerHTML = '<summary>Looked at the part</summary>'; const host = document.createElement('div');
+      host.className = 'im assistant'; host.appendChild(fold); cc.appendChild(host);
+      const rgba = (s) => { const m = s.match(/color\\(srgb ([\\d.]+) ([\\d.]+) ([\\d.]+)(?: \\/ ([\\d.]+))?\\)/);
+        if (m) return [+m[1] * 255, +m[2] * 255, +m[3] * 255, m[4] == null ? 1 : +m[4]];
+        const n = s.match(/[\\d.]+/g).map(Number); return [n[0], n[1], n[2], n[3] == null ? 1 : n[3]]; };
+      const over = (c, bg) => c.slice(0, 3).map((v, i) => Math.round(bg[i] + (v - bg[i]) * c[3]));
+      const look = (sel) => { const e = document.querySelector(sel); if (!e) return null;
+        const c = rgba(getComputedStyle(e).backgroundColor); return { alpha: c[3], solid: over(c, [12, 12, 12]) }; };
+      const out = { bubble: look('#cc .im.user .bub'), card: look('#cc .im-card:has(> .wsx-card)'),
+                    asked: look('#cc .wsx-asked'), fold: look('#cc .wsx-fold > summary') };
+      host.remove(); return out; })()""")
+    old = {"bubble": (28, 28, 27), "card": (17, 17, 16), "asked": (17, 17, 16), "fold": (17, 17, 16)}
+    for what, want in old.items():
+        assert got[what] is not None, f"no {what} on the page"
+        assert got[what]["alpha"] < 0.2, (what, got[what])
+        assert all(abs(a - b) <= 2 for a, b in zip(got[what]["solid"], want)), (what, got[what], want)
+
