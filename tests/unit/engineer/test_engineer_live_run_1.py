@@ -36,8 +36,9 @@ def _brief_of(monkeypatch, session, *, offered: bool):
     monkeypatch.setattr(chat, "build_brief", lambda s, **k: {"purpose": "structural"} if s.request_txt else None)
     monkeypatch.setattr(EC, "applies", lambda s: True)
     monkeypatch.setattr(EC, "plan_of", lambda sid: "Holes 0.6 -> 1.2 mm, plate 2 -> 4 mm")
-    monkeypatch.setattr(EC, "proceed_offered", lambda sid: offered)
-    return asyncio.run(chat._brief(session, "u1"))
+    # (the part's live card: what offers Proceed since 18 Dec, put up by Opus's turn and started by its button)
+    card = {"kind": "plan", "state": "waiting", "can_approve": True} if offered else None
+    return asyncio.run(chat._brief(session, "u1", card))
 
 
 # ---------------------------------------------------------------------------------------- 2. Proceed after a change
@@ -50,7 +51,7 @@ def test_a_change_plan_offers_proceed_once_the_run_cleared_the_request(monkeypat
     # live run 2: after the first run request_txt is "" and build_brief has no card - Proceed never came back
     got = _brief_of(monkeypatch, _session(job_id=None), offered=True)
     assert got["proceed_ask"] and got["mesh_plan"]["engineer"]
-    first = _brief_of(monkeypatch, _session(job_id=None, request_txt="mesh it"), offered=False)
+    first = _brief_of(monkeypatch, _session(job_id=None, request_txt="mesh it"), offered=True)
     assert first["proceed_ask"]                                       # the first plan, before any run
 
 
@@ -68,20 +69,10 @@ def test_the_history_never_serves_the_old_card_on_the_engineers_session(monkeypa
 
 def test_an_answer_with_no_plan_to_build_offers_no_proceed_after_a_run(monkeypatch):
     assert "proceed_ask" not in _brief_of(monkeypatch, _session(), offered=False)
-    # a run going (the approval used) never offers it, whatever the reply said
-    from meshpipeline.agents.intake import approval as ap
-    going = _session(intake_gate={"approval": {"payload": {"x": 1}, "status": ap.DISPATCHED}})
-    assert "proceed_ask" not in _brief_of(monkeypatch, going, offered=True)
-
-
-def test_the_reply_slot_offers_proceed_only_once_answered_with_a_plan(monkeypatch):
-    from meshpipeline.application import engineer_chat as EC
-    monkeypatch.setattr(EC, "owed", lambda sid: {"status": "done", "proceed": True})
-    assert EC.proceed_offered(SID)
-    monkeypatch.setattr(EC, "owed", lambda sid: {"status": "thinking", "proceed": True})
-    assert not EC.proceed_offered(SID)
-    monkeypatch.setattr(EC, "owed", lambda sid: {"status": "done"})
-    assert not EC.proceed_offered(SID)
+    # a card whose Proceed was pressed (its run is going) offers it no more
+    from meshpipeline.api.v1 import chat
+    assert "proceed_ask" not in asyncio.run(chat._brief(_session(), "u1", {"kind": "plan", "state": "approved",
+                                                                            "can_approve": False}))
 
 
 def test_the_record_holds_a_plan_to_build_until_a_mesh_is_delivered(tmp_path):

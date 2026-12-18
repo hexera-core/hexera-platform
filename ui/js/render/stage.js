@@ -385,6 +385,17 @@ export const Stage = {
     goBtn.onclick=()=>{if(goBtn.disabled||!go)return;goBtn.disabled=true;go();};
     this._pbLine();},
 
+  /* A CHANGE TO A DELIVERED MESH WAITS ON THE LIVE CARD (kind "change"): the same bar, with what it says and its one
+     Proceed - until the chat draws the live card itself. Any other card leaves the bar to the plan. */
+  changeBar(card,go){
+    const on=!!(card&&card.kind==='change'&&card.state==='waiting');
+    const bar=document.getElementById('plan-bar');
+    if(!on){if(bar&&bar.dataset.card==='change')bar.remove();return;}
+    this._planBar(true,card.can_approve?go:null);
+    const b=document.getElementById('plan-bar');b.dataset.card='change';
+    const what=(card.rows||[]).slice(0,3).map(([k,v])=>`${k}: ${v}`).join(' · ');
+    b.querySelector('.pb-hint').textContent=card.can_approve?`${card.title}${what?' - '+what:''}`:(card.missing||card.title);},
+
   // the bar's line: "Reading…" while what was typed is read, else one quiet hint (the list stays hidden: no checklist)
   _pbLine(){
     const bar=document.getElementById('plan-bar');if(!bar)return;

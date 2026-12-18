@@ -49,19 +49,16 @@ async def test_propose_sends_the_version_card_and_saves_nothing(env):
     assert env.records.versions == {}
 
 
-async def test_make_version_without_proceed_saves_nothing(env):
+async def test_the_card_holds_the_version_and_only_its_press_saves_it(env):
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.application import version_service as VS
+    from meshpipeline.contracts import start_gate
     pid = await _propose(env)
-    for ctx in ({}, {"version": "vp_someone_else"}, {"study": pid}, {"build": 14}):
-        got = await env.T.make_version(env.session(context=ctx), {"proposal": pid})
-        assert "has not pressed Proceed" in got["error"]
-    assert env.records.versions == {} and env.label(14) is None
-
-
-async def test_make_version_after_proceed_saves_it(env):
-    pid = await _propose(env)
-    got = await env.T.make_version(env.session(context={"version": pid}), {"proposal": pid})
-    assert got["saved"] == "Wing v1.2" and got["version"]["latest"]
-    assert len(env.records.versions) == 1 and env.label(14) == "Wing v1.2"
+    row = CR.front(SID)
+    assert (row["kind"], row["ref"], row["state"]) == ("version", pid, CR.WAITING)
+    with start_gate.pressed(start_gate.CARD, session_id=SID, card_id=row["id"], revision=1, kind="version", ref=pid):
+        v = await VS.make(SID, pid)
+    assert v["latest"] and len(env.records.versions) == 1 and env.label(14) == "Wing v1.2"
 
 
 async def test_a_refusal_is_words_not_an_exception(env):
@@ -71,15 +68,23 @@ async def test_a_refusal_is_words_not_an_exception(env):
     assert "major.minor" in got["error"]
 
 
-async def test_start_family_needs_proceed_on_that_family(env):
+async def test_a_family_goes_on_the_card_and_starts_nothing(env):
+    from meshpipeline.application import card_rule as CR
     got = await env.T.propose_family(env.session(), {"base_build": 14, "ratio": 1.3, "name": "Wing",
                                                    "commands": [{"op": "size", "mm": 4.0}]})
-    study = got["study"]
-    assert env.cards[-1][1]["kind"] == "family"
-    refused = await env.T.start_family(env.session(context={"version": study}), {"study": study})
-    assert "has not pressed Proceed" in refused["error"] and env.studies.rounds == {}
-    ok = await env.T.start_family(env.session(context={"study": study}), {"study": study})
-    assert set(ok["started"]) == {"coarse", "medium", "fine"}
+    assert env.cards[-1][1]["kind"] == "family" and env.studies.rounds == {}
+    assert CR.front(SID)["ref"] == got["study"] and "Proceed" in got["next"]
+    # on a fresh part too: Opus's own plan, no base build asked for (Areen, 18 Dec)
+    fresh = await env.T.propose_family(env.session(), {"ratio": 1.4, "name": "Bracket", "cells": 900_000,
+                                                     "commands": [{"op": "size", "mm": 4.0}]})
+    assert [r[0] for r in fresh["rows"]][:4] == ["Coarse", "Medium", "Fine", "Ratio"] and env.studies.rounds == {}
+
+
+async def test_fix_family_builds_nothing_before_the_press(env):
+    got = await env.T.propose_family(env.session(), {"ratio": 1.4, "name": "Bracket", "cells": 900_000,
+                                                   "commands": [{"op": "size", "mm": 4.0}]})
+    no = await env.T.fix_family(env.session(), {"study": got["study"], "roles": ["fine"], "why": "x"})
+    assert "error" in no and env.studies.rounds == {}
 
 
 def test_compute_gci_from_the_users_numbers_and_cell_counts(env):
@@ -115,8 +120,10 @@ async def test_study_ended_inside_a_running_loop_runs_on_its_own_thread(env):
 
 
 def test_the_tools_and_hooks_are_registered(env):
-    names = {"propose_version", "make_version", "propose_family", "start_family", "compute_gci"}
+    names = {"propose_version", "propose_family", "fix_family", "compute_gci"}
     reg = env.T.R
+    # nothing Opus holds saves a version or starts a family: only the card's press does
+    assert not {"make_version", "start_family"} & {spec["function"]["name"] for spec in reg.tools("lead")}
     assert all(reg.registered(n) is not None for n in names)
     assert all(reg.registered(n).roles == frozenset({"lead"}) for n in names)
     assert names <= {spec["function"]["name"] for spec in reg.tools("lead")}

@@ -1,41 +1,50 @@
-# Responsibility: ONE CARD, THEN WAIT (Areen, 18 Dec): which card of a part waits for the user's approval, what a new
-#   card replaces, and whether this turn approves a card - for every kind: Single mesh (the engineer's plan), Mesh
-#   family, Study and Version.
-# Owns: the part's front card record (one small object beside the engineer's reply slot), the kind words every card's
-#   title starts with, the "Replaced" push of an older card, and the approval test the start tools call.
-# Boundaries: every choice is Opus's (what card to put up, whether the user's words are a clear yes); code keeps the
-#   record and refuses what the record does not allow. Never raises out of a read: an unreadable record is no record
-#   and the old behaviour stands. A replaced study or family is stopped through the study engine (package 04).
-# Collaborates with: application/study_lead.py (studies, turn words), application/engineer_chat.py (the plan's reply),
-#   engineer/ws_registry.py (emit_card), agents/intake/message.py and api/v1/chat.py (the plan's Proceed withdrawn).
-"""ONE CARD WAITS.
+# Responsibility: ONE LIVE CARD PER PART (Areen, 18 Dec): the card that says what will be built - Single mesh, Mesh
+#   family, Study, Version, a change to a delivered mesh - its id and its revision, and the one way it is approved: its
+#   own Proceed button.
+# Owns: the part's card record (one small object beside the engineer's reply slot), the kind words every card's title
+#   starts with, the claim a press makes on one revision of it, and the push of an older card it replaced.
+# Boundaries: what goes on the card is Opus's choice (or the plan step's, on the older routes); code keeps the record and
+#   its revisions. It reads no approval out of words: nothing the user types starts anything. It starts nothing itself
+#   (application/card_press.py does, under contracts/start_gate). Never raises out of a read: an unreadable record is
+#   no card. A study or family replaced before it started is stopped through the study engine (package 04).
+# Collaborates with: application/card_press.py (the press), application/study_lead.py and application/version_service.py
+#   (their cards), application/engineer_chat.py (the plan's reply), application/engineer_followup.py (a change sent during
+#   a run), engineer/ws_registry.py (emit_card), agents/intake/message.py and api/v1/chat.py.
+"""ONE LIVE CARD, STARTED ONLY BY ITS BUTTON.
 
-Once the user wants meshing, Opus puts ONE card in the chat that says plainly what will run, then waits. A newer card
-replaces the older one: the older shows "Replaced", greyed, with no button, and can never start. Only the card in front
-can start, on its Proceed button or on words Opus judged a clear yes (passed to the start tool as `said`, and found in
-the user's own message of this turn).
+The card is kept as {"id", "revision", "kind", "ref", "title", "rows", "finger", "state", ...}. Every message that changes
+the plan changes the same card: the id stays, the revision goes up by one, whatever its new kind. A message that changes
+nothing leaves it as it is. Once a card was approved, the next plan is a new card.
 
-The front card is kept as {"kind", "ref", "title", "at", "state"}: state "waiting" until it starts, then "approved".
-With no record (a part from before this rule, or the intake's first plan) the engineer's plan is the card in front.
+A press carries the id and the revision the user saw. claim() takes exactly that revision, once; an older one is refused
+and the current card shown.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 #: every card's title starts with its kind's words
-KIND_WORDS = {"plan": "Single mesh", "family": "Mesh family", "study": "Study", "version": "Version"}
-#: the context key the card's Proceed button sends (contract 8.3); the plan's Proceed is the message authority's own
-CONTEXT_KEY = {"plan": "", "family": "study", "study": "study", "version": "version"}
-#: the object the front card is kept in, beside the engineer's reply slot
+KIND_WORDS = {"plan": "Single mesh", "family": "Mesh family", "study": "Study", "version": "Version",
+              "change": "Change"}
+#: the object the card is kept in, beside the engineer's reply slot
 FRONT = "front_card.json"
-#: the words a turn nobody typed carries (study_lead.WAKE_TEXT / ENDED_TEXT): never the user's approval
+#: the words a turn nobody typed carries (study_lead.WAKE_TEXT / ENDED_TEXT): never the user's own
 NOT_TYPED = "not typed by the user"
-WAITING, APPROVED = "waiting", "approved"
+#: where a card stands: waits for its Proceed; a press is starting it; approved; taken back (the part check opened again)
+WAITING, STARTING, APPROVED, WITHDRAWN = "waiting", "starting", "approved", "withdrawn"
+#: how long a press may take to start its work before the card can be pressed again (its request died on the way)
+STARTING_S = 120.0
+#: a card's one button
+BUTTON = "Proceed"
+#: what Opus is told of a go said in words, on every tool and in its prompt
+PRESS_ONLY = "only the Proceed button on the card starts it: say so in one short line"
 
 
 def title(kind: str, rest: str = "") -> str:
@@ -43,6 +52,11 @@ def title(kind: str, rest: str = "") -> str:
     head = KIND_WORDS.get(kind, kind.title())
     rest = str(rest or "").strip()
     return f"{head} · {rest}" if rest else head
+
+
+def finger(*what: Any) -> str:
+    """A short mark of what a card says, so the same plan told twice is the same revision."""
+    return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:20]
 
 
 # ------------------------------------------------------------------------------------------------------ the record
@@ -55,15 +69,21 @@ def _read(session_id: str, name: str) -> dict[str, Any] | None:
     try:
         from meshpipeline.contracts.object_storage import get_object_store
         got = json.loads(get_object_store().get_bytes(object_key=_key(session_id, name)))
-    except Exception:  # noqa: BLE001 - no record: the old behaviour stands
+    except Exception:  # noqa: BLE001 - no record
         return None
     return got if isinstance(got, dict) else None
 
 
 def front(session_id: str) -> dict[str, Any] | None:
-    """The part's front card, None when none is recorded or the record cannot be read."""
+    """The part's card record, None when there is none or it cannot be read."""
     got = _read(session_id, FRONT)
-    return got if got and got.get("kind") else None
+    if not got or not got.get("kind"):
+        return None
+    if not got.get("id"):
+        # (a card put up before cards had an id, 18 Dec: it is this part's first one)
+        got = {"id": "c_" + finger(session_id, got.get("kind"), got.get("ref"), got.get("at"))[:12], "revision": 1,
+               "rows": [], **got}
+    return got
 
 
 def _write(session_id: str, row: dict[str, Any], name: str = FRONT) -> bool:
@@ -74,12 +94,12 @@ def _write(session_id: str, row: dict[str, Any], name: str = FRONT) -> bool:
         from meshpipeline.contracts.object_storage import get_object_store
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / name
-            p.write_text(json.dumps(row), encoding="utf-8")
+            p.write_text(json.dumps(row, default=str), encoding="utf-8")
             get_object_store().upload_file(local_path=p, object_key=_key(session_id, name),
                                            content_type="application/json")
         return True
-    except Exception:  # noqa: BLE001 - said in the log; the card itself is already in the chat
-        logger.warning("card rule: the front card was not kept - session=%s", session_id, exc_info=True)
+    except Exception:  # noqa: BLE001 - said in the log
+        logger.warning("card rule: %s was not kept - session=%s", name, session_id, exc_info=True)
         return False
 
 
@@ -87,19 +107,30 @@ def _same(row: dict[str, Any] | None, kind: str, ref: Any) -> bool:
     return bool(row) and row.get("kind") == kind and str(row.get("ref") or "") == str(ref or "")
 
 
+def waiting(session_id: str, kind: str | None = None, ref: Any = None) -> bool:
+    """Whether a card waits for its Proceed (this one, when `kind` is given)."""
+    row = front(session_id)
+    return row is not None and row.get("state") in (WAITING, STARTING) and (kind is None or _same(row, kind, ref))
+
+
 # --------------------------------------------------------------------------------------------------- a card goes up
-def put_up(session_id: str, kind: str, ref: Any, card_title: str) -> list[dict[str, Any]]:
-    """A NEW CARD WAITS; every older one is replaced. The older card in front (or, with no record, the engineer's
-    plan when it gave one) is pushed as Replaced; a study or family still waiting for its Proceed is stopped. Returns
-    the replaced cards."""
+def put_up(session_id: str, kind: str, ref: Any, card_title: str, *, rows: Any = (), what: str = "",
+           data: dict[str, Any] | None = None, turn: str = "") -> list[dict[str, Any]]:
+    """WHAT WILL BE BUILT IS NOW THIS. The card that waits is changed in place: same id, the next revision; with none
+    waiting (none yet, or the last was approved) a new card goes up. The same content again changes nothing. `what`: the
+    mark of its content (finger), when its rows do not say all of it; `data`: what its press needs to start exactly
+    this; `turn`: the reply that put it up. Returns the older studies, families or versions it replaced."""
     sid = str(session_id)
+    rows = [[str(x) for x in r] for r in rows or () if isinstance(r, list | tuple) and len(r) == 2]
+    mark = finger(kind, ref, card_title, rows, what)
     prev = front(sid)
-    replaced: list[dict[str, Any]] = []
-    if prev is not None:
-        if prev.get("state") == WAITING and not _same(prev, kind, ref):
-            replaced.append(prev)
-    elif kind != "plan" and _plan_given(sid):
-        replaced.append({"kind": "plan", "ref": None, "title": title("plan")})
+    live = prev is not None and prev.get("state") in (WAITING, WITHDRAWN)
+    if prev is not None and prev.get("state") == WAITING and prev.get("finger") == mark:
+        if turn and prev.get("turn") != turn or data is not None and prev.get("data") != data:
+            _write(sid, {**prev, "turn": turn or prev.get("turn"), **({"data": data} if data is not None else {})})
+        return []
+    replaced = [prev] if prev is not None and prev.get("state") == WAITING and not _same(prev, kind, ref) \
+        and prev.get("kind") != "plan" else []
     for st in _waiting_studies(sid):
         k = "family" if st.get("kind") == "family" else "study"
         if _same({"kind": k, "ref": st.get("id")}, kind, ref):
@@ -107,28 +138,20 @@ def put_up(session_id: str, kind: str, ref: Any, card_title: str) -> list[dict[s
         _retire(st)
         if not any(_same(r, k, st.get("id")) for r in replaced):
             replaced.append({"kind": k, "ref": st.get("id"), "title": title(k, st.get("name") or "")})
-    _write(sid, {"kind": kind, "ref": ref, "title": card_title, "at": time.time(), "state": WAITING})
+    now = time.time()
+    row = {"id": prev["id"] if live else f"c_{uuid.uuid4().hex[:12]}",
+           "revision": int(prev.get("revision") or 1) + 1 if live else 1,
+           "kind": kind, "ref": ref, "title": card_title, "rows": rows, "finger": mark, "state": WAITING, "at": now,
+           "turn": turn, "data": dict(data or {}),
+           # (the last plan of Opus's that was on the card: the same plan still kept in its record is not a new one)
+           "last_plan": what if kind == "plan" else (prev or {}).get("last_plan") or ""}
+    _write(sid, row)
     for r in replaced:
         _push_replaced(sid, r)
-    if replaced:
-        logger.info("card rule: %s card up, replaced %s - session=%s", kind,
-                    [f"{r.get('kind')}:{r.get('ref')}" for r in replaced], sid)
+    push_changed(sid)
+    logger.info("card rule: card %s revision %s is %s, in place of %s - session=%s", row["id"], row["revision"], kind,
+                [f"{r.get('kind')}:{r.get('ref')}" for r in replaced] or "nothing", sid)
     return replaced
-
-
-def started(session_id: str, kind: str, ref: Any) -> None:
-    """The front card was approved and started: nothing waits now."""
-    row = front(session_id)
-    if _same(row, kind, ref) and row.get("state") != APPROVED:
-        _write(session_id, {**row, "state": APPROVED, "approved_at": time.time()})
-
-
-def _plan_given(session_id: str) -> bool:
-    try:
-        from meshpipeline.application import engineer_chat as EC
-        return bool(EC.plan_of(session_id)) or bool(EC.proceed_offered(session_id))
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def _waiting_studies(session_id: str) -> list[dict[str, Any]]:
@@ -146,7 +169,7 @@ def _retire(study: dict[str, Any]) -> None:
     from meshpipeline.application import study_lead as LEAD
     try:
         LEAD.retire(str(study.get("id")))
-    except Exception:  # noqa: BLE001 - one card never ends a turn; it can still never start (not in front)
+    except Exception:  # noqa: BLE001 - it can still never start: only the card in front is pressed
         logger.warning("card rule: study %s was not stopped", study.get("id"), exc_info=True)
 
 
@@ -156,117 +179,111 @@ def _push_replaced(session_id: str, card: dict[str, Any]) -> None:
         WR.emit_card(session_id, {"kind": card.get("kind"), "ref": card.get("ref"),
                                   "title": str(card.get("title") or title(str(card.get("kind")))),
                                   "rows": [], "more": 0, "buttons": [], "state": "replaced"})
-    except Exception:  # noqa: BLE001 - the record already says it is replaced: it can never start
+    except Exception:  # noqa: BLE001 - the record already says which card is in front
         logger.warning("card rule: the Replaced push failed - session=%s", session_id, exc_info=True)
 
 
-# ------------------------------------------------------------------------------------------------ the plan's Proceed
-def holds_plan(session_id: str) -> str:
-    """WHY THE OLD MESH PLAN'S PROCEED IS WITHDRAWN, "" when it is not: another kind of card is in front (waiting, or
-    started after it replaced the plan), or a study of the part runs. Then every "Proceed" or "go" is Opus's to read."""
-    row = front(session_id)
-    if row is not None and row.get("kind") != "plan":
-        return f"{row.get('kind')} card {row.get('ref')}"
+def push_changed(session_id: str) -> None:
+    """The page watching this part is told its card changed: it reads the card again (GET /chat/card)."""
     try:
-        from meshpipeline.application import study_lead as LEAD
-        held = LEAD.card_waits(session_id)
-    except Exception:  # noqa: BLE001
-        held = None
-    return f"study {held} open" if held else ""
+        from meshpipeline.contracts import chat_push
+        row = front(session_id) or {}
+        chat_push.publish_event(str(session_id), chat_push.LIVE_CARD, {"live_card": {
+            "id": row.get("id"), "revision": row.get("revision"), "state": row.get("state")}})
+    except Exception:  # noqa: BLE001 - the page reads the card with every answer and on load
+        logger.info("card rule: the card's push failed - session=%s", session_id, exc_info=True)
 
 
-def plan_replaced(session_id: str) -> bool:
-    """The plan card was replaced by another kind of card and has not been put up again."""
+def withdraw(session_id: str) -> None:
+    """THE PART CHECK OPENED AGAIN, or the plan was taken back: what the card said is for the part as it was. Nothing can
+    be pressed until a new plan is on it; a waiting study is stopped."""
+    sid = str(session_id)
+    row = front(sid)
+    for st in _waiting_studies(sid):
+        _retire(st)
+        _push_replaced(sid, {"kind": "family" if st.get("kind") == "family" else "study", "ref": st.get("id"),
+                             "title": title("family" if st.get("kind") == "family" else "study", st.get("name") or "")})
+    if row is not None and row.get("state") in (WAITING, STARTING):
+        _write(sid, {**row, "state": WITHDRAWN})
+        push_changed(sid)
+
+
+# ------------------------------------------------------------------------------------------------------ the press
+#: what claim() found
+OK, AGAIN, OLD, BUSY, NONE = "ok", "again", "old", "busy", "none"
+
+
+def claim(session_id: str, card_id: str, revision: int) -> tuple[str, dict[str, Any] | None]:
+    """ONE PRESS TAKES ONE REVISION, ONCE (the caller holds the session's row lock): OK - it is the card in front and
+    is marked starting; AGAIN - this very revision was approved already (a second click, a lost answer); BUSY - a press is
+    starting it now; OLD - the card has changed since; NONE - no card waits. With the card as it stands."""
     row = front(session_id)
-    return row is not None and row.get("kind") != "plan"
+    if row is None or row.get("state") == WITHDRAWN:
+        return NONE, None
+    mine = str(row.get("id")) == str(card_id) and int(row.get("revision") or 0) == int(revision or 0)
+    if row.get("state") == APPROVED:
+        return (AGAIN if mine else OLD), row
+    if not mine:
+        return OLD, row
+    if row.get("state") == STARTING and time.time() - float(row.get("pressed_at") or 0.0) < STARTING_S:
+        return BUSY, row
+    row = {**row, "state": STARTING, "pressed_at": time.time()}
+    return (OK, row) if _write(session_id, row) else (BUSY, row)
 
 
-def plan_after_turn(session_id: str, turn_started: float | None) -> bool:
-    """OPUS'S NEW PLAN REPLACES AN OLDER CARD: its reply left a plan to build (a Single mesh card) and the card in
-    front went up before this turn began. True when the plan is now in front (the caller offers it again). A card that
-    went up during this turn is the newer one: the plan's flag is then not taken."""
+def started(session_id: str, card_id: str, what: dict[str, Any]) -> dict[str, Any] | None:
+    """The pressed card's work has started: it is approved, with what it started ({"job_id"} or {"study_id"} ...)."""
     row = front(session_id)
-    if row is None or row.get("kind") == "plan":
-        return False
-    if turn_started is not None and float(row.get("at") or 0.0) >= float(turn_started):
-        return False
-    put_up(session_id, "plan", None, title("plan"))
-    return True
+    if row is None or str(row.get("id")) != str(card_id):
+        return row
+    row = {**row, "state": APPROVED, "approved_at": time.time(), "started": dict(what or {})}
+    _write(session_id, row)
+    push_changed(session_id)
+    return row
 
 
-# --------------------------------------------------------------------------------------------------- the approval
+def not_started(session_id: str, card_id: str) -> None:
+    """The press started nothing (refused, or it failed): the card waits again, as it was."""
+    row = front(session_id)
+    if row is not None and str(row.get("id")) == str(card_id) and row.get("state") == STARTING:
+        _write(session_id, {**{k: v for k, v in row.items() if k != "pressed_at"}, "state": WAITING})
+
+
+def shown(row: dict[str, Any] | None, *, missing: str = "") -> dict[str, Any] | None:
+    """The card as the page draws it (contracts/workspace.LiveCard). None when there is none to show."""
+    if row is None or row.get("state") == WITHDRAWN:
+        return None
+    approved = row.get("state") == APPROVED
+    return {"id": str(row.get("id")), "revision": int(row.get("revision") or 1), "kind": row.get("kind"),
+            "ref": row.get("ref"), "title": str(row.get("title") or title(str(row.get("kind")))),
+            "rows": list(row.get("rows") or []), "state": APPROVED if approved else WAITING,
+            "can_approve": not approved and not missing, "missing": "" if approved else missing, "button": BUTTON,
+            "started": {"job_id": (row.get("started") or {}).get("job_id"),
+                        "study_id": (row.get("started") or {}).get("study_id")} if approved else None}
+
+
+def said_to_opus(session_id: str) -> str:
+    """THE CARD AS OPUS IS TOLD OF IT in every turn: what is on it, whether it waits, and that only its button starts
+    it. "" with no card."""
+    row = front(session_id)
+    if row is None or row.get("state") == WITHDRAWN:
+        return ""
+    name = f"“{row.get('title')}” (revision {row.get('revision')})"
+    if row.get("state") == APPROVED:
+        return f"THE CARD: {name} was approved with its Proceed button and has started. The next plan is a new card."
+    rows = "; ".join(f"{a}: {b}" for a, b in row.get("rows") or [])
+    return (f"THE CARD IN FRONT, not started: {name}{'. ' + rows if rows else ''}. It starts only when the user presses "
+            "Proceed on it. If this message says go in words, change nothing and answer in one short line that Proceed "
+            "on the card starts it. If it changes what should be built, change the card, and keep in the new plan "
+            "everything on it that the user has not taken back.")
+
+
+# --------------------------------------------------------------------------------------- the user's own words
 def _norm(text: Any) -> str:
     """The words as typed, for the quote check only: lower case, curly quotes made straight, runs of spaces made one.
     No word list and no pattern: Opus reads the meaning (the engineer rules' audit of 16 Dec)."""
     t = str(text or "").lower().replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     return " ".join(t.split()).strip(".!?,;:\"' ")
-
-
-#: why words sent before the card was up start nothing, for Opus
-BEFORE_CARD = ("the user sent this before your card was up, so they have not seen what would run: it approves nothing. "
-               "Say the card is ready and that Proceed starts it")
-
-
-def _before_card(session: Any) -> bool:
-    """Whether the message of this turn was sent before the card in front was up (engineer_chat.sent_before_card)."""
-    try:
-        from meshpipeline.application import engineer_chat as EC
-        return EC.sent_before_card(str(getattr(session, "session_id", "") or ""))
-    except Exception:  # noqa: BLE001 - unknown: the other checks decide
-        return False
-
-
-def approved(session: Any, kind: str, ref: Any, said: Any = None) -> str:
-    """"" WHEN THIS TURN APPROVES THE CARD, else the refusal in words for Opus. Approved: the card's own Proceed (its
-    context names it), the typed word "Proceed", or `said` - the user's words Opus judged a clear yes - found in the
-    user's own message of this turn. Never: a card that is not in front (replaced), a message answering another card,
-    or a turn nobody typed."""
-    from meshpipeline.application import study_lead as LEAD
-    text, ctx = LEAD.turn_words(session)
-    row = front(str(getattr(session, "session_id", "") or ""))
-    if row is not None and row.get("state") == WAITING and not _same(row, kind, ref):
-        return (f"that card was replaced by a newer one ({row.get('title') or row.get('kind')}); only the card in "
-                f"front can start")
-    key = CONTEXT_KEY.get(kind) or ""
-    if key and str(ctx.get(key) or "") == str(ref or ""):
-        return ""
-    if any(str(ctx.get(k) or "").strip() for k in ("study", "version")):
-        return "this message answers another card"
-    if NOT_TYPED in str(text) or not _norm(text):
-        return "this turn was not typed by the user: wait for their Proceed or their words"
-    if _before_card(session):
-        return BEFORE_CARD
-    if _norm(text) == "proceed":
-        return ""
-    s = _norm(said)
-    if not s:
-        return ("the user has not approved it: no Proceed on this card. If their words are a clear yes, pass them as "
-                "`said`; if they are unclear, ask one short question")
-    if s not in _norm(text):
-        return "`said` must be the user's own words from this message"
-    return ""
-
-
-# ------------------------------------------------------------------------------------- the plan started on words
-#: the object Opus's "start the plan" waits in until the API starts it, after the turn's record is saved
-PLAN_GO = "plan_go.json"
-
-
-def ask_plan_go(session_id: str, key: str, said: str) -> bool:
-    """OPUS JUDGED THIS MESSAGE A CLEAR YES TO THE SINGLE MESH PLAN (its start_plan, once approved() passed): kept for
-    the turn `key`. The API starts the plan through the approval authority when it collects that turn's reply, and
-    never for a later message's turn."""
-    return _write(session_id, {"key": str(key), "said": str(said), "at": time.time()}, PLAN_GO)
-
-
-def take_plan_go(session_id: str, key: str) -> str:
-    """The words Opus judged a yes in turn `key`, taken once (the record is cleared). "" when that turn asked for no
-    start."""
-    row = _read(session_id, PLAN_GO)
-    if not row or not row.get("key") or str(row.get("key")) != str(key):
-        return ""
-    _write(session_id, {"key": "", "taken": str(key), "at": time.time()}, PLAN_GO)
-    return str(row.get("said") or "")
 
 
 # --------------------------------------------------------------------------------------- the part check opened again
@@ -311,15 +328,7 @@ def part_reopened(session_id: str, key: str) -> bool:
     return (part_again(session_id, key) or {}).get("state") == DONE
 
 
-def withdraw(session_id: str) -> None:
-    """THE PART CHECK OPENED AGAIN: every card up so far is for the part as it was. Each waiting one shows Replaced and
-    can never start (the plan's too); the next plan is the card in front."""
-    given = _plan_given(session_id) and not plan_replaced(session_id)
-    put_up(session_id, "plan", None, title("plan"))
-    if given:
-        _push_replaced(session_id, {"kind": "plan", "ref": None, "title": title("plan")})
-
-
-__all__ = ["APPROVED", "CONTEXT_KEY", "FRONT", "KIND_WORDS", "NOT_TYPED", "PLAN_GO", "WAITING", "approved",
-           "ask_part_again", "ask_plan_go", "front", "holds_plan", "part_again", "part_again_settled", "part_reopened",
-           "plan_after_turn", "plan_replaced", "put_up", "quoted", "started", "take_plan_go", "title", "withdraw"]
+__all__ = ["AGAIN", "APPROVED", "BUSY", "BUTTON", "FRONT", "KIND_WORDS", "NONE", "NOT_TYPED", "OK", "OLD",
+           "PRESS_ONLY", "STARTING", "WAITING", "WITHDRAWN", "ask_part_again", "claim", "finger", "front",
+           "not_started", "part_again", "part_again_settled", "part_reopened", "push_changed", "put_up",
+           "quoted", "said_to_opus", "shown", "started", "title", "waiting", "withdraw"]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -178,9 +178,9 @@ class DisputeFace(BaseModel):
 
 
 class DisputeOut(BaseModel):
-    # the NEW job: for kind=change a new run of the same part with the change as a requirement (VER-9); for
-    # kind=review the re-review of the same mesh (VER-11); None for kind=ask (nothing could be tied to the part,
-    # nothing started)
+    # the NEW job, once the change's card was approved: for kind=change a new run of the same part with the change as
+    # a requirement (VER-9); for kind=review the re-review of the same mesh (VER-11). None before that: sending a change
+    # puts it on the part's card (`card`), and only the card's Proceed starts it (POST /chat/card/{session_id}/approve)
     job_id: uuid.UUID | None
     dispute_of: uuid.UUID        # the finished (parent) job the request was made on
     flags: int
@@ -192,6 +192,7 @@ class DisputeOut(BaseModel):
     marks_not_on_the_part: list[int] = []    # 1-based mark numbers that tied no face
     session_id: str | None = None            # the conversation the new run belongs to (the parent's)
     last_run_minutes: int | None = None
+    card: dict[str, Any] | None = None       # the part's live card after it (contracts/workspace.LiveCard)
 
 
 class CancelIn(BaseModel):

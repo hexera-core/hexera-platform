@@ -39,7 +39,7 @@ def _session(**over):
     return SimpleNamespace(**base)
 
 
-async def _post(outcome, *, session=None, intake_result=None, confirm=None):
+async def _post(outcome, *, session=None, intake_result=None):
     repo = MagicMock()
     repo.get_for_owner = AsyncMock(return_value=session or _session())
     seen: dict = {}
@@ -65,16 +65,7 @@ async def _post(outcome, *, session=None, intake_result=None, confirm=None):
         patch.object(msg, "persist_turn", _persist),
         patch("meshpipeline.agents.intake.agent.node_intake", _intake),
     ]
-    if confirm is not None:
-        patches.append(patch.object(chat_mod, "_confirm_pending_approval", confirm))
     with patches[0], patches[1], patches[2], patches[3], patches[4]:
-        if confirm is not None:
-            with patches[5]:
-                async with AsyncClient(transport=ASGITransport(app=_app),
-                                       base_url="http://test") as c:
-                    resp = await c.post("/api/v1/chat/message",
-                                        json={"session_id": str(SID), "content": "hello"})
-            return resp, seen
         async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as c:
             resp = await c.post("/api/v1/chat/message",
                                 json={"session_id": str(SID), "content": "hello"})
@@ -160,25 +151,6 @@ async def test_a_first_conversation_carries_no_previous_run():
     outcome = msg.MessageOutcome(status=msg.MessageStatus.proceed, session=_session())
     _, seen = await _post(outcome)
     assert "previous_run" not in seen["state"]
-
-
-async def test_an_approval_is_handed_to_the_approval_authority_with_zero_model_calls():
-    from meshpipeline.api.schemas.chat import ChatResponse
-
-    called: dict = {}
-
-    async def _confirm(session, repo, owner_id, session_id, organization_id=""):
-        called["session"] = session
-        called["organization_id"] = organization_id
-        return ChatResponse(session_id=session_id, reply="Starting mesh generation.",
-                            done=True, job_id=uuid.uuid4())
-
-    session = _session()
-    outcome = msg.MessageOutcome(status=msg.MessageStatus.approve, session=session)
-    resp, seen = await _post(outcome, confirm=_confirm)
-    assert resp.status_code == 200 and resp.json()["done"] is True
-    assert called["session"] is session, "the route did not pass the authority's own session"
-    assert "intake_calls" not in seen, "the model was called on a confirmation turn"
 
 
 async def test_a_message_that_invalidated_an_approval_still_runs_the_turn():

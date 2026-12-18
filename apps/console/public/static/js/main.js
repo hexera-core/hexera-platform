@@ -27,7 +27,7 @@ import { configure as configureStream, lastSeq, replay, start as startStream, te
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
 import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer, reopenStage, resumeEngineerReply,
-  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, say,
+  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, noteCard, pressCard,
   setPlaceholder, showRunFile }
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
@@ -272,8 +272,12 @@ function attachJob(id, { replayHistory = false, message = "", origin = getState.
   startStream(replayHistory ? 0 : undefined);
 }
 
-/* THE PLAN'S PROCEED, at the card's foot: the same answer a typed yes gives, said in the chat */
-const proceedPlan = () => say("Proceed");
+/* THE PLAN'S PROCEED: the press of the part's live card (shell/composer.pressCard), never a word in the chat. A press
+   that did not start leaves the button ready for the next one. */
+const proceedPlan = async () => {
+  const go = document.querySelector("#plan-bar .rc-go");
+  if (!(await pressCard()) && go) go.disabled = false;
+};
 
 /* WHERE A RUN'S BOX GOES - one definition, for a run started here, a run reloaded and an earlier run of the same
    conversation: at the end of what the conversation shows at that moment. A reload draws the stored conversation
@@ -316,16 +320,8 @@ configureComposer({
   pending: () => Stage.pending(),
   replyLater: (el) => Stage.replyLater(el),
   brief: (b) => Stage.brief(b, null, briefParts, proceedPlan),
-  // a yes before Finalize notes: wait (a minute at most) for the reading the server started
-  notesRead: async () => {
-    const t0 = Date.now();
-    while (Date.now() - t0 < 60e3) {
-      let m = null;
-      try { m = await getPartMatches(getState.sessionId()); } catch { /* try again */ }
-      if (m && m.status !== "reading" && m.status !== "waiting") return;
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-  },
+  // a change to a delivered mesh waits on the live card: its Proceed stands in the same bar as the plan's
+  card: (c) => Stage.changeBar(c, proceedPlan),
   // the buttons under an application question: what the mesh is for, an FEA part's analysis type
   choices: (list, pick) => Stage.choices(list, pick),
   supportedCopy: (t, short) => Stage.setSupportedCopy(t, short),
@@ -347,6 +343,8 @@ configureDispute({
   // (a change names the conversation its run belongs to; when it does not, the disputed run's)
   onRerun: (id, message, disputedJobId, sessionId) => attachJob(id,
     { message, origin: sessionId || getState.runOrigin(disputedJobId), change: true }),
+  // it waits on the card: our line in the chat, and the card's Proceed
+  onWaits: (d) => { if (d.reply) Stage.chat("assistant", d.reply); noteCard(d.card); },
 });
 
 /* what "stop this run" means: ask first, then the API. The ending arrives through the stream and
@@ -488,6 +486,7 @@ async function openRun(runId) {
   }
   // THE PLAN CARD THIS RUN WAS APPROVED WITH stays in the conversation, under its plan line, as it was live
   Stage.approvedCard(history?.brief, runId);
+  if (latest) noteCard(history.card);
   // the conversation is the page's at once, the run still going included: a message sent while it runs goes to it,
   // and its end opens the box for the next word exactly as live (Areen's propeller run, 15 Dec)
   if (latest && (getState.jobId() === runId || inWorkspace())) continueSession(job.session_id);

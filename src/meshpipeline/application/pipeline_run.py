@@ -70,10 +70,13 @@ async def _persist_orphans(owner_id: str, job_id: str, orphans) -> None:
 
 async def dispatch(db, job_id: str, payload: dict) -> None:
     from meshpipeline.application.dispatch_contract import validate
+    from meshpipeline.contracts import start_gate
     from meshpipeline.contracts.pipeline_execution import get_pipeline_launcher
     from meshpipeline.persistence.repositories.job_repository import JobRepository
 
     validate(payload, where=f"dispatch job {job_id}")
+    # EVERY NEW RUN GOES THROUGH HERE, and none without the press of a button (Areen, 18 Dec)
+    start_gate.require_job(str(payload.get("session_id") or ""), str(job_id))
     await JobRepository().set_dispatch_payload(db, uuid.UUID(job_id), payload)
     await db.commit()
     await get_pipeline_launcher().launch(db, job_id, payload)

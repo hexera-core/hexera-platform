@@ -65,11 +65,6 @@
   text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}
 .ws-link:hover{color:var(--text);text-decoration-color:var(--accent-line)}
 
-/* "Sending a message replaces the waiting Proceed." under the composer */
-.ws-wait-hint{max-width:1060px;margin:6px auto 0;padding:0 14px;color:var(--text-faint);font-size:var(--fs-xs);
-  animation:ws-in .18s ease-out both}
-.ws-wait-hint[hidden]{display:none}
-
 /* ============================== the swarm card of a round ============================== */
 .ws-swarm-card .sv-card-h{padding-bottom:5px}
 .ws-sw-rows{list-style:none;margin:0;padding:0 6px}
@@ -155,7 +150,7 @@
 @keyframes ws-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
 
 @media (prefers-reduced-motion:reduce){
-  .sv-card,.ws-wait-hint,.ws-sw-steps{animation:none}
+  .sv-card,.ws-sw-steps{animation:none}
   .ws-fold,.ws-proceed{transition:none}
   .ws-sw-bar i.now{animation:none;opacity:.85}
   .ws-skel{animation:none}

@@ -123,6 +123,29 @@ export async function getEngineerReply(sessionId, key) {
   return r.json();
 }
 
+/** THE PART'S ONE LIVE CARD (contracts/workspace.LiveCard): {id, revision, kind, ref, title, rows, state, can_approve,
+ *  missing, button, started}, or null when nothing has been put up. */
+export async function getLiveCard(sessionId) {
+  const r = await apiFetch(`/api/v1/chat/card/${sessionId}`, { headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return (await r.json()).card || null;
+}
+
+/** THE CARD'S PROCEED, the only request that starts anything (Areen, 18 Dec): the card's id and the revision on screen.
+ *  Resolves to {card, reply, job_id, study_id, change_of}. Refused (an older revision, something missing): throws with
+ *  the server's line, and the card as it now stands on `card`. */
+export async function approveCard(sessionId, id, revision) {
+  const r = await apiFetch(`/api/v1/chat/card/${sessionId}/approve`,
+    { method: "POST", headers: headers(), body: JSON.stringify({ id, revision }) });
+  if (r.ok) return r.json();
+  const body = await r.json().catch(() => ({}));
+  const d = body && body.detail;
+  const err = new Error((d && d.message) || (typeof d === "string" ? d : "") || r.statusText);
+  if (d && typeof d === "object" && "card" in d) err.card = d.card;
+  err.status = r.status;
+  throw err;
+}
+
 /** The console's notes box: the user's own text, kept word for word beside the session's other
  *  notes, with the files attached and faces picked ({attachments, faces}). Resolves to {session_id, brief} - the
  *  card as it now stands. */

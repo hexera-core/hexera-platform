@@ -8,7 +8,7 @@
 #   regions of a region swarm).
 # Boundaries: Opus decides every choice - what to build, what to vary, when to stop, which build is best, what to plot
 #   and compare. Code measures, proposes defaults as facts, caps and carries out. Nothing runs before the user's Proceed
-#   on the card. One bad round, build or hook never ends a study: it is logged and said, and the study goes on.
+#   on the card (application/card_press: no words start it). One bad round, build or hook never ends a study: it is logged and said, and the study goes on.
 #   Workers are package 04's (application/study_service.py); the chat turn is package 02's (application/engineer_chat).
 # Collaborates with: engineer/ws_tools/study_lead.py and engineer/ws_tools/region_swarm.py (the lead's tools and the
 #   hooks), application/study_pick.py (best by aim), engineer/region_swarm.py (the overlap check),
@@ -275,35 +275,16 @@ def _dict(x: Any) -> dict[str, Any]:
     return PICK.as_dict(x)
 
 
-#: a study in these states holds the part's Proceed: the old mesh plan's Proceed is withdrawn while it is open
-OPEN_STATES = ("waiting_proceed", "running")
-
-
-def card_waits(session_id: str) -> str | None:
-    """THE STUDY THAT HOLDS THE PART'S PROCEED: the id of a study of this part waiting for the user's Proceed or
-    running, else None. While one is open, a "Proceed" (with the card's context or typed bare) is Opus's to read, never
-    the old mesh plan's approval (dev, 18 Dec: Proceed on the study card started a plain mesh job). An engine that
-    cannot be read is logged and taken as no open study."""
+def running_study(session_id: str) -> str:
+    """The name of a study or family of this part that is building now; "" when none is (one that only waits for its
+    Proceed is a card, not work going). An engine that cannot be read is logged and taken as none."""
     try:
         rows = [_dict(s) for s in engine().list_studies(str(session_id)) or []]
-    except Exception:  # noqa: BLE001 - said in the log; the plan's own path then stands
+    except Exception:  # noqa: BLE001 - said in the log
         logger.warning("study lead: the part's studies were not read - session=%s", session_id, exc_info=True)
-        return None
-    open_ = [s for s in rows if s.get("status") in OPEN_STATES]
-    return str(open_[-1].get("id")) if open_ else None
-
-
-def running_study(session_id: str) -> str:
-    """The name of a study of this part that is building now; "" when none is (one that only waits for its Proceed is
-    a card, not work going)."""
-    sid = card_waits(session_id)
-    if not sid:
         return ""
-    try:
-        st = get_study(sid)
-    except Refused:
-        return ""
-    return "" if st.get("status") == "waiting_proceed" else str(st.get("name") or sid)
+    going = [s for s in rows if s.get("status") == "running"]
+    return str(going[-1].get("name") or going[-1].get("id")) if going else ""
 
 
 def get_study(study_id: str) -> dict[str, Any]:
@@ -396,8 +377,9 @@ def _engine_extras(fn: Any, **kw: Any) -> dict[str, Any]:
 def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: list[dict[str, Any]],
             vary: list[dict[str, Any]], worker_mode: str, plan: str, budget: int, card_numbers: list[str],
             engine_name: str | None = None, kind: str = "study", meta: dict[str, Any] | None = None,
-            user_cells: int | None = None) -> dict[str, Any]:
-    """create_study, code's estimate added, the card sent. Nothing runs before Proceed. `user_cells`: the cell count
+            user_cells: int | None = None, points: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """create_study, code's estimate added, the card put up. Nothing runs before the card's Proceed, which starts
+    `points` as the first round (start_first_round). `user_cells`: the cell count
     the user typed, only when they typed one (04's cell ceiling lets builds past its own limit only then)."""
     if worker_mode not in MODES:
         raise Refused(f"worker_mode must be one of {', '.join(MODES)}")
@@ -412,6 +394,9 @@ def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: l
     if aim and not aim.get("field"):
         raise Refused("aim needs the field it aims at")
     nums = [str(k) for k in card_numbers or []][:MAX_CARD_NUMBERS]
+    first = [brief(dict(p), {"worker_mode": worker_mode, "card_numbers": nums}) for p in points or []]
+    if len(first) > budget:
+        raise Refused(f"the first round has {len(first)} builds, more than the budget of {budget}")
     eng = engine()
     aim_row = contract_rows([aim], AIM_KEYS)[0] if isinstance(aim, dict) and aim else None
     with engine_says():
@@ -428,26 +413,34 @@ def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: l
     if est and not study.get("estimate"):
         study["estimate"] = {k: est[k] for k in ("seconds", "at_once") if k in est}
     card = study_card(study)
-    _save_meta(study["id"], {"session_id": str(session_id), "kind": kind, "woken": [], "closed": False,
-                             "created": time.time(), **(meta or {})})
-    state = session_state(session_id)
-    state["studies"] = [*[s for s in state["studies"] if s != study["id"]], study["id"]][-50:]
-    _save_session(session_id, state)
+    if first:
+        card["rows"].append(["First round", f"{len(first)} build{'' if len(first) == 1 else 's'} at once"])
+    adopt(str(session_id), study["id"], kind, first_round=first, **(meta or {}))
     try:
         registry().emit_card(str(session_id), card)
     except Exception:  # noqa: BLE001 - the study stands; the card is in the result for Opus to say
         logger.warning("study lead: the study card was not sent - session=%s", session_id, exc_info=True)
-    # ONE CARD WAITS (Areen, 18 Dec): this card is in front; an older card is replaced
+    # ONE LIVE CARD (Areen, 18 Dec): it says this now; what it said before is replaced
     from meshpipeline.application import card_rule as CR
-    replaced = CR.put_up(str(session_id), "study", study["id"], card["title"])
+    replaced = CR.put_up(str(session_id), "study", study["id"], card["title"], rows=card["rows"], what=CR.finger(first))
     return {"study": study["id"], "status": study.get("status") or "waiting_proceed", "card": card,
             **({"estimate": study["estimate"]} if study.get("estimate") else {"estimate": "not measured"}),
             **({"replaced": [r.get("title") for r in replaced]} if replaced else {}),
-            "next": "Nothing runs until the user approves: Proceed on the card, or words you judge a clear yes (pass "
-                    "them as `said` to study_round). Then start the first round with study_round."}
+            "next": f"Nothing has started: {CR.PRESS_ONLY}. The press starts the first round; you are woken when it "
+                    "ends."}
 
 
-# ---------------------------------------------------------------------------------------------------- Proceed
+def adopt(session_id: str, study_id: str, kind: str, **meta: Any) -> None:
+    """The lead's own state for a study or family it has put on the card: which chat its rounds wake, what its press
+    starts."""
+    _save_meta(study_id, {"session_id": str(session_id), "kind": kind, "woken": [], "closed": False,
+                          "created": time.time(), **meta})
+    state = session_state(session_id)
+    state["studies"] = [*[s for s in state["studies"] if s != study_id], study_id][-50:]
+    _save_session(session_id, state)
+
+
+# ------------------------------------------------------------------------------------------------ the user's words
 def turn_words(session: Any) -> tuple[str, dict[str, Any]]:
     """This turn's message and its context (contract 8.3 Context), from the turn record."""
     t = getattr(session, "t", None)
@@ -463,15 +456,6 @@ def turn_words(session: Any) -> tuple[str, dict[str, Any]]:
     except Exception:  # noqa: BLE001
         ctx = {}
     return str(text or ""), ctx
-
-
-def proceeded(session: Any, study_id: str) -> bool:
-    """Whether this turn is the user's Proceed for this study: the card's button (the message "Proceed" with the
-    study as context) or the typed word."""
-    text, ctx = turn_words(session)
-    if text.strip().strip(".!").lower() != "proceed":
-        return False
-    return not ctx.get("study") or str(ctx.get("study")) == str(study_id)
 
 
 # ------------------------------------------------------------------------------------------------------ rounds
@@ -499,22 +483,36 @@ def _int(v: Any) -> int | None:
         raise Refused(f"{v!r} is not a build number") from exc
 
 
-def start_round(session: Any, study: dict[str, Any], briefs: list[dict[str, Any]], why: str,
-                said: str | None = None) -> dict[str, Any]:
-    """A round of builds, one brief per point, never past the approved budget and never before the user's approval:
-    Proceed on the card, or `said` - their words Opus judged a clear yes (application/card_rule.approved)."""
+def start_round(session: Any, study: dict[str, Any], briefs: list[dict[str, Any]], why: str) -> dict[str, Any]:
+    """The next round of a study the user approved: one brief per point, never past the approved budget. The first
+    round is not Opus's to start: the card's Proceed starts it (start_first_round)."""
     from meshpipeline.application import card_rule as CR
-    sid = str(session.session_id)
+    if study.get("status") == "waiting_proceed":
+        raise Refused(f"the study has not started: {CR.PRESS_ONLY}. To change it, call propose_study again")
+    return _round(str(session.session_id), study, briefs, why)
+
+
+def start_first_round(session_id: str, study_id: str) -> dict[str, Any]:
+    """THE STUDY CARD'S PROCEED WAS PRESSED (application/card_press, under its grant): the first round exactly as it was
+    put on the card - a region swarm's, its planned trials."""
+    study = get_study(study_id)
+    meta = study_meta(study["id"])
+    if study.get("status") != "waiting_proceed" or str(meta.get("session_id") or session_id) != str(session_id):
+        raise Refused(f"the study is {str(study.get('status') or 'gone').replace('_', ' ')}; ask for it again")
+    if study.get("kind") == "region_swarm":
+        from meshpipeline.engineer.ws_tools import region_swarm as SW
+        got = _round(str(session_id), study, SW.trial_briefs(study), str(study.get("plan") or ""))
+        SW.trials_started(study)
+        return got
+    return _round(str(session_id), study, list(meta.get("first_round") or []), str(study.get("plan") or ""))
+
+
+def _round(sid: str, study: dict[str, Any], briefs: list[dict[str, Any]], why: str) -> dict[str, Any]:
     if study.get("status") not in ("waiting_proceed", "running"):
         if study_meta(study["id"]).get("replaced"):
             raise Refused("this study's card was replaced by a newer card before it started; it can never start. "
                           "Only the card in front can start")
         raise Refused(f"the study has {study.get('status')}; propose a new one to build more")
-    first = study.get("status") == "waiting_proceed"
-    if first:
-        why_not = CR.approved(session, "study", study["id"], said)
-        if why_not:
-            raise Refused(f"the study waits for the user's approval on its card; nothing runs before it ({why_not})")
     if not briefs:
         raise Refused("a round needs at least one point")
     budget = _dict(study.get("budget") or {})
@@ -531,8 +529,6 @@ def start_round(session: Any, study: dict[str, Any], briefs: list[dict[str, Any]
     meta.setdefault("rounds", []).append(int(rnd.get("n") or 0))
     _save_meta(study["id"], meta)
     round_card(sid, study, int(rnd.get("n") or 0), len(briefs))
-    if first:
-        CR.started(sid, "study", study["id"])
     return {"study": study["id"], "round": rnd.get("n"), "builds": numbers,
             "budget": {"builds": int(budget.get("builds") or 0), "used": int(budget.get("used") or 0) + len(briefs)},
             "next": "The workers build now. You are woken with the results when every build of the round is done. "
@@ -549,7 +545,9 @@ def round_card(session_id: str, study: dict[str, Any], n: int, workers: int) -> 
         logger.info("study lead: the round card waits for Card.round in the contract - study=%s round=%s",
                     study.get("id"), n)
         return False
-    title = (f"Study · {study.get('name') or ''} · round {n} · {workers} worker" + ("" if workers == 1 else "s"))
+    from meshpipeline.application import card_rule as CR
+    title = (CR.title("family" if study.get("kind") == "family" else "study", str(study.get("name") or ""))
+             + f" · round {n} · {workers} worker" + ("" if workers == 1 else "s"))
     try:
         registry().emit_card(str(session_id), {"kind": "study", "ref": study.get("id"), "round": n, "title": title})
         return True
@@ -611,14 +609,29 @@ def round_facts(study: dict[str, Any], round_n: int | None = None) -> str:
     every = study_builds(study)
     best = PICK.best_by_aim(every, aim, limits, keys)
     lines.append("")
-    lines.append(_best_words(best, aim))
+    if study.get("kind") != "family":
+        lines.append(_best_words(best, aim))
     budget = _dict(study.get("budget") or {})
     lines.append(f"Budget: {int(budget.get('used') or 0)} of {int(budget.get('builds') or 0)} builds used.")
+    if study.get("kind") == "family":
+        return "\n".join([*lines, *_family_words(str(sid))])
     seen = "the numbers and the pictures" if any(b.get("pictures") for b in builds) else "the numbers"
     lines.append(f"Read {seen}, then either start the next round with study_round (searching "
                  "near the best builds) or end the study with end_study: when the goal is met within your "
                  "tolerance, when the budget is used, or when two rounds in a row bring no gain.")
     return "\n".join(lines)
+
+
+def _family_words(study_id: str) -> list[str]:
+    """The family's real cell counts and ratios against the wanted one, and what to do about them."""
+    from meshpipeline.application import version_service as VS
+    from meshpipeline.application.engineer_part import _in_own_loop
+    try:
+        got = _in_own_loop(lambda: VS.family_facts(study_id))
+    except Exception:  # noqa: BLE001 - said; the builds' own numbers are above
+        logger.warning("study lead: the family's ratios were not read - study=%s", study_id, exc_info=True)
+        got = ""
+    return [got or "The family's ratios could not be read: compare the cell counts above yourself."]
 
 
 def _best_words(best: dict[str, Any], aim: dict[str, Any] | None) -> str:
@@ -768,8 +781,8 @@ def on_turn_end(session: Any, outcome: Any = None) -> None:
 
 
 def _this_message(sid: str, session: Any) -> list[str]:
-    """The true facts of this message for Opus: how long it has waited, and whether it was sent before any card of
-    Opus's was up (it then approves nothing)."""
+    """The true facts of this message for Opus: how long it has waited, and whether it was sent before
+    the last answer was seen."""
     from meshpipeline.application import card_rule as CR
     from meshpipeline.application import engineer_chat as EC
     try:
@@ -780,18 +793,16 @@ def _this_message(sid: str, session: Any) -> list[str]:
         # (one that waited for your answer before it was sent when it was kept, not when it was handed over)
         sent = (EC.waiting(sid) or {}).get("at") if waited else row.get("since")
         out = [f"This message reached you {max(0, round(time.time() - float(sent)))} s after the user sent it."] if sent else []
-        if row.get("early") and waited:
-            out.append("The user sent this message while you were still writing your last answer, before its card was up. "
-                       "They had not seen what would run, so it approves nothing: answer it, and if it was a go, say the "
-                       "card is ready and that Proceed starts it.")
+        if waited:
+            out.append("They sent it while you were still writing your last answer, before they had seen it.")
         return out
     except Exception:  # noqa: BLE001 - the turn goes on without it
         return []
 
 
 def turn_context(session: Any) -> str | None:
-    """Hook turn_context: the results of every round that ended since the lead last read one (taken once), and the
-    open study waiting for this Proceed."""
+    """Hook turn_context: the results of every round that ended since the lead last read one (taken once), this
+    message's own facts, and the card in front."""
     if getattr(session, "role", "lead") != "lead":
         return None
     sid = str(session.session_id)
@@ -813,9 +824,8 @@ def turn_context(session: Any) -> str | None:
             else:
                 out.append(round_facts(study, p.get("round")))
     out += _this_message(sid, session)
-    text, ctx = turn_words(session)
-    if ctx.get("study") and text.strip().strip(".!").lower() == "proceed":
-        out.append(f"The user pressed Proceed on study {ctx['study']}: start its first round with study_round.")
+    from meshpipeline.application import card_rule as CR
+    out += [x for x in [CR.said_to_opus(sid)] if x]
     return "\n\n".join(out) or None
 
 
@@ -881,6 +891,11 @@ def end(session: Any, study: dict[str, Any], best: Any, why: str) -> dict[str, A
     if picks["not_delivered"]:
         facts["not_delivered"] = picks["not_delivered"]
     varied = [str(_dict(v).get("field")) for v in study.get("vary") or []]
+    if study.get("kind") == "family":
+        facts["next"] = ("The three meshes are saved together and the family card shows the real cells, sizes and "
+                         "ratios. Write ONE lean closing message from these numbers, and offer the convergence check "
+                         "(compute_gci) once the user has one solver result per mesh.")
+        return facts
     facts["next"] = (
         "Now write ONE lean closing message: a headline with the best build, its number and its key figures from "
         "these facts (or, when none passed, say so and name the closest build and what it misses); then one line "
@@ -973,6 +988,6 @@ def set_notifier(fn: Any) -> None:
     set_ports(notifier=fn)
 
 
-__all__ = ["MODES", "OPEN_STATES", "Refused", "WAKE_KIND", "card_waits", "current_study", "retire", "end", "get_study", "notice", "on_round_done",
-           "on_study_ended", "on_turn_end", "proceeded", "propose", "round_facts", "start_round", "study_card",
+__all__ = ["MODES", "Refused", "WAKE_KIND", "current_study", "retire", "end", "get_study", "notice", "on_round_done",
+           "on_study_ended", "on_turn_end", "adopt", "propose", "start_first_round", "round_facts", "start_round", "study_card",
            "study_meta", "turn_context"]

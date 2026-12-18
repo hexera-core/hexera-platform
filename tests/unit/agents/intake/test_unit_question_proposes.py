@@ -208,11 +208,12 @@ async def test_an_approval_given_while_the_unit_is_open_is_held_on_the_question(
 
 
 @pytest.mark.asyncio
-async def test_an_approval_that_answers_the_unit_in_the_same_breath_goes_to_dispatch(monkeypatch):
+async def test_a_yes_that_answers_the_unit_settles_it_and_points_at_proceed(monkeypatch):
     gate = {"approval": _live_approval(), **uc.asked({}, uc.PROPOSED)}
     recorded: list = []
     outcome, _ = await _settle("yes", gate=gate, monkeypatch=monkeypatch, recorded=recorded)
-    assert outcome.status is msg.MessageStatus.approve and recorded == [LengthUnit.millimetre]
+    assert outcome.status is msg.MessageStatus.approval_deferred and recorded == [LengthUnit.millimetre]
+    assert outcome.reply == msg.PRESS_PROCEED                  # (words start nothing: the card's Proceed does)
 
 
 @pytest.mark.asyncio

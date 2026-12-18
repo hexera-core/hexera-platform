@@ -155,7 +155,7 @@ def _has_card(row: dict) -> bool:
     return bool(row.get("card") or row.get("plan") or (row.get("status") == "done" and row.get("proceed")))
 
 
-def _overdue(row: dict) -> bool:
+def overdue(row: dict) -> bool:
     return time.time() - float(row.get("since") or 0.0) > TALK_LIMIT_S + 120
 
 
@@ -174,7 +174,7 @@ def card_state(session_id: str) -> str:
         return UP
     status = str(row.get("status") or "")
     if status == "thinking":
-        return FAILED if _overdue(row) else THINKING
+        return FAILED if overdue(row) else THINKING
     return FAILED if status == "failed" else ANSWERED
 
 
@@ -218,11 +218,6 @@ def _image_rows(images) -> list[dict]:
             if isinstance(r, dict) and r.get("kind") == "image"]
 
 
-def _front_at(session_id: str) -> float:
-    from meshpipeline.application import card_rule as CR
-    return float((CR.front(str(session_id)) or {}).get("at") or 0.0)
-
-
 def hold(session_id: str, *, text: str, faces=(), images=(), context: dict | None = None) -> str:
     """Keep this message until Opus's answer in progress is in; the key the console polls. More than one goes to Opus
     together, in order. '' when it could not be kept."""
@@ -235,8 +230,7 @@ def hold(session_id: str, *, text: str, faces=(), images=(), context: dict | Non
     rows = [*(before["rows"] if before and not before.get("sent") and before.get("after") == going else []), row]
     key = uuid.uuid4().hex
     try:
-        _write_waiting(sid, {"key": key, "after": going, "rows": rows, "at": time.time(),
-                             "front_at": before["front_at"] if len(rows) > 1 else _front_at(sid)})
+        _write_waiting(sid, {"key": key, "after": going, "rows": rows, "at": time.time()})
     except Exception:  # noqa: BLE001 - the caller answers plainly
         logger.warning("engineer chat: a message sent before the first answer was not kept - session=%s", sid,
                        exc_info=True)
@@ -251,7 +245,7 @@ def waiting_ready(session_id: str) -> dict | None:
     if got is None or got.get("sent"):
         return None
     now = owed(session_id) or {}
-    if now.get("key") == got.get("after") and now.get("status") == "thinking" and not _overdue(now):
+    if now.get("key") == got.get("after") and now.get("status") == "thinking" and not overdue(now):
         return None
     return got
 
@@ -264,9 +258,7 @@ def take_waiting(session_id: str) -> dict | None:
         return None
     before = owed(session_id) or {}
     _write_waiting(session_id, {**got, "sent": time.time(), "answer": before})
-    # SENT BEFORE THE CARD IN FRONT WAS UP: its words approve nothing the user had not seen (card_rule.approved)
-    early = _has_card(before) or _front_at(session_id) > float(got.get("front_at") or 0.0)
-    return {**got, "early": bool(early)}
+    return got
 
 
 def waited_for_answer(session_id: str, key: str) -> bool:
@@ -282,22 +274,10 @@ def drop_waiting(session_id: str) -> None:
         _write_waiting(session_id, {**got, "dropped": True})
 
 
-def sent_before_card(session_id: str) -> bool:
-    """Whether the message Opus is answering was sent before the card in front was up."""
-    return bool((owed(session_id) or {}).get("early"))
-
-
-def proceed_offered(session_id: str) -> bool:
-    """Whether the engineer's last answered reply left a plan to build (a change plan after a delivered mesh, or the
-    first plan): the console then shows Proceed. False while it is still thinking."""
-    got = owed(session_id) or {}
-    return got.get("status") == "done" and bool(got.get("proceed"))
-
-
 # --------------------------------------------------------------------------------------------------- the API side
 def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: list | tuple = (),
         running: bool = False, job_id: str = "", context: dict | None = None, kind: str | None = None,
-        first: bool = False, key: str = "", early: bool = False) -> str:
+        first: bool = False, key: str = "") -> str:
     """Queue one talk turn for this message; the key the console polls. '' when it could not be queued. `faces`:
     the faces picked with it (the face map's id, label and signature); `images`: the pictures pasted or attached
     with it (the session's attachment rows - the worker reads their bytes); `running`: a run is going - the engineer
@@ -307,7 +287,7 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
     shown as the user's, it never touches the reply slot of the user's own messages, and its reply is kept in the
     conversation by itself (keep_unasked), with its steps and cards, whether or not a page is watching.
     `first`: the plan's first turn - nothing of an earlier plan is carried. `key`: the key the console polls already (a
-    message that waited). `early`: sent before any card was up, so it approves none (sent_before_card)."""
+    message that waited)."""
     from meshpipeline.application import chat_extras as CX
     from meshpipeline.contracts.geometry_check import enqueue_engineer_talk
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
@@ -328,7 +308,6 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
     try:
         _write_owed(str(session.id), {"key": key, "status": "thinking", "since": time.time(),
                                       "plan": before.get("plan") or "", **({"card": True} if _has_card(before) else {}),
-                                      **({"early": True} if first or early else {}),
                                       **({"context": ctx} if ctx else {}),
                                       **({"job_id": str(job_id)} if running and job_id else {})})
         purpose = purpose_of(session)
@@ -392,12 +371,6 @@ async def keep_unasked(session_id, *, session_repo, db_factory, messages=None) -
                                      session_repo=session_repo, db_factory=db_factory):
             kept += 1
     return kept
-
-
-async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
-    """THE PLAN STAYS OFFERED after the engineer answers (the message authority's own transition)."""
-    from meshpipeline.agents.intake import message as msg
-    return await msg.offer_plan_again(session_id, session_repo=session_repo, db_factory=db_factory)
 
 
 #: a message sent during a run that could not be kept beside it (the store refused it)
@@ -465,7 +438,7 @@ async def collect(session_id, key: str, *, session_repo, db_factory) -> dict:
         got = {**un, "key": key, "plan": "", "card": _has_card(un) or not mine}
     status = str(got.get("status") or "")
     if status == "thinking":
-        if _overdue(got):
+        if overdue(got):
             status, got = "failed", {**got, "reply": NO_ANSWER}
         else:
             # (with what it is doing now, in the tool's own plain words: the page's status line)
@@ -676,10 +649,11 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
             # answer (and the picked faces' picture) now joins it, and the record takes both in when the run ends
             if note:
                 REC.add_answer(here, str(session_id), str(kept["id"]), str(note.get("answer") or ""),
-                               list(note.get("chat") or []), list(note.get("pictures") or []))
+                               list(note.get("chat") or []), list(note.get("pictures") or []),
+                               about=str(note.get("about") or ""))
             note = kept
             # the run's engineer was already done when this was kept (the job was saving or uploading): its end has
-            # looked for messages already, so this message's run is started here (claimed once: never twice)
+            # looked for messages already, so this message's change is put on the card here (claimed once)
             if note and job_id and REC.run_over(str(session_id), str(job_id)):
                 from meshpipeline.application.engineer_followup import after_run
                 asyncio.run(after_run(str(job_id)))
@@ -716,6 +690,40 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     return {"status": row["status"]}
 
 
+def _plan_card(session_id: str, session, began: float) -> None:
+    """OPUS'S PLAN IS THE CARD (Areen, 18 Dec: one live card, started only by its Proceed): what the record would build
+    now - the plan told, the commands set, the mesher - changes the card in front in place; the same again leaves it as
+    it is. A study, family or version card put up during this very turn is the newer one and stays, and so does one in
+    front of a plan nothing has been said about since. A plan taken back takes its card back. Never raises."""
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.contracts.engine_text import without_tool_names
+    from meshpipeline.engineer.session import _effective
+    sid = str(session_id)
+    try:
+        s = session.s
+        row = CR.front(sid)
+        if not s.get("plan_to_build"):
+            if row is not None and row.get("kind") == "plan" and row.get("state") == CR.WAITING:
+                CR.withdraw(sid)
+            return
+        plan = str(s.get("card_plan") or "").strip()
+        what = CR.finger(plan, sorted(_effective(s.get("controls") or [])), s.get("engine"), s.get("delivered"))
+        if row is not None and row.get("kind") != "plan":
+            if float(row.get("at") or 0.0) >= began:
+                return
+            if not session.t.get("plan_given") and row.get("last_plan") == what:
+                return
+        expect = s.get("expect_elements") or ()
+        rows = [["Plan", without_tool_names(plan or str(session.t.get("reply") or "") or "The changes set in this chat")]]
+        if len(expect) == 2:
+            rows.append(["Expected cells", f"about {int(expect[0]):,} to {int(expect[1]):,}"])
+        # (with a mesh delivered, Opus's next plan is a change to it: the card says so)
+        title = CR.title("change", "the delivered mesh") if s.get("delivered") else CR.title("plan")
+        CR.put_up(sid, "plan", None, title, rows=rows, what=what)
+    except Exception:  # noqa: BLE001 - the reply stands; the card in front is unchanged
+        logger.warning("engineer chat: the plan's card was not brought up to date - session=%s", sid, exc_info=True)
+
+
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
                 source: dict | None, images: list | None = None,
                 running: bool = False, on_tool=None, into: str = "",
@@ -736,14 +744,20 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
                               checker=router_checker(session_id, owner_id), final_check=check,
                               # (the workspace's tools and hooks know whose chat this is: engineer/ws_registry)
                               session_id=session_id)
+    began = time.time()
     session.on_tool = on_tool
     session.on_live = on_live
     # THE PART'S BUILDS (workspace A1): look_builds / look_build read the ledger's copy beside the record
     session.builds_of = lambda: read_builds(session_id)
     if on_reply is not None:
-        # (the reply with what the plan card shows, as the turn's end would write it)
-        session.on_reply = lambda text: on_reply(text, str(session.s.get("card_plan") or ""),
-                                                 bool(session.s.get("plan_to_build")), bool(session.t.get("corrected")))
+        # (the reply with what the plan card shows, as the turn's end would write it - the card first, so a page that
+        # fetches the reply finds the card it speaks of)
+        def said(text: str) -> None:
+            if not running:
+                _plan_card(session_id, session, began)
+            on_reply(text, str(session.s.get("card_plan") or ""), bool(session.s.get("plan_to_build")),
+                     bool(session.t.get("corrected")))
+        session.on_reply = said
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK
@@ -751,10 +765,12 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     ctx = {"context": context} if context else {}
     out = await session.talk(words, picks=_picks(faces, text), images=images, running=running, into=into, **ctx)
     session.save()
+    if not running:
+        _plan_card(session_id, session, began)       # (a turn that ended on a question has changed the plan too)
     reply = "\n\n".join(m for m in out.messages if m.strip())
     return (reply, str(session.s.get("card_plan") or ""), (session.midrun_note() if running else None),
             bool(session.s.get("plan_to_build")))
 
 
-__all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "TALK_LIMIT_S", "applies", "ask", "collect", "keep_unasked", "offer_plan_again",
-           "owed", "plan_of", "proceed_offered", "run_talk", "solid_path"]
+__all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "TALK_LIMIT_S", "applies", "ask", "collect", "keep_unasked",
+           "owed", "plan_of", "run_talk", "solid_path"]

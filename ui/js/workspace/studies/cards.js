@@ -73,7 +73,6 @@ export function renderStartCard(el, card, deps = {}) {
   // a card drawn as "replaced" (one card waits: a newer one took its place) no longer waits: its line under the chat box goes too
   if (card && card.state === "replaced") release(`study:${ref}`);
   let study = deps.study || null;
-  let replaced = false;
   // deps.defer: no Proceed until the record has been read (a card from the history must not flash a stale Proceed)
   let ready = !deps.defer || !!(study && study.status);
 
@@ -114,16 +113,12 @@ export function renderStartCard(el, card, deps = {}) {
       fold(!f.card.classList.contains("ws-open"));
       return;
     }
-    if (replaced) return;
+    if (card && card.state === "replaced") return;
     if (wantsProceed && !f.foot.querySelector(".ws-proceed")) {
       f.state.textContent = "";
       const btn = waitFor(`study:${ref}`, f.card, { study: ref }, {
         onSent: () => { f.state.innerHTML = `<span class="ws-quiet">Starting…</span>`; },
-        onReplaced: () => {
-          replaced = true;
-          f.state.innerHTML = `<span class="ws-quiet">Replaced by your message</span>`;
-          fold(true);
-        },
+        onRefused: () => { f.state.textContent = ""; },
       });
       f.foot.appendChild(btn);
     }

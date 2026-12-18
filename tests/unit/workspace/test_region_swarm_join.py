@@ -60,14 +60,18 @@ def test_far_apart_areas_are_tried_at_once_and_joined_by_one_build(lead):
     assert lead.cards[-1]["title"].startswith("Study · ")
     # nothing runs before Proceed
     assert "Proceed" in T.study_round(says(s, "ok"), {"why": "trials"})["refused"]
-    trials = T.study_round(says(s, "Proceed", {"study": sid}), {"why": "Trying both areas at once"})
+    assert "Proceed" in RT.join_reworks(s, {"base": lead.base, "reworks": [
+        {"region": "Tip", "tool": "remesh_size", "where": {"faces": ["F9"]}}]})["refused"]
+    assert lead.engine.briefs[sid] == []
+    trials = lead.press(sid)
     assert len(trials["builds"]) == 2
     briefs = lead.engine.briefs[sid][0]
     assert briefs[0]["commands"] == [{"op": "rework", "base": f"#{lead.base}", "tool": "improve_quality",
                                       "where": {"faces": ["F1"]}}]
     assert briefs[1]["commands"] == [] and "Tip" in briefs[1]["note"]
     assert all(b["rework_of"] == lead.base and b["parent"] == lead.base and b["mode"] == "fix" for b in briefs)
-    assert "refused" in T.study_round(says(s, "again"), {"why": "trials"})     # (the trials run once)
+    with pytest.raises(lead.LEAD.Refused):                                     # (the trials run once)
+        lead.press(sid)
     t1, t2 = trials["builds"]
     _clean(lead, t1, 0.21)
     _clean(lead, t2, 0.18)
@@ -96,7 +100,7 @@ def test_overlapping_areas_are_refused_for_one_build_and_joined_in_order(lead):
     assert plan["joining_builds_needed"] == 2 and plan["overlaps"][0]["areas"] == ["Root", "Fillet"]
     sid = plan["study"]
     assert lead.engine.get_study(sid)["budget"]["builds"] == 4
-    t1, t2 = T.study_round(says(s, "Proceed", {"study": sid}), {"why": "trials"})["builds"]
+    t1, t2 = lead.press(sid)["builds"]
     _clean(lead, t1, 0.2)
     _clean(lead, t2, 0.2)
     reworks = [{"region": "Root", "build": t1, "tool": "improve_quality", "where": {"faces": ["F1"]}},

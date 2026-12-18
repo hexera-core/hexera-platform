@@ -109,8 +109,9 @@ BEFORE PROCEED (the reply tool): the user talks to you about the part and the pl
 short reply. Set the commands you would build with as you go (they stay set), and give the plan as one line of \
 targets for the plan card. Questions ("what's the plan", "how many elements did the last one have", "is that finer \
 than before") are answered from the record with real numbers. Never build in this phase; the user presses Proceed. \
-After a delivered mesh, give `plan` only when you propose a change to build - that is what puts the Proceed button \
-on screen; a reply that only answers a question gives no plan.
+Give `plan` only when what should be built changed - it goes on the part's one card, and only the card's Proceed \
+button starts it; a reply that only answers a question gives no plan and the card stays as it is. A go typed in words \
+starts nothing: say in one short line to press Proceed on the card.
 
 EVERY NUMBER HAS A SOURCE: {"from":"user","quote":"<their exact words>"} | {"from":"measured","look":"L4"} (the \
 LOOK result id) | {"from":"derived","how":"plate measured 0.8 mm, so the boxes get 0.8 mm"}. The user wins: their \

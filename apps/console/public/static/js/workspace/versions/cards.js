@@ -53,7 +53,7 @@ export function renderVersionCard(el, card, deps = {}) {
         f.state.innerHTML = `<span class="ws-quiet">Saving…</span>`;
         if (deps.onIdle) deps.onIdle(check);
       },
-      onReplaced: () => { f.state.innerHTML = `<span class="ws-quiet">Replaced by your message</span>`; },
+      onRefused: () => { sent = false; f.state.textContent = ""; },
     });
     f.foot.appendChild(btn);
   }
@@ -72,7 +72,6 @@ export function renderFamilyCard(el, card, deps = {}) {
   f.body.innerHTML = rows.length ? rowsHtml(rows, 12)
     : card && card.state === "replaced" ? "" : `<div class="ws-quiet">Opus is choosing the three meshes.</div>`;
   const wantsProceed = Array.isArray(card && card.buttons) && card.buttons.includes("proceed");
-  let replaced = false;
 
   function update(study) {
     if (!wantsProceed) return;
@@ -84,10 +83,10 @@ export function renderFamilyCard(el, card, deps = {}) {
       f.state.querySelector(".ws-show-study").addEventListener("click", () => deps.showStudy && deps.showStudy(ref));
       return;
     }
-    if (replaced || f.foot.querySelector(".ws-proceed")) return;
+    if ((card && card.state === "replaced") || f.foot.querySelector(".ws-proceed")) return;
     f.foot.appendChild(waitFor(`study:${ref}`, f.card, { study: ref }, {
       onSent: () => { f.state.innerHTML = `<span class="ws-quiet">Starting…</span>`; },
-      onReplaced: () => { replaced = true; f.state.innerHTML = `<span class="ws-quiet">Replaced by your message</span>`; },
+      onRefused: () => { f.state.textContent = ""; },
     }));
   }
   // the record first, so a family card from the history never flashes a stale Proceed

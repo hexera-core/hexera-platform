@@ -170,7 +170,7 @@ export function onContext(fn) { _contextFns.add(fn); return () => _contextFns.de
 
 /* ------------------------------------------------------------------ the chat */
 
-let _chat = null;          // {send(text, {context}), turnRunning(), stopTurn(), controlsHost()} from composer.js
+let _chat = null;          // {send(text, {context}), press(context), turnRunning(), stopTurn(), controlsHost()} from composer.js
 const _sendQueue = [];
 const _turnFns = new Set();
 const _intercepts = [];
@@ -185,6 +185,9 @@ export const chat = {
   turnRunning() { return _turn === "running"; },
   /** fn("idle" | "running") on each change of the talk turn. */
   onTurnState(fn) { _turnFns.add(fn); return () => _turnFns.delete(fn); },
+  /** The press of a card's Proceed: the only thing that starts anything. context: {study} | {version} | {}. Resolves to
+   *  whether it started (false: the chat says why, and the card can be pressed again). */
+  press(context) { return _chat && _chat.press ? _chat.press(context || {}) : Promise.resolve(false); },
   stopTurn() { return _chat ? _chat.stopTurn() : Promise.resolve(null); },
   /** fn(text) -> true when it handled a typed message (then nothing is sent). */
   interceptSend(fn) { _intercepts.push(fn); return () => { const i = _intercepts.indexOf(fn); if (i >= 0) _intercepts.splice(i, 1); }; },

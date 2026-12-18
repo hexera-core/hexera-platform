@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import numpy as np
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -153,7 +154,19 @@ def _parent():
                            geometry_source_id=None, geometry_interpretation_id=None, geometry_source=None)
 
 
-async def _post(body, *, no_model=True, chat=None, refuse=False, parent=None, face_map=None):
+async def _press(body):
+    """The card's Proceed (application/card_press._start_change): exactly what was sent, under the press's grant."""
+    from meshpipeline.api.schemas.job import DisputeIn
+    from meshpipeline.contracts import start_gate
+    with start_gate.pressed(start_gate.CARD, session_id=_SESSION, card_id="c_1", revision=1, kind="change",
+                            ref=str(_PARENT)):
+        return await sim_module.send_change(_PARENT, DisputeIn.model_validate(body), owner_id=_OWNER, plan="",
+                                            organization_id="", pressed=True)
+
+
+async def _post(body, *, no_model=True, chat=None, refuse=False, parent=None, face_map=None, press=True):
+    """The request as the page sends it - SENDING STARTS NOTHING (Areen, 18 Dec) - then its card's Proceed (`press`),
+    whose run's payload is returned."""
     sent = {}
     parent = parent if parent is not None else _parent()
     face_map = face_map if face_map is not None else (_plate(), 1.0)
@@ -187,6 +200,12 @@ async def _post(body, *, no_model=True, chat=None, refuse=False, parent=None, fa
             patch("meshpipeline.agents.intake.plan_reply._ask", new=AsyncMock(side_effect=RuntimeError("no model"))):
         async with _app() as c:
             resp = await c.post(f"/api/v1/simulation/{_PARENT}/dispute", json=body)
+        assert not sent, "sending a change started a run"
+        if resp.status_code == 202:
+            assert resp.json()["job_id"] is None
+            if press and resp.json()["kind"] != "ask":
+                done = await _press(body)
+                assert str(done.job_id) == str(_CHILD)
     return resp, sent.get("payload")
 
 
@@ -195,7 +214,7 @@ async def test_a_change_request_starts_a_new_run_without_asking_the_reviewer():
                                  "flags": [_mark(0.048, 0.045, 0.0, 0.005), _mark(0.048, 0.042, 0.0, 0.005)]})
     assert resp.status_code == 202, resp.text
     got = resp.json()
-    assert got["kind"] == "change" and got["job_id"] == str(_CHILD) and got["session_id"] == _SESSION
+    assert got["kind"] == "change" and got["session_id"] == _SESSION
     assert [f["id"] for f in got["faces"]] == ["Face_1", "Face_2"] and got["last_run_minutes"] == 29
     assert "user_dispute" not in payload, "the change went to the reviewer as a dispute"
     assert payload["user_notes"][-1]["text"] == _OWNER_WORDS
@@ -203,8 +222,8 @@ async def test_a_change_request_starts_a_new_run_without_asking_the_reviewer():
     # the model is down: the code sentence, which says where, the size step ("finer": half what the last mesh had
     # there, PLAN-fea-36 on a change request), that the rest is measured after (VER-mark23), the new run and its time
     assert got["reply"] == ("Finer on the flat face, 100 × 100 mm, the flat face, 10 × 10 mm only, about half "
-                            "the size the last mesh had there. The rest should stay as it is; I'll measure it and tell you if it moved. Starting a new run; the last "
-                            "one took 29 min.")
+                            "the size the last mesh had there. The rest should stay as it is; I'll measure it and tell you if it moved. It's on the card: press Proceed to start it; the last "
+                            "run took 29 min.")
     # VER-9: the note carries the run it was asked on, so "finer" is against that mesh
     assert payload["user_notes"][-1]["change_of"] == str(_PARENT)
     assert "meets your brief" not in got["reply"]
@@ -284,12 +303,12 @@ async def test_marks_that_cannot_be_tied_because_the_face_list_is_gone_still_sta
     resp, payload = await _post({"comment": "make it finer here", "flags": _TWO_MARKS}, face_map=(None, 1.0))
     assert resp.status_code == 202, resp.text
     got = resp.json()
-    assert got["kind"] == "change" and got["job_id"] == str(_CHILD) and got["faces"] == []
+    assert got["kind"] == "change" and got["faces"] == []
     assert payload["user_notes"][-1]["text"] == "make it finer here"
-    assert "Your marks were not used" in got["reply"] and "Starting a new run" in got["reply"]
+    assert "Your marks were not used" in got["reply"] and "press Proceed" in got["reply"]
     facts = CR.ChangeFacts(kind=CR.KIND_CHANGE, words="finer here", marks=2, marks_lost=True)
     assert change_reply.check(CR.plain_reply(facts), facts.as_dict()) == ""
-    assert change_reply.check("Got it, starting a new run with finer mesh.", facts.as_dict()) != ""
+    assert change_reply.check("Finer there. Press Proceed on the card.", facts.as_dict()) != ""
 
 
 async def test_a_second_look_at_a_mesh_kept_nowhere_is_told_in_plain_words():
@@ -309,18 +328,20 @@ async def test_a_second_look_goes_ahead_when_the_seed_is_kept_though_a_worker_cl
     assert payload["user_dispute"]["of_job_id"] == str(_PARENT)
 
 
-async def test_a_change_request_and_its_reply_are_kept_in_the_chat_with_the_new_run_on_the_users_turn():
+async def test_a_change_request_and_its_reply_are_kept_in_the_chat_and_the_new_run_is_on_the_press():
     chat = _chat([{"role": "assistant", "content": "Your mesh is ready."}])
     resp, _ = await _post({"comment": _OWNER_WORDS, "flags": _TWO_MARKS}, chat=chat)
     assert resp.status_code == 202, resp.text
     got = resp.json()
-    *_, user, reply = chat.messages
-    assert user == {"role": "user", "job_id": str(_CHILD),
+    *_, user, reply, press, started = chat.messages
+    assert user == {"role": "user",
                     "content": f"{_OWNER_WORDS}\n\n2 spots marked: the flat face, 100 × 100 mm, the flat face, 10 × 10 mm"}
     assert reply == {"role": "assistant", "content": got["reply"]}
     # a reload: the history serves both, in order, and the run's box attaches after the person's turn
     from meshpipeline.contracts.user_notes import for_browser
-    assert [for_browser(m) for m in chat.messages][-2:] == [user, reply]
+    assert [for_browser(m) for m in chat.messages][-4:-2] == [user, reply]
+    assert press == {"role": "user", "content": "Proceed", "job_id": str(_CHILD)}
+    assert started["role"] == "assistant" and started["content"].startswith("Making the change now")
 
 
 async def test_an_ask_is_kept_in_the_chat_with_no_run_on_it():
@@ -331,22 +352,38 @@ async def test_an_ask_is_kept_in_the_chat_with_no_run_on_it():
                              {"role": "assistant", "content": resp.json()["reply"]}]
 
 
-async def test_a_refused_request_keeps_nothing_in_the_chat():
+async def test_a_press_refused_for_credits_starts_nothing_and_says_only_that():
+    from fastapi import HTTPException
     chat = _chat()
-    resp, payload = await _post({"comment": _OWNER_WORDS, "flags": _TWO_MARKS}, chat=chat, refuse=True)
-    assert resp.status_code == 402 and payload is None
-    assert chat.messages == []
+    with pytest.raises(HTTPException) as no:
+        await _post({"comment": _OWNER_WORDS, "flags": _TWO_MARKS}, chat=chat, refuse=True)
+    assert no.value.status_code == 402
+    assert [m["content"] for m in chat.messages if m["role"] == "user"][-1].startswith(_OWNER_WORDS)  # (no "Proceed")
+
+
+def test_a_second_change_before_the_press_joins_the_first_on_the_card():
+    a, b = _TWO_MARKS
+    held = {"body": {"comment": "finer here", "flags": [a]}}
+    both = CR.joined_bodies(held, {"comment": "2 mm here", "flags": [b]})
+    assert [f["note"] for f in both["flags"]] == ["finer here", "2 mm here"] and both["comment"] == ""
+    assert CR.joined_bodies({"body": both}, {"comment": "2 mm here", "flags": [b]}) == both       # (sent twice)
+    also = CR.joined_bodies({"body": both}, {"comment": "coarser everywhere else", "flags": []})
+    assert len(also["flags"]) == 2 and also["comment"] == "coarser everywhere else"
+    # what was sent during a run and waits on the card keeps its words and its place
+    run = CR.joined_bodies({"notes": [{"id": "m1", "words": "finer holes", "picks": [{"id": "Face_3", "label": "Face 3"}]}]},
+                           {"comment": "", "flags": [{**a, "ask": "finer"}]})
+    assert run["comment"] == "finer holes (at Face 3)" and len(run["flags"]) == 1
 
 
 async def test_a_doubt_keeps_its_turn_and_a_repeat_of_a_kept_change_keeps_nothing_more():
     chat = _chat()
-    await _post({"comment": "I think this region is bad, look again", "flags": _TWO_MARKS[:1]}, chat=chat)
+    await _post({"comment": "I think this region is bad, look again", "flags": _TWO_MARKS[:1]}, chat=chat, press=False)
     # VER-18: a second look says what it will do, so its turn is kept like a change's
     assert [m["role"] for m in chat.messages] == ["user", "assistant"]
     assert chat.messages[-1]["content"].startswith("I'll take a second look")
     other = _chat()
-    await _post({"comment": _OWNER_WORDS, "flags": _TWO_MARKS}, chat=other)
-    await _post({"comment": _OWNER_WORDS, "flags": _TWO_MARKS}, chat=other)
+    await _post({"comment": _OWNER_WORDS, "flags": _TWO_MARKS}, chat=other, press=False)
+    await _post({"comment": _OWNER_WORDS, "flags": _TWO_MARKS}, chat=other, press=False)
     assert [m["role"] for m in other.messages] == ["user", "assistant"]
 
 
@@ -373,7 +410,7 @@ def _facts(**kw):
 async def test_a_truthful_model_reply_is_said():
     # VER-mark24: the whole part is meshed again, so "nothing else changes" is no longer truthful - the rest is hedged
     ok = ("Finer mesh on the edges of that hole only (the round face, Ø15 mm); the rest should stay as it is. "
-          "Starting a new run; the last one took 29 min.")
+          "It's on the card: press Proceed to start it; the last run took 29 min.")
     got = await change_reply.written(_facts(), ask_fn=AsyncMock(return_value=ok))
     assert got == {"text": ok, "source": change_reply.SOURCE_MODEL, "why": ""}
     promise = ok.replace("; the rest should stay as it is.", ", nothing else changes.")
@@ -383,12 +420,14 @@ async def test_a_truthful_model_reply_is_said():
 
 async def test_the_guard_refuses_an_untruthful_reply():
     f = _facts()
-    assert change_reply.check("The mesh meets your brief. Starting a new run on the round face.", f) == \
+    assert change_reply.check("The mesh meets your brief. Finer on the round face; press Proceed on the card to start it.", f) == \
         "a verdict on the old mesh"
-    assert change_reply.check("Finer on the round face and nothing else changes.", f) == "no new run said"
-    assert change_reply.check("Got it, finer on the round face; starting a new run now.", f).startswith("filler")
-    assert change_reply.check("Finer on the round face; starting a new run, about 45 min.", f).startswith("a number")
+    assert change_reply.check("Finer on the round face and nothing else changes.", f) == "the card's Proceed not said"
+    # NOTHING STARTS BEFORE THE PRESS (Areen, 18 Dec): a reply that claims a run starts is never said
+    assert change_reply.own_check("Finer on the round face; starting a new run now.", f) != ""
+    assert change_reply.check("Got it, finer on the round face; press Proceed on the card to start it.", f).startswith("filler")
+    assert change_reply.check("Finer on the round face; press Proceed on the card, about 45 min.", f).startswith("a number")
     off = _facts(untied=[2])
-    assert change_reply.check("Finer on the round face, starting a new run now.", off) == "a mark not on the part, not said"
+    assert change_reply.check("Finer on the round face; press Proceed on the card to start it.", off) == "a mark not on the part, not said"
     got = await change_reply.written(f, ask_fn=AsyncMock(return_value="Great! The mesh meets your brief!"))
     assert got["source"] == change_reply.SOURCE_FALLBACK and got["text"] == f["plain_version_that_is_exactly_right"]

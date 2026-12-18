@@ -107,13 +107,16 @@ def classify(message: str, engine: str = "") -> str:
 #: THE PLAN STEP'S ONE LINE (agents/intake/flow PLAN): the plan card stands with the notes box and
 #: its Proceed button, and this is all the chat says. Every way back to the plan - an answer to a
 #: question about it, a hedge, a turn that settled nothing - says exactly this, so the step reads the
-#: same every time. A typed yes still starts the run; the button sends "Proceed". No "above" or
+#: same every time. Only the card's Proceed button starts it; a typed yes never does. No "above" or
 #: "below": a plan redone in place is drawn above the line, a new one under it.
-PROCEED_ASK = "Here's the plan. Tell me any mesh requirements here, then say go or press Proceed."
+PROCEED_ASK = "Here's the plan. Tell me any mesh requirements here, then press Proceed on the card."
 #: ...and for "Repair CAD only", which makes no mesh: the same step, never asking for mesh requirements.
 #: Which one a conversation gets is flow.plan_line's call (flow.repair_only).
-REPAIR_PROCEED_ASK = "Here's the repair plan. Say go or press Proceed."
-PROCEED_ASKS = (PROCEED_ASK, REPAIR_PROCEED_ASK)
+REPAIR_PROCEED_ASK = "Here's the repair plan. Press Proceed on the card to start it."
+#: (the last two are how the line read before 18 Dec: conversations kept with it still show their plan under it)
+PROCEED_ASKS = (PROCEED_ASK, REPAIR_PROCEED_ASK,
+                "Here's the plan. Tell me any mesh requirements here, then say go or press Proceed.",
+                "Here's the repair plan. Say go or press Proceed.")
 
 
 def ends_with_proceed_ask(text: object) -> bool:

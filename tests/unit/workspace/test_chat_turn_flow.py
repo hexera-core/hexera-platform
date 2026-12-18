@@ -107,7 +107,7 @@ def _route(monkeypatch, repo):
     monkeypatch.setattr(C, "get_db", lambda: _Db())
     monkeypatch.setattr("meshpipeline.persistence.repositories.session_repository.SessionRepository", lambda: repo)
 
-    async def no_brief(session, owner_id):
+    async def no_brief(session, owner_id, card=None):
         return None
     monkeypatch.setattr(C, "_history_brief", no_brief)
     return C

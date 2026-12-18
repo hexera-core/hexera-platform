@@ -318,12 +318,22 @@ FLOW = [
 ALL = LOOK + ACT + FLOW
 REPORT_ONLY = [t for t in FLOW if t["function"]["name"] == "report"]
 
+#: WHAT A MESSAGE SENT DURING A RUN IS (Areen, 18 Dec: a message that changes the plan never touches the running build
+#: without a press): the engineer's own reading of it, never a word rule
+ABOUT_RUN = ("fits_plan", "changes_plan", "question")
+
 #: before Proceed (and between runs): the conversation about the plan - look, set commands, answer, ask; no build
 REPLY = _tool("reply", "Answer the user now, in ONE short chat message: what you will do with the numbers as "
               "targets, or the answer to their question with real numbers from the record. Ends this turn. "
-              "`plan`: the plan in one line of targets - give it whenever you set or changed commands, so the user "
-              "gets Proceed (leave it out only when nothing changed).",
+              "`plan`: the plan in one line of targets - it goes on the part's card, which only its Proceed button starts. Give "
+              "it whenever what should be built changed (leave it out when nothing changed: the card stays as it is). "
+              "`about_run`: only while a run is going.",
               {"message": {"type": "string"}, "plan": {"type": "string"},
+               "about_run": {"type": "string", "enum": list(ABOUT_RUN), "description":
+                "while a run is going, what their message is. fits_plan: it can be done inside the plan they approved (a "
+                "bad spot to look at, how to do what the card already says). changes_plan: it asks for anything the "
+                "approved card did not say (another size, count, mesher, analysis, a feature to change). question: it "
+                "asks for nothing to be built"},
                "expect_elements": {"type": "array", "items": {"type": "integer"}, "description":
                 "your own estimate of the element count, [low, high], kept in the record as an estimate: say it as an "
                 "expectation ('expect about 15k-25k elements'), never as a fact"}}, ["message"])

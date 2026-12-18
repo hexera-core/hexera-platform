@@ -1195,7 +1195,7 @@ def brief(*, words: str, stage: str, did: Sequence[Mapping] = (), faces: Sequenc
           next_step: str = "", open_question: str = "", plain: str = "") -> dict:
     """Everything the writer is told about this turn. On a turn where the app did nothing with the message (a
     question, a remark, small talk) the note is their message and the context only - no did-list, next step or plain
-    sentence for the model to read back ("nothing changed", "say go or press Proceed"): CHAT-llm12. Pure."""
+    sentence for the model to read back ("nothing changed", "press Proceed"): CHAT-llm12. Pure."""
     labels = [str(f.get("label") or f.get("id") or "") if isinstance(f, Mapping) else str(f) for f in faces or ()]
     did = [dict(i) for i in did or ()]
     acted = any(i.get("status") != NOTHING for i in did)
@@ -1770,7 +1770,7 @@ async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, 
 # #
 
 PLAN_NEXT = ("add any mesh requirement in the chat (a size, a finer spot, a count), click faces on the part and say "
-             "what they need, or say go / press Proceed to start the mesh")
+             "what they need, or press Proceed on the card to start the mesh")
 RUNNING_NEXT = ("watch the run in the box above; once it finishes they can ask about the result or ask for a change "
                 "on it")
 AFTER_RUN_NEXT = "look at the result, ask about it, or ask for a change on the finished mesh"
@@ -1809,8 +1809,8 @@ def intake_next_step_block(state: Mapping, part: Mapping | None = None) -> str:
 
 
 #: CHAT-llm1: said when the model cannot reply to small talk or an off-topic message at the plan step
-CHAT_FALLBACK = ("I can only help with this part's mesh here. Add a requirement, ask about the plan, or say go to "
-                 "start the mesh.")
+CHAT_FALLBACK = ("I can only help with this part's mesh here. Add a requirement, ask about the plan, or press Proceed on "
+                 "the card to start the mesh.")
 #: said to a message while a run is going, when the model cannot write the reply (no ids: CHAT-llm5)
 RUNNING_FALLBACK = ("The mesh is still being made, so nothing can change in this run now. Watch it in the box above; "
                     "once it finishes, ask about the result or tell me what to change.")
@@ -1889,7 +1889,7 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
                   did=[item("made the mesh plan shown on the card", SET)], part=part, plan=plan,
                   facts={"what_this_message_is": "the words that go with the plan the app just made; the app's own "
                                                  "line follows them on screen: \"Here's the plan. Tell me any mesh "
-                                                 "requirements here, then say go or press Proceed.\""})
+                                                 "requirements here, then press Proceed on the card.\""})
         got = await write(b, conversation=[*msgs, {"role": "user", "content": words}], fallback="",
                           where="plan_lead", session_id=session_id, user_id=user_id, ask_fn=ask_fn)
         return got["text"] if got["source"] != SOURCE_FALLBACK else ""
@@ -1900,7 +1900,7 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
 
 REVISION_STAGE = ("a finished mesh was delivered; their newest message asks for a change to it, and the app has just "
                   "made a new mesh plan with it for another run - on the card; nothing is meshed again until they "
-                  "press Proceed or say go")
+                  "press Proceed on the card")
 REVISION_NEW_PLAN = "a new mesh plan for another run, with their newest words"
 
 
@@ -1931,7 +1931,7 @@ async def revision_reply(conversation: Sequence[Any], session: Any, *, job_id: s
                   facts={**({"the_delivered_mesh": delivered} if delivered else {}),
                          "what_this_message_is": "the reply to their change; the app's own line follows it on "
                                                  "screen: \"Here's the plan. Tell me any mesh requirements here, then "
-                                                 "say go or press Proceed.\""})
+                                                 "press Proceed on the card.\""})
         got = await write(b, conversation=msgs, fallback="", where="revision", session_id=sid, user_id=user_id,
                           ask_fn=ask_fn)
         return got["text"] if got["source"] != SOURCE_FALLBACK else ""

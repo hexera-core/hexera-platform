@@ -176,7 +176,7 @@ async def test_two_changes_in_a_row_re_read_from_the_confirmation_and_never_comp
     assert repo.set_intake_patches.await_args.args[2][0]["diameter_mm"] == 106.68
     assert change.old_unit == "m" and change.new_unit == "in" and not change.approval_withdrawn
     assert change.gate is None                                    # nothing on the gate to change
-    assert change.reply().endswith("Say go on when you're ready.")
+    assert change.reply().endswith("Tell me when to go on.")
 
 
 @pytest.mark.asyncio
@@ -238,7 +238,7 @@ async def test_before_anything_was_confirmed_the_unit_changes_and_the_reply_says
                                    session_repo=repo, message="the model was drawn in metres")
     assert not change.reread and change.longest_new_m == pytest.approx(117.0)
     repo.set_intake_patches.assert_not_awaited(); repo.set_messages.assert_not_awaited()
-    assert change.reply() == "The file is in metres, so the part is 117 m long, not 117 mm. Say go on when you're ready."
+    assert change.reply() == "The file is in metres, so the part is 117 m long, not 117 mm. Tell me when to go on."
 
 
 def test_withdrawing_touches_only_a_live_proposal():

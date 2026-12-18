@@ -10,7 +10,7 @@
  * Every listener is registered by `mountComposer`, called once by the entrypoint. Before, they
  * were registered at import time, so importing this file attached handlers.
  */
-import { ASSEMBLY_UPLOAD_MAX_BYTES, chatStreamUrl, chatTicket, confirmGeometryCheck, getChatHistory, getEngineerReply, getGeometryCheck, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
+import { ASSEMBLY_UPLOAD_MAX_BYTES, approveCard, chatStreamUrl, chatTicket, confirmGeometryCheck, getChatHistory, getEngineerReply, getGeometryCheck, getLiveCard, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
   from "../api/endpoints.js";
 import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupportedCopy, supportedCopy }
   from "./intake_formats.js";
@@ -50,8 +50,8 @@ let deps = {
   // the buttons under an application question (what the mesh is for, an FEA part's analysis
   // type), and the function that sends the picked answer
   choices() {},
-  // resolves once the notes' reading has landed (or after a minute): a yes given before the notes were read waits on it
-  notesRead() { return Promise.resolve(); },
+  // the part's live card as the server last sent it (null: none)
+  card() {},
   // the upload opened a session: the page's address names it, so a reload reopens the conversation
   sessionStarted() {},
 };
@@ -59,6 +59,56 @@ export function configureComposer(d) { deps = { ...deps, ...d }; }
 // PLAN-fea-46: the stage's offer pressed (or taken back) moved the notes - the card as it now stands
 if (typeof window !== "undefined") {
   window.addEventListener("hexera:brief", (e) => { if (e && e.detail && deps.brief) deps.brief(e.detail); });
+}
+
+/* THE PART'S ONE LIVE CARD (application/card_rule): what its Proceed would start, as the server last sent it to this page.
+   Every answer that can change it carries it (`card`), and the server's live_card push says to read it again. */
+let _card = null;
+export function noteCard(card) {
+  if (card === undefined) return;
+  _card = card || null;
+  deps.card(_card);
+}
+/** The live card this page holds, or null. */
+export function liveCard() { return _card; }
+export async function refreshCard(sessionId = getState.sessionId()) {
+  if (!sessionId) return null;
+  try { const c = await getLiveCard(sessionId); if (getState.sessionId() === sessionId) noteCard(c); } catch { /* the next answer carries it */ }
+  return _card;
+}
+let _pressing = false;
+/** ONLY THE CARD'S PROCEED STARTS ANYTHING (Areen, 18 Dec): the press goes with the id and the revision of the card on
+ *  screen, so one that changed meanwhile is refused and shown as it is now. `of`: the card the button stands on
+ *  ({study} | {version} | {}), never another one's. Resolves to whether it started. */
+export async function pressCard(of = {}) {
+  const sessionId = getState.sessionId();
+  if (!sessionId || _pressing) return false;
+  _pressing = true;
+  try {
+    const card = _card || await refreshCard(sessionId);
+    const ref = of.study ?? of.version ?? null;
+    if (!card || (ref != null && String(card.ref) !== String(ref))) {
+      await refreshCard(sessionId);
+      deps.chat("assistant", _card ? `That card is out of date. The one waiting now is "${_card.title}".`
+        : "Nothing is waiting for Proceed. Tell me what to mesh.");
+      return false;
+    }
+    // a change on the part's panel still on its way goes first: what starts is what is on screen
+    await flushIntake();
+    const d = await approveCard(sessionId, card.id, card.revision);
+    noteCard(d.card);
+    deps.chat("user", "Proceed");
+    if (d.change_of && d.job_id) {
+      if (d.reply) deps.chat("assistant", d.reply);
+      deps.onChangeStarted(d.change_of, d.job_id, { sessionId });
+    } else if (d.job_id) deps.onJobStarted(d.job_id);
+    else if (d.reply) deps.chat("assistant", d.reply);
+    return true;
+  } catch (e) {
+    if (e && "card" in e) noteCard(e.card); else await refreshCard(sessionId);
+    if (!e || e.status !== 401) deps.chat("assistant", (e && e.message) || "That did not start. Press Proceed again.");
+    return false;
+  } finally { _pressing = false; }
 }
 
 export function enableInput() {
@@ -300,6 +350,7 @@ async function pushFor(sessionId, key, handler) {
       try { d = JSON.parse(ev.data); } catch { return; }
       // THE WORKSPACE'S PUSHES (contract 8.7: view, card, study, worker) go to the packages that listen
       // (workspace/registry.onPush), with or without the turn's key (a card Opus shows mid-turn carries it)
+      if (d && d.status === "live_card") { refreshCard(mine.sessionId); return; }
       if (d && wsReg.emitPush(d)) return;
       const h = d && mine.keys.get(d.key);
       if (h) { h(d); return; }
@@ -389,6 +440,7 @@ function engineerLater(sessionId, key, waiting) {
           // the whole reply, checked on the server, typed out quickly now it is here
           if (got.reply) deps.chat("assistant", got.reply, { typed: true, msg: replyMsg(got) });
         }
+        noteCard(got.card);
         if (got.brief) deps.brief(got.brief);
       }
       // WHAT THE REPLY SET GOING, in our own line under it (the part check's, or why it could not open)
@@ -401,7 +453,7 @@ function engineerLater(sessionId, key, waiting) {
       const f = got.followup;
       if (f === "waiting") { again(FOLLOW_UP_POLL_MS); return; }
       if (f && typeof f === "object") {
-        if (f.line) deps.chat("assistant", f.line);
+        if (f.line) { deps.chat("assistant", f.line); refreshCard(sessionId); }
         if (f.job_id && f.change_of) deps.onChangeStarted(f.change_of, f.job_id, { sessionId });
         else if (f.job_id) openStartedRun(f.job_id);
       }
@@ -642,6 +694,7 @@ export async function watchGeometryCheck(sessionId) {
     if (next) {
       if (next.reply && !startsRun(next)) deps.chat("assistant", next.reply);
       deps.choices(next.choices || [], sendText);
+      if (next.card !== undefined) noteCard(next.card); else refreshCard(sessionId);
       deps.brief(next.brief);
       // ONE MORE MESSAGE AFTER THE PLAN (CFDREQ-37): the flow conditions the plan assumed, asked under the card
       if (next.then && next.then.reply) {
@@ -860,7 +913,7 @@ export function syncSend() {
 
 /* `extra`: what the message carries beside its words - the files attached and faces picked under the box
    (shell/chips.js payload); with either, the words may be empty. A button's own words carry nothing. */
-async function sendText(txt, { again = false, extra = null } = {}) {
+async function sendText(txt, { extra = null } = {}) {
   const sessionId = getState.sessionId();
   // "About #7" goes with every message while it is set, a button's words too (data for Opus, never words); a card's
   // own context (registry.chat.send(text, {context})) goes instead when it names one
@@ -870,10 +923,10 @@ async function sendText(txt, { again = false, extra = null } = {}) {
   const carries = !!(extra && ((extra.attachments || []).length || (extra.faces || []).length));
   if ((!txt && !carries) || !sessionId) return;
   const closeTurn = openTurn();
-  try { await sendTurn(txt, sessionId, extra, carries, again); } finally { closeTurn(); }
+  try { await sendTurn(txt, sessionId, extra, carries); } finally { closeTurn(); }
 }
 
-async function sendTurn(txt, sessionId, extra, carries, again) {
+async function sendTurn(txt, sessionId, extra, carries) {
   const inp = $("chat-input");
   // the chips this message carries (chips.payload's own rule): only they go once it is in
   const carried = carries ? chips.items("chat").filter((i) => !i.pending && i.value != null).map((i) => i.key) : [];
@@ -881,11 +934,11 @@ async function sendTurn(txt, sessionId, extra, carries, again) {
   inp.value = ""; autoResize(inp);
   // the user's bubble shows what they attached, as the conversation will show it after a reload
   const shown = carries ? { attachments: sentRows("chat"), faces: extra.faces, sid: sessionId } : null;
-  const bubble = again ? null : deps.chat("user", txt, shown);
+  const bubble = deps.chat("user", txt, shown);
   disableInput();
   // THE REPLY IS ON ITS WAY (NOTE-18): a requirement at the plan step is read before it is answered - a quiet
   // "Reading…" stands where the reply will be, and goes whatever comes back
-  const waiting = again ? null : deps.pending();
+  const waiting = deps.pending();
   try {
     // NOTE-19: a reading that takes longer than the send waits: the send answers at once, "Reading…" stays, and
     // the reply comes with the card's poll of the reading (no request is held open for it)
@@ -899,6 +952,7 @@ async function sendTurn(txt, sessionId, extra, carries, again) {
     if (carries) { chips.clear("chat", { keys: carried }); sayUnder("chat", ""); }
     if (!startsRun(d) && (!d.reply_later || (d.engineer_reply && d.reply))) deps.chat("assistant", d.reply);
     deps.choices(d.choices || [], sendText);
+    noteCard(d.card);
     deps.brief(d.brief);
     followCheckAfterWords(sessionId);
     // NOTE-spec1: the words go into "Your model" on the part; its one question, when it has one, is asked here once
@@ -913,13 +967,6 @@ async function sendTurn(txt, sessionId, extra, carries, again) {
     } else if (d.reply_later) deps.replyLater(waiting);
     // THE FLOW THE USER SAID (the flow-kind question's buttons): the open stage's form takes it before Proceed
     if (d.stage_flow && _stage && _stage.preset) _stage.preset(d.stage_flow);
-    if (d.yes_after_reading && !again) {
-      // A YES BEFORE THE NOTES WERE READ: the card shows the reading and the parts it finds, and the same
-      // yes is sent again once it lands (a minute at most) - the run then starts, never asked twice
-      await deps.notesRead();
-      if (getState.sessionId() === sessionId) return sendText(txt, { again: true });
-      return;
-    }
     if (d.restage) {
       reopenStage(sessionId);
       return;
@@ -955,6 +1002,7 @@ export async function planAfterModel(sessionId) {
   let h = null;
   try { h = await getChatHistory(sessionId); } catch (e) { h = null; }
   if (!h || !h.brief || h.job_id || getState.sessionId() !== sessionId) return false;
+  noteCard(h.card);
   deps.brief(h.brief);
   return true;
 }
@@ -970,6 +1018,7 @@ export function resumeSession(sessionId, history, { watch = true } = {}) {
   if (btn) btn.remove();
   const inp = $("step-file-input"); if (inp) inp.disabled = true;
   deps.choices((history && history.choices) || [], sendText);
+  noteCard(history && history.card);
   if (history && history.brief) deps.brief(history.brief);
   enableInput();
   if (watch) watchGeometryCheck(sessionId);
@@ -1045,6 +1094,7 @@ export function mountComposer() {
   // THE CHAT FOR THE WORKSPACE PACKAGES (workspace/registry.chat): their sends go the one way a typed message goes
   wsReg._bindChat({
     send: (text, { context } = {}) => sendText(String(text || "").trim(), { extra: context ? { context } : null }),
+    press: (of) => pressCard(of || {}),
     stopTurn: () => { const sid = getState.sessionId(); return sid ? stopTalk(sid) : Promise.resolve(null); },
     controlsHost,
   });

@@ -98,14 +98,15 @@ def test_the_jobs_end_does_nothing_while_the_job_goes_on_and_a_crash_calls_it_on
     _left_in_the_record(tmp_path, store, _note("make it 2 mm instead", "m7"))
     job = _job("running")                     # a fenced crash: another worker carries the job on
     EF, db, start, keep, started, kept = _wired(monkeypatch, job)
-    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep)) == {}
+    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep)) == {}
     assert started == [] and kept == []
     assert not REC.run_over(SID, "jobA", store=store) and REC.claimer(SID, "m7", store=store) is None
     assert not REC.settled(SID, "jobA", store=store)
-    # the new owner's run ends without a mesh: the message is tried again in a change run, said truly
+    # the new owner's run ends without a mesh: the message waits on the card, said truly
     job.status = _job("failed").status
-    got = asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
-    assert got["job"] == "jobB" and kept[0][2].startswith("This run did not deliver a mesh. Now trying again")
+    got = asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep))
+    assert got["card"] is True and started == []
+    assert kept[0][2].startswith("This run did not deliver a mesh. The change you sent while it was building is on the card")
     assert REC.claimer(SID, "m7", store=store) == {"id": "m7", "by": "jobA", "delivered": False}
     assert REC.settled(SID, "jobA", store=store)
     # the worker's crash path calls it only when ITS failure was written (finalize_crash's outcome)
@@ -122,15 +123,15 @@ def test_a_run_parked_on_a_question_is_not_handed_over_and_its_message_waits(tmp
     _left_in_the_record(tmp_path, store, _note("make it 2 mm instead", "m7"))
     job = _job("pending_review")
     EF, db, start, keep, started, kept = _wired(monkeypatch, job)
-    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep)) == {}
+    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep)) == {}
     assert started == [] and kept == [] and not REC.run_over(SID, "jobA", store=store)
     assert [n["id"] for n in REC.leftovers(SID, store=store)] == ["m7"]      # still queued, unclaimed
     assert REC.claimer(SID, "m7", store=store) is None
     # the user answers and the run goes on to deliver: now it is handed over
     job.status = _job("succeeded").status
-    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
-    assert kept[0][2] == ("Here's the mesh. Now making the change you sent while it was building: "
-                          "“make it 2 mm instead”.") and started == [["m7"]]
+    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep))
+    assert kept[0][2].startswith("Here's the mesh. The change you sent while it was building is on the card: “make it "
+                                 "2 mm instead”.") and started == []
 
 
 # ------------------------------------------------------------- 4. a stop tells the user what became of it
@@ -170,10 +171,10 @@ def test_a_cancel_tells_the_user_their_message_is_kept_for_the_next_run(tmp_path
     store = _Store()
     _left_in_the_record(tmp_path, store, _note("finer holes", "m8"))
     EF, db, start, keep, started, kept = _wired(monkeypatch, _job("cancelled"))
-    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
+    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep))
     assert started == []
-    assert kept[0][2] == ("The run was stopped, so the change you sent while it was building was not made: "
-                          "“finer holes”. It's kept, and the next run you start builds it.")
+    assert kept[0][2] == ("The run was stopped, so the change you sent while it was building was not made. It is on "
+                          "the card: “finer holes”. Press Proceed to start it.")
     assert kept[0][3] == {"followup_of": "jobA", "followup": ["m8"]}
     assert [n["id"] for n in REC.leftovers(SID, store=store)] == ["m8"]
 
@@ -252,7 +253,7 @@ def test_a_run_picked_up_by_a_new_worker_takes_its_messages_into_its_own_mesh(tm
     part, eng, said = _drive_env(tmp_path, monkeypatch, store,
                                  _plan_build_report(2.0, "2 mm", "2 mm everywhere. Engine: gmsh."))
     # the first worker's run took the message in but died before its record was stored: the record holds it untaken
-    _full_record(tmp_path, store, _note("make it 2 mm instead", "m7"))
+    _full_record(tmp_path, store, {**_note("make it 2 mm instead", "m7"), "about": "fits_plan"})
     ws = tmp_path / "base" / "jobA" / "generation_1" / "attempt_0"
     _stage(part, ws)
     first = {"text": "Mesh it at 4 mm everywhere.", "source": "chat", "turn": 1}

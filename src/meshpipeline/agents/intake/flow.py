@@ -177,10 +177,13 @@ def _ends_with(text: Any, line: str) -> bool:
     return bool(line) and (t == line or t.endswith("\n\n" + line))
 
 
+#: said until 18 Dec 2026 to a yes typed before the notes were read; chats kept from then still hold it
+READING_FIRST_SAID = "Reading your last requirement first; the run starts as soon as it's read."
+
+
 def step_of(text: Any) -> tuple[str, ...]:
     """The step(s) one assistant message is: one id, or (ANSWER, step) for a brief answer the
     application closed with a step's own words. Any other message is the model's answer."""
-    from meshpipeline.agents.intake import message as msg
     from meshpipeline.application import purpose_map as pm
     from meshpipeline.application.geometry_confirmation import CONFIRMED_MARK
     from meshpipeline.application.geometry_hold import DRAWING_MARK
@@ -194,10 +197,10 @@ def step_of(text: Any) -> tuple[str, ...]:
         return (STAGE,)
     if t.startswith(CONFIRMED_MARK):
         return (CONFIRMED,)
-    if t == msg.READING_FIRST_REPLY:
+    if t == READING_FIRST_SAID:
         return (READING,)
     from meshpipeline.agents.intake import plan_talk as PT
-    if t in (PT.ASK_LINE, PT.HOLD_LINE, PT.KEPT_LINE):
+    if t in (PT.ASK_LINE, PT.ASKED_BEFORE, PT.HOLD_LINE, PT.KEPT_LINE):
         # NOTE-18: the one go question is the plan step asking again, in fewer words; "not starting yet" is too, and
         # so is "I'll keep those" (the OK to the conditions the plan assumed, CFDREQ-37)
         return (PLAN,)
@@ -489,7 +492,7 @@ def conditions_changed_at_plan(text: Any, messages: Iterable[Any]) -> bool:
         _found(rx, t) is not None for rx in (_SPEED, _RESOLVED, _FUNCTIONS))
 
 
-#: "OK" to the conditions the plan assumed - kept as they are (never "yes" or "go ahead": those start the run)
+#: "OK" to the conditions the plan assumed - kept as they are (never "yes" or "go ahead": those speak of the run)
 _KEEP = re.compile(r"^\s*(ok|okay|fine|sounds good|looks good|that'?s fine|correct|default|use (?:the )?defaults?|"
                    r"keep (?:it|them|that|those|the defaults?))\b[.! ]*$", re.I)
 

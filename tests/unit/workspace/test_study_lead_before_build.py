@@ -61,7 +61,12 @@ async def test_no_proceed_is_shown_until_a_card_is_up(monkeypatch):
     opus.finish()
     got = await opus.poll()
     assert got["awaiting_confirmation"] is True and got["brief"]["proceed_ask"]
-    await world.say("Proceed")                                            # seen: the button starts it
+    assert got["card"]["kind"] == "plan" and got["card"]["can_approve"] is True
+    await world.say("Proceed")                                            # a typed word starts nothing
+    assert world.dispatched is False
+    opus.finish()
+    await opus.poll()
+    await world.press()                                                   # the card's button does
     assert world.dispatched is True
 
 
@@ -73,27 +78,24 @@ async def test_the_recorded_proceed_waits_for_opus_and_starts_nothing(monkeypatc
     assert out.reply_later and out.engineer_reply not in ("", None, first) and not out.brief.get("proceed_ask")
     assert (await opus.poll(out.engineer_reply)) == {"status": "thinking", "doing": EC.WAITING_WORDS}
 
-    refused = []
-
     def family(s, text):
         CR.put_up(str(SID), "family", "st_1", "Mesh family \u00b7 3 sizes")
     opus.turn = family
     opus.finish()                                                         # its first answer, with the family card
-    opus.turn = lambda s, text: refused.append(CR.approved(s, "family", "st_1", text))
+    opus.turn = None
     opus.reply = "The family card is ready. Press Proceed on it to build the three meshes."
     got = await opus.poll(first)
     assert got["reply"] == "Here is the family card." and got["next_reply"] == out.engineer_reply
     assert [a["text"] for a in opus.asked[1:]] == ["Proceed"] and opus.asked[1]["key"] == out.engineer_reply
     opus.finish()
-    assert refused == [CR.BEFORE_CARD]                                    # sent before the card: it approves nothing
     after = await opus.poll(out.engineer_reply)
     assert after["reply"].startswith("The family card is ready") and world.dispatched is False
     assert [w for r, w in _said(world) if r == "assistant"][-2:] == ["Here is the family card.", after["reply"]]
-    # the same word now that the card has been seen is Opus's to take
-    opus.turn = lambda s, text: refused.append(CR.approved(s, "family", "st_1", text))
+    # the same word now that the card has been seen starts nothing either: the card still waits for its button
     await world.say("Proceed")
     opus.finish()
-    assert refused[-1] == "" and world.dispatched is False
+    row = CR.front(str(SID))
+    assert (row["kind"], row["state"], row["revision"]) == ("family", CR.WAITING, 1) and world.dispatched is False
 
 
 async def test_whichever_message_the_page_polls_both_answers_come_and_it_is_sent_on_once(monkeypatch):
@@ -138,7 +140,7 @@ async def test_a_failed_first_answer_is_said_so_and_the_next_words_are_the_first
     await world.say("Proceed")
     assert world.dispatched is False and len(opus.asked) == 2
     assert FAMILY in opus.asked[1]["text"] and opus.asked[1]["text"].endswith("Proceed")
-    assert gh.CONTINUE_TEXT not in opus.asked[1]["text"] and EC.sent_before_card(str(SID))
+    assert gh.CONTINUE_TEXT not in opus.asked[1]["text"]
 
 
 async def test_an_answer_with_no_plan_leaves_nothing_to_start(monkeypatch):
@@ -148,17 +150,6 @@ async def test_an_answer_with_no_plan_leaves_nothing_to_start(monkeypatch):
     assert got["awaiting_confirmation"] is False and not got["brief"].get("proceed_ask")
     await world.say("Proceed")
     assert world.dispatched is False and opus.asked[-1]["text"] == "Proceed"
-
-
-async def test_start_plan_is_refused_on_words_sent_before_the_plan_was_up(monkeypatch):
-    world, opus, _ = await _thinking(monkeypatch, reply="Plan: 2 mm tets.", proceed=True)
-    key = (await world.say("go")).engineer_reply
-    opus.finish()
-    opus.turn = lambda s, text: T.start_plan(s, {"said": text})
-    await opus.poll(key)
-    opus.finish()
-    await opus.poll(key)
-    assert CR.BEFORE_CARD in opus.said["refused"] and world.dispatched is False
 
 
 async def test_a_turn_no_worker_took_is_failed_at_once(monkeypatch):
@@ -237,7 +228,7 @@ async def test_opus_is_given_the_same_facts(monkeypatch):
     monkeypatch.setattr(EC, "owed", lambda sid: {"key": "k", "status": "thinking", "since": time.time(), "early": True})
     monkeypatch.setattr(EC, "waiting", lambda sid: {"key": "k", "sent": time.time(), "at": time.time() - 90})
     told = " ".join(T.LEAD._this_message(str(SID), s))
-    assert "reached you 90 s after" in told and "it approves nothing" in told
+    assert "reached you 90 s after" in told and "before they had seen it" in told
 
 
 # ----------------------------------------------------------------- 3. one file, one answer before and after the route

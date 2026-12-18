@@ -49,9 +49,7 @@ class MessageStatus(str, enum.Enum):
     #: the session's run is still in flight; the message was recorded and nothing else happens.
     #: Once that run ends the same session takes the next message as the start of another run.
     already_dispatched = "already_dispatched"
-    #: an unambiguous approval - the route hands off to the approval authority
-    approve = "approve"
-    #: an ambiguous reply to a standing approval; asked once, deterministically
+    #: a go in words, or an ambiguous reply, to a standing plan: nothing starts, the card's Proceed does
     approval_deferred = "approval_deferred"
     #: a correction or rejection; the snapshot can never dispatch again - then run the turn
     approval_invalidated = "approval_invalidated"
@@ -68,9 +66,6 @@ class MessageStatus(str, enum.Enum):
     #: part's analysis type is still open: the application's one short question, with buttons, is
     #: the whole reply (application/purpose_map)
     purpose_question = "purpose_question"
-    #: a yes before the notes were finalized: they are read first, and the same yes then starts the
-    #: run (NOTE-5)
-    reading_first = "reading_first"
     #: a bare yes with no plan awaiting it: never the model's - our fixed line with the true state, and the plan
     #: offered again when there is one (a run that did not start, a plan that expired)
     yes_nothing_pending = "yes_nothing_pending"
@@ -173,7 +168,7 @@ class MessageOutcome:
         return self.status in (MessageStatus.approval_deferred, MessageStatus.unit_question,
                                MessageStatus.already_dispatched, MessageStatus.geometry_hold,
                                MessageStatus.unit_changed, MessageStatus.purpose_question,
-                               MessageStatus.reading_first, MessageStatus.yes_nothing_pending,
+                               MessageStatus.yes_nothing_pending,
                                MessageStatus.before_route_talk)
 
     @property
@@ -369,13 +364,10 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
                             "another run", run.job_id, run.status or "record gone",
                             inbound.session_id)
 
-        # A CARD'S MESSAGE (the study's or a version's Proceed, or any word while a study holds the part's Proceed) is
-        # Opus's to read: never the mesh plan's approval, never the "nothing is waiting" reply (dev, 18 Dec)
-        card = await card_turn(inbound, locked)
         # NO WORD RULE BEFORE OPUS (clean-out rule 3): on the engineer's session a typed message is Opus's to read -
         # "yes" after a delivered run included (it answers Opus's own question there)
         opus = await opus_reads(inbound, locked, gate=gate, messages=messages)
-        nothing = None if (card or opus) else yes_with_nothing_pending(inbound.content, gate, run, messages)
+        nothing = None if opus else yes_with_nothing_pending(inbound.content, gate, run, messages)
         if nothing is not None:
             # A BARE YES WITH NO PLAN AWAITING IT never reaches the model: after a run refused at dispatch it wrote
             # "The run is submitted. The application handles mesh generation..." and no run was (m483 round 10)
@@ -391,8 +383,7 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
                                   transition=GateTransition(revision=revision), previous_run=previous)
 
         outcome = await _settle(inbound, db, gate=gate, locked=locked, messages=messages,
-                                revision=revision, session_repo=session_repo, logger=logger, card=card,
-                                opus=opus)
+                                revision=revision, session_repo=session_repo, logger=logger, opus=opus)
         try:
             await db.commit()
         except Exception:
@@ -402,14 +393,6 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
                 from meshpipeline.application import geometry_hold as gh
                 gh.withdraw_naming(str(inbound.session_id))
             raise
-
-    if outcome.status is MessageStatus.approve:
-        # Dispatch is the approval authority's, and it takes the lock itself. Hand back the
-        # session it must operate on, read after this transaction committed.
-        async with db_factory() as db:
-            fresh = await session_repo.get_for_owner(db, inbound.session_id, inbound.owner_id)
-        return MessageOutcome(status=MessageStatus.approve, session=fresh,
-                              transition=outcome.transition, previous_run=previous)
 
     if outcome.continues_to_intake:
         async with db_factory() as db:
@@ -431,34 +414,6 @@ def _engineer_session(locked) -> bool:
         return False
 
 
-#: the context keys that name a card waiting for the user's Proceed (contract 8.3)
-CARD_KEYS = ("study", "version")
-
-
-async def card_turn(inbound: InboundMessage, locked) -> str:
-    """WHY THIS MESSAGE IS A CARD'S AND NOT THE MESH PLAN'S, in a few words for the log; "" when it is not.
-    - It carries a card's context ({"study": id} or {"version": id}): the Proceed on that card.
-    - Or, on the engineer's session, another kind of card is in front (a study, family or version: one card waits,
-      Areen 18 Dec) or a study runs: the old plan's Proceed is withdrawn, so a bare "Proceed", "looks good" or "go" is
-      Opus's to read (application/card_rule.holds_plan).
-    Dev, 18 Dec: Proceed on the study card was taken as the plan's approval and started a plain mesh job; the study
-    stayed waiting and Opus never saw the turn."""
-    ctx = inbound.context or {}
-    for k in CARD_KEYS:
-        if str(ctx.get(k) or "").strip():
-            return f"context.{k}"
-    if not _engineer_session(locked):
-        return ""
-    import asyncio
-    try:
-        from meshpipeline.application import card_rule as CR
-        return await asyncio.to_thread(CR.holds_plan, str(inbound.session_id))
-    except Exception:  # noqa: BLE001 - unknown: the plan's own path stands
-        return ""
-
-
-#: the words the plan card's Proceed button sends (ui/js/main.js proceedPlan)
-PROCEED_BUTTON = "Proceed"
 #: how long a failed Opus turn counts as "Opus not reachable" for this chat: the word rules answer meanwhile
 OPUS_DOWN_S = 15 * 60
 
@@ -479,46 +434,18 @@ def _opus_reachable(session_id: str) -> bool:
     return not (status == "thinking" and time.time() - since > EC.TALK_LIMIT_S + 120)
 
 
-def _proceed_armed(inbound: InboundMessage, gate: dict, messages: list) -> bool:
-    """The plan card's own Proceed, answering exactly the plan offered for this message (the approval authority's
-    verify would take it): our button, not words to read."""
-    if inbound.content.strip() != PROCEED_BUTTON or inbound.attachments or inbound.faces:
-        return False
-    approval = gate.get("approval")
-    if not ap.is_live(approval):
-        return False
-    users = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user")
-    return int((approval or {}).get("expected_confirmation_msg_count", -1)) == users
-
-
 async def opus_reads(inbound: InboundMessage, locked, *, gate: dict, messages: list) -> str:
     """RULE 3 OF THE CLEAN-OUT (integration, 18 Dec): NO WORD RULE OVERRIDES OPUS WHILE IT IS REACHABLE. On the
     engineer's session every message is Opus's to read - a "yes" after a delivered run, a unit, the other analysis
-    named, "ok" to the conditions, "go ahead" or "looks good" to the plan - except our own buttons: the plan card's
-    Proceed answering the plan offered for it, and a click on a choice we offered (_ours). Opus starts the plan on a
-    clear yes in words itself (start_plan: code checks the words are this message's). The word rules stay for the
-    other routes, and answer here only while Opus is not reachable. The reason in a few words for the log; ""
-    when the word rules read it."""
+    named, "ok" to the conditions, "go ahead" to the plan (it answers that Proceed on the card starts it) - except a
+    click on a choice we offered (_ours). The word rules stay for the other routes, and answer here only while Opus is
+    not reachable; they start nothing either. The reason in a few words for the log; "" when the word rules read it."""
     if not _engineer_session(locked):
         return ""
     import asyncio
-    if ap.is_live(gate.get("approval")) and await asyncio.to_thread(_no_card_yet, str(inbound.session_id)):
-        # NOTHING STARTS THAT NOBODY HAS SEEN (dev, 18 Dec, session 518ad6c4: "Proceed" typed while Opus was still on
-        # its first answer was read as a plain go, by code): no button and no word rule before a card of Opus's is up
-        return "engineer session: no card is up yet"
-    if _proceed_armed(inbound, gate, messages) or _ours(inbound.content, messages):
-        return ""
-    if not await asyncio.to_thread(_opus_reachable, str(inbound.session_id)):
+    if _ours(inbound.content, messages) or not await asyncio.to_thread(_opus_reachable, str(inbound.session_id)):
         return ""
     return "engineer session: Opus reads every typed message"
-
-
-def _no_card_yet(session_id: str) -> bool:
-    try:
-        from meshpipeline.application import engineer_chat as EC
-        return EC.no_card_yet(session_id)
-    except Exception:  # noqa: BLE001 - unknown: the plan's own path stands
-        return False
 
 
 def _to_engineer(revision: str) -> MessageOutcome:
@@ -529,10 +456,10 @@ def _to_engineer(revision: str) -> MessageOutcome:
 
 
 async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: list,
-                  revision: str, session_repo, logger, card: str = "", opus: str = "") -> MessageOutcome:
+                  revision: str, session_repo, logger, opus: str = "") -> MessageOutcome:
     if opus:
         # RULE 3: the unit, the other analysis, "ok" to the conditions, a go in words - none is read here while Opus
-        # answers this chat: the plan stands untouched and Opus reads the message (its set_unit, its start_plan)
+        # answers this chat: the plan stands untouched and Opus reads the message (its set_unit)
         logger.info("intake message: Opus reads it (%s) - no word rule - session=%s", opus, inbound.session_id)
         return _to_engineer(revision)
     changed = await _settle_unit_change(inbound, db, locked=locked, messages=messages,
@@ -550,17 +477,11 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
     if remarked is not None:
         return remarked
     approval = gate.get("approval")
-    if ap.is_live(approval) and card:
-        # A CARD'S PROCEED IS NOT THE PLAN'S: the plan stands untouched, nothing starts, Opus reads the message (and,
-        # for a study's Proceed, records it and starts the round itself)
-        logger.info("intake message: a card's message (%s) - the plan's approval is not taken - session=%s", card,
-                    inbound.session_id)
-        return _to_engineer(revision)
     if ap.is_live(approval):
         # the summary's own engine, named in the answer, is part of the yes, not a change
         engine = str(((approval or {}).get("payload") or {}).get("mesh_engine") or "")
         intent = ap.classify(inbound.content, engine=engine)
-        # THE PLAN STEP IS A CONVERSATION (NOTE-18): a plain "go" in any words starts the run; a requirement is kept
+        # THE PLAN STEP IS A CONVERSATION (NOTE-18): a plain "go" starts nothing; a requirement is kept
         # and answered with what the checklist took; a go asked back is asked once; the rest is the intake's
         from meshpipeline.agents.intake import consent as _consent
         from meshpipeline.agents.intake import plan_go as PG
@@ -574,7 +495,7 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
         from meshpipeline.agents.intake import flow as _flow
         if not (inbound.attachments or inbound.faces) and _flow.conditions_kept_at_plan(inbound.content, messages):
             # CFDREQ-37 (rulebook 122): "OK" TO THE CONDITIONS THE PLAN ASSUMED keeps them and starts nothing - the
-            # plan stands, one turn further on (Proceed or a go starts it). The plan line already stands above the
+            # plan stands, one turn further on (the card's Proceed starts it). The plan line already stands above the
             # question, so the answer is one short line of its own, never that line again
             gate["approval"] = {**(ap.defer(approval) or {}), "expires_at": time.time() + ap.APPROVAL_TTL_S}
             await session_repo.set_intake_gate(db, inbound.session_id, gate)
@@ -710,31 +631,19 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
                 transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
                                           approval_status=ap.AWAITING))
         if intent == ap.APPROVE_INTENT:
-            # NOTE-53: WORDS ASKED AFTER THE LAST RUN REACH THIS ONE - "make it finer around the bolt holes" typed
-            # after a delivery, answered with a question and then "go", was in no note, and the run made the same
-            # mesh again in silence (dev, 11 Dec, fault 8)
-            await keep_asks_since_run(inbound, db, locked=locked, messages=messages, session_repo=session_repo,
-                                      logger=logger)
-        if intent == ap.APPROVE_INTENT and not (approval or {}).get("notes_read_first") \
-                and not _engineer_session(locked) and await notes_unread(inbound, locked):
-            # A YES BEFORE THE NOTES WERE FINALIZED (NOTE-5): the words are read now - the card shows
-            # "Reading your notes…" and then the parts they name - and the same yes starts the run once
-            # they land (the console sends it again; a minute at most). Held once: the next yes runs.
-            gate["approval"] = {**(ap.defer(approval) or {}), "notes_read_first": True}
+            # A GO IN WORDS STARTS NOTHING (Areen, 18 Dec: "The chat will never go on to mesh unless u click the
+            # approve/proceed button"): the plan stands, one turn further on, and one short line points at its card
+            if uc.already_asked(gate) and not uc.needs_confirmation(locked):
+                gate = uc.answered(gate)
+            gate["approval"] = {**(ap.defer(approval) or {}), "expires_at": time.time() + ap.APPROVAL_TTL_S}
             await session_repo.set_intake_gate(db, inbound.session_id, gate)
-            await session_repo.append_message(db, inbound.session_id, "assistant", READING_FIRST_REPLY)
-            logger.info("intake message: a yes before the notes were read - read first - session=%s",
+            await session_repo.append_message(db, inbound.session_id, "assistant", PRESS_PROCEED)
+            logger.info("intake message: a go in words - nothing starts, the card's Proceed does - session=%s",
                         inbound.session_id)
             return MessageOutcome(
-                status=MessageStatus.reading_first, reply=READING_FIRST_REPLY, awaiting_confirmation=True,
+                status=MessageStatus.approval_deferred, reply=PRESS_PROCEED, awaiting_confirmation=True,
                 transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
                                           approval_status=ap.AWAITING))
-        if intent == ap.APPROVE_INTENT:
-            logger.info("intake message: application-owned approval - session=%s snapshot=%s",
-                        inbound.session_id, (approval or {}).get("id"))
-            return MessageOutcome(status=MessageStatus.approve,
-                                  transition=GateTransition(revision=revision,
-                                                            approval_status=ap.AWAITING))
         if intent == ap.QUESTION_INTENT:
             # A question about the summary changes nothing: the summary stands, one turn further
             # on, and the intake answers. The user's next clear yes lands on it; a change after
@@ -910,9 +819,7 @@ def _plan_line(messages, approval=None) -> str:
     return _flow.plan_line(messages or (), (approval or {}).get("payload") if isinstance(approval, dict) else None)
 
 
-#: said while a yes waits for a requirement typed at the plan step to be read (the run starts the moment it is)
-READING_FIRST_REPLY = "Reading your last requirement first; the run starts as soon as it's read."
-#: CHAT-new5: a yes waits only for requirements typed at the plan step - never for the first answer alone (3 Dec:
+#: CHAT-new5: a press waits only for requirements typed at the plan step - never for the first answer alone (3 Dec:
 #: "Reading your notes first" on runs with no notes, and a second Proceed in the conversation)
 READ_FIRST_RULE = "CHAT-new5"
 
@@ -920,7 +827,7 @@ READ_FIRST_RULE = "CHAT-new5"
 def typed_at_plan(locked) -> bool:
     """CHAT-new5: whether the user typed a requirement once the plan stood - a note from the notes box, or a chat
     note of a turn after the plan was proposed (its approval's `proposal_msg_count`). The first answer and the
-    answers before the plan are not: the run reads them itself, and a yes on them starts the run at once."""
+    answers before the plan are not: the run reads them itself."""
     from meshpipeline.contracts.user_notes import SOURCE_CHAT, SOURCE_CONSOLE, own_notes, system_written
     approval = (getattr(locked, "intake_gate", None) or {}).get("approval") or {}
     try:
@@ -944,22 +851,6 @@ def typed_at_plan(locked) -> bool:
         if n.get("source") == SOURCE_CHAT and isinstance(turn, int) and turn > planned_at:
             return True
     return False
-
-
-async def notes_unread(inbound: InboundMessage, locked) -> bool:
-    """Whether a requirement the user typed at the plan step (typed_at_plan) is not read yet for the words as they
-    stand - in which case the reading is started now. The first answer alone never holds a yes (CHAT-new5). Never
-    raises: False when unsure."""
-    if not typed_at_plan(locked):
-        return False
-    try:
-        import asyncio
-
-        from meshpipeline.application import part_matches as PM
-        got = await asyncio.to_thread(lambda: PM.before_run(locked, owner_id=inbound.owner_id))
-    except Exception:  # noqa: BLE001 - the run reads the notes itself
-        return False
-    return got == "read"
 
 
 def fea_words(messages: list) -> bool:
@@ -1553,7 +1444,7 @@ async def _settle_unit_change(inbound: InboundMessage, db, *, locked, messages: 
         # UNIT-6: the new length is said on this turn too - the hold used to swallow the unit reply whole
         hold = await _settle_geometry_hold(inbound, db, locked=locked, messages=messages,
                                            revision=revision, session_repo=session_repo, logger=logger,
-                                           note=change.reply().rsplit(" Say go on", 1)[0])
+                                           note=change.reply().rsplit(" Tell me when to go on", 1)[0])
         if hold is not None:
             return hold
     reply = change.reply()
@@ -1617,7 +1508,7 @@ async def _settle_unit_that_holds(inbound: InboundMessage, db, *, gate: dict, lo
     sid = str(inbound.session_id)
     if not uc.needs_confirmation(locked):
         return None
-    go = inbound.content.strip() == PROCEED_BUTTON or ap.classify(inbound.content) == ap.APPROVE_INTENT
+    go = ap.classify(inbound.content) == ap.APPROVE_INTENT
     waiting = uc.holds_check(gate)
     if not waiting and not (go and gh.check_ready(sid)):
         return None
@@ -1772,35 +1663,56 @@ _REQUIREMENT_WRITES: tuple[tuple[str, str], ...] = (
 _EVENT_KEYS = ("_intake_training_event", "_intake_agent_run_event")
 
 
-async def offer_plan_again(session_id, *, session_repo, db_factory, again: bool = True,
-                           this_message: bool = False) -> bool:
-    """ADDENDUM 1 (an FEA solid, application/engineer_chat): the AI mesh engineer's answered reply left a plan to
-    build, so the plan is offered - a fresh awaiting snapshot of the same approved submission, answerable by the
-    user's next message (the plan card's Proceed builds what the engineer told them). `again` False: kept as it is
-    when it is already offered for the next message (a reply collected twice). `this_message`: offered for the user's
-    LAST message instead - the one Opus judged a clear yes (its start_plan), which the authority then dispatches.
-    False when there is no plan to offer."""
+
+
+#: the answer to a go in words, on the routes our word rules read
+PRESS_PROCEED = "Press Proceed on the card to start it."
+
+
+async def under_session_lock(session_id, do, *, session_repo, db_factory) -> Any:
+    """One short step done while this session's row is held (the lock a message, an approval and a change take), in a
+    worker thread: the card's press claims the card this way, so two presses can never both have it."""
+    async with db_factory() as db:
+        await session_repo.get_for_update(db, session_id)
+        got = await asyncio.to_thread(do)
+        await db.commit()
+    return got
+
+
+async def arm_for_press(session_id, owner_id: str, *, organization_id: str = "", session_repo, db_factory,
+                        job_repo=None) -> tuple[str, Any]:
+    """THE PLAN CARD'S PROCEED WAS PRESSED (application/card_press): under the session's lock the ended run is let go,
+    the press is written as the user's turn, what was asked since the last run is kept for this one, and the plan is
+    armed for exactly this turn - the approval authority then verifies and dispatches it. ("", the session), or (the
+    plain reason, None) with nothing changed."""
+    import logging
+    log = logging.getLogger(__name__)
     async with db_factory() as db:
         locked = await session_repo.get_for_update(db, session_id)
-        if locked is None:
-            return False
+        if locked is None or str(locked.owner_id) != str(owner_id):
+            return "This chat could not be found.", None
         gate = dict(getattr(locked, "intake_gate", None) or {})
         approval = gate.get("approval")
+        run = await _last_run(db, locked=locked, gate=gate, job_repo=job_repo)
+        if run is not None and run.live:
+            return "This part's mesh is still being made. Proceed opens when it ends.", None
         if not approval or not approval.get("payload") or approval.get(ap.PART_REOPENED):
-            return False
-        if getattr(locked, "job_id", None):
-            # (the plan is this run's: offered again it would lose the run it started - a reload while it goes)
-            return False
-        users = sum(1 for m in getattr(locked, "messages", None) or [] if isinstance(m, dict)
-                    and m.get("role") == "user")
-        if not again and not this_message and ap.is_live(approval) \
-                and int(approval.get("expected_confirmation_msg_count", -1)) == users + 1:
-            await db.rollback()
-            return True
-        gate["approval"] = ap.rearm(approval, user_msg_count=users - 1 if this_message else users)
+            return NO_PLAN_REPLY, None
+        if run is not None and getattr(locked, "job_id", None):
+            await session_repo.release_job(db, session_id)
+        inbound = InboundMessage(session_id=session_id, owner_id=str(owner_id), content="Proceed",
+                                 organization_id=organization_id)
+        messages = list(getattr(locked, "messages", None) or [])
+        await session_repo.append_message(db, session_id, "user", inbound.content)
+        messages.append({"role": "user", "content": inbound.content})
+        # NOTE-53: words asked after the last run reach this one
+        await keep_asks_since_run(inbound, db, locked=locked, messages=messages, session_repo=session_repo, logger=log)
+        users = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user")
+        gate["approval"] = ap.rearm(approval, user_msg_count=users - 1)
         await session_repo.set_intake_gate(db, session_id, gate)
         await db.commit()
-    return True
+    async with db_factory() as db:
+        return "", await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
 
 
 async def engineer_unit_change(session_id, unit, *, session_repo, db_factory) -> dict:
@@ -1970,6 +1882,10 @@ async def keep_change_request(session_id: uuid.UUID, owner_id: str, *, said: str
         if job_id and any(isinstance(m, dict) and m.get("job_id") == job_id
                           for m in getattr(locked, "messages", None) or []):
             return False
+        last = [(m.get("role"), m.get("content")) for m in (getattr(locked, "messages", None) or [])[-2:]
+                if isinstance(m, dict)]
+        if said and not job_id and last == [("user", said), ("assistant", reply)]:
+            return False                        # (the same change sent twice: one card, said once)
         if said:
             await session_repo.append_message(db, session_id, "user", said,
                                               extra={"job_id": job_id} if job_id else None)
@@ -2186,5 +2102,5 @@ def _reply_of(result: dict) -> str:
 
 __all__ = ["STILL_RUNNING_REPLY", "GateChange", "GateTransition", "InboundMessage", "NoteStatus",
            "add_console_note", "ask_flow_kind", "keep_one_place_ask",
-           "MessageOutcome", "MessageStatus", "PreviousRun", "accept", "keep_reply_once", "offer_plan_again",
+           "MessageOutcome", "MessageStatus", "PreviousRun", "accept", "keep_reply_once", "arm_for_press",
            "persist_turn", "take_back_turn_reply"]
