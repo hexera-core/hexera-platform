@@ -7,12 +7,14 @@
  *
  *   add(box, {kind: "image" | "file" | "face", label, value, thumb?, title?, pending?, onRemove?}) -> key
  *   update(box, key, patch), remove(box, key), clear(box), items(box)
- *   payload(box) -> {attachments: [id...], faces: [{id, label}...]}  (what the send carries)
+ *   payload(box) -> {attachments: [id...], faces: [{id, label}...], context?}  (what the send carries; `context`
+ *                   is the "About" chip's, on the chat box only)
  *   busy(box) -> a chip is still uploading (the send waits)
  *   active() / setActive(box): the box the user used last - a picked face goes under it (the chat box by default)
  *   listen(fn) -> unlisten: fn(box, items) hears EVERY change of any row - add, update, remove and clear (a clear is
  *                silent only to the chips' own onRemove) - so a picked face can be un-lit when its chip goes
  */
+import { getContext, onContext, setContext } from "../workspace/registry.js";
 
 const _boxes = new Map();
 let _seq = 0;
@@ -118,10 +120,75 @@ export function busy(name) { return box(name).items.some((i) => i.pending); }
 
 export function payload(name) {
   const its = box(name).items.filter((i) => !i.pending && i.value != null);
-  return {
+  const out = {
     attachments: its.filter((i) => i.kind === "image" || i.kind === "file").map((i) => i.value),
     faces: its.filter((i) => i.kind === "face").map((i) => i.value),
   };
+  // the "About #7" chip goes with the chat's message as data (contract Context), never as words
+  const ctx = getContext();
+  if (name === "chat" && Object.keys(ctx).length) out.context = ctx;
+  return out;
+}
+
+/* THE "ABOUT" CHIP (F1): "About #7 ×" above the chat box says what the next message is about - a build, a step, an
+ * input, a version or a study (contract Context, every field optional). What it holds is the workspace registry's
+ * context (setContext / getContext / onContext); this draws it. Clicking a build, a plot point, a grid cell or a
+ * pipeline input sets it; × clears it. It stays until changed: it follows what is shown, not one message.
+ *
+ *   setAbout(ctx) = registry.setContext(ctx)   clearAbout()   about() -> {context, label} | null
+ *   mountAbout(anchor): its row, put right before `anchor` (the chat box) */
+let _aboutHost = null;
+const aboutNow = () => { const c = getContext(); const label = aboutLabel(c); return label ? { context: c, label } : null; };
+
+export function aboutLabel(ctx = {}) {
+  const bits = [];
+  if (ctx.build != null) bits.push(`#${ctx.build}`);
+  if (ctx.version) bits.push(String(ctx.version));
+  if (ctx.study && !bits.length) bits.push("the study");
+  if (ctx.step) bits.push(String(ctx.step));
+  if (ctx.input) bits.push(String(ctx.input));
+  return bits.length ? `About ${bits.join(" · ")}` : "";
+}
+
+function drawAbout() {
+  const host = _aboutHost;
+  if (!host || !host.isConnected) return;
+  const ab = aboutNow();
+  host.replaceChildren();
+  host.hidden = !ab;
+  if (!ab) return;
+  const chip = el("span", "box-chip box-chip-about");
+  chip.title = ab.label;
+  chip.appendChild(el("span", "box-chip-label", ab.label));
+  const x = el("button", "box-chip-x", "✕");
+  x.type = "button";
+  x.setAttribute("aria-label", "Clear " + ab.label);
+  x.onclick = () => clearAbout();
+  chip.appendChild(x);
+  host.appendChild(chip);
+}
+
+onContext(() => {
+  drawAbout();
+  const ab = aboutNow();
+  for (const fn of _listeners) { try { fn("about", ab ? [ab] : []); } catch (e) { console.warn("chips listener", e); } }
+});
+
+export function setAbout(context) { setContext(context); }
+export function clearAbout() { setContext(null); }
+export function about() { return aboutNow(); }
+
+export function mountAbout(anchor) {
+  if (!anchor) return null;
+  let host = _aboutHost;
+  if (!host || !host.isConnected || host.nextElementSibling !== anchor) {
+    host = el("div", "box-about");
+    host.dataset.box = "about";
+    anchor.insertAdjacentElement("beforebegin", host);
+    _aboutHost = host;
+  }
+  drawAbout();
+  return host;
 }
 
 export function active() { return _active; }
