@@ -19,7 +19,8 @@ const legacyFontLinks = [
 // sheet in the same cascade order whichever route group added it first.
 // clean.css is the console's last word (14 Dec clean screen): it lays out the result panel, the top bar and the run
 // box over theme.css, so it sits in the overlay group after it.
-const OVERLAYS = new Set(["/static/css/a11y.css", "/static/css/theme.css", "/static/css/clean.css", "/static/css/refit.css"]);
+const OVERLAYS = new Set(["/static/css/a11y.css", "/static/css/theme.css", "/static/css/clean.css", "/static/css/refit.css",
+  "/static/css/workspace.css", "/static/css/chat_look.css", "/static/css/ws_chat.css"]);
 
 function precedenceOf(href: string): string {
   if (TOKENS.includes(href)) return "base";
@@ -66,6 +67,12 @@ const DASHBOARD_SHEETS = [
   "/static/css/clean.css",
   // the 16 Dec refit (glass work area, folds, hexagon send, one colour per part): after clean.css, the last word
   "/static/css/refit.css",
+  // the workspace frame's own sheets and the chat's, in the page from the first paint (18 Dec): workbench.tsx draws the frame itself, so
+  // nothing waits for the packages' scripts to lay it out. The packages' sheets still come after these.
+  "/static/css/workspace.css",
+  "/static/css/chat_look.css",
+  // (how a message reads: one that comes before the packages looked like the old chat, then changed)
+  "/static/css/ws_chat.css",
 ];
 
 export function AuthStyles() {

@@ -87,8 +87,6 @@
 /* the file's name, plain: no glowing dot that says nothing the name does not */
 #file-label.ready{padding-left:0}
 #file-label.ready::before{display:none}
-/* upload is a quiet secondary button, the same shape as every other button: no pill */
-#upload-bar #upload-btn{height:28px;padding:0 10px 0 8px;border-radius:var(--r-md)}
 .rr-tab{font-size:13px}
 
 /* ============================== the run box in the chat ============================== */

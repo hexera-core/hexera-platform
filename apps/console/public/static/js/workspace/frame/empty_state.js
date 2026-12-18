@@ -1,5 +1,5 @@
-// Responsibility: The empty state's asks (F1, 4.2): a title and three examples of what to say, under the drop zone of a
-//                 new part.
+// Responsibility: The empty state's asks (F1, 4.2): a title and three examples of what to say, in the
+//                 conversation of a new part, over the chat box.
 // Boundaries: markup only. Before upload the examples are fixed text; Opus's part-aware set replaces them when the
 //             server serves one (`asks`). Nothing here is a second place to type.
 import { esc } from "../../core/format.js";
