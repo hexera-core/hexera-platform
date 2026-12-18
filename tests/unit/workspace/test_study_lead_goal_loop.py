@@ -5,11 +5,12 @@
 from __future__ import annotations
 
 import pytest
-from test_study_lead_fakes import Lead, check, says
 
 from meshpipeline.application import study_lead as LEAD
 from meshpipeline.application.study_pick import best_by_aim
 from meshpipeline.engineer.ws_tools import study_lead as T
+
+from .test_study_lead_fakes import Lead, check, says
 
 LIMITS = [{"field": "cells", "op": "<=", "value": 20_000_000},
           {"field": "cells_across_min", "op": ">=", "value": 3}]

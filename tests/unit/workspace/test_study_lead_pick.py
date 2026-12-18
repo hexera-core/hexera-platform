@@ -3,9 +3,9 @@
 #   when none passes misses least; builds still building are left out.
 from __future__ import annotations
 
-from test_study_lead_fakes import check
-
 from meshpipeline.application.study_pick import best_by_aim, judge, meets
+
+from .test_study_lead_fakes import check
 
 AIM_HIGH = {"field": "worst_shape", "better": "high", "tolerance": 0.02}
 AIM_LOW = {"field": "cells", "better": "low"}

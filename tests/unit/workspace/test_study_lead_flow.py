@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import pytest
-from test_study_lead_fakes import Lead, check, says
 
 from meshpipeline.engineer.ws_tools import study_lead as T
+
+from .test_study_lead_fakes import Lead, check, says
 
 LIMITS = [{"field": "cells", "op": "<=", "value": 20_000_000}, {"field": "worst_shape", "op": ">=", "value": 0.1}]
 AIM = {"field": "worst_shape", "better": "high", "tolerance": 0.01}
@@ -211,3 +212,39 @@ def test_the_real_registry_loads_the_lead_tools_hooks_and_prompt():
         assert any(fn.__module__.endswith("ws_tools.study_lead") for fn in R._ordered(point))
     assert "STUDIES: A GOAL SEARCHED WITH MANY BUILDS AT ONCE." in R.prompt_text("lead")
     assert "STUDIES" not in R.prompt_text("worker")
+
+
+def test_each_round_sends_its_card_where_the_round_began(lead):
+    s = lead.s
+    study = _propose(s)["study"]
+    T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(2)})
+    T.study_round(says(s, "study round"), {"why": "search", "points": _points(3)})
+    rounds = [c for c in lead.cards if c.get("round") is not None]
+    assert [(c["kind"], c["ref"], c["round"]) for c in rounds] == [("study", study, 1), ("study", study, 2)]
+    assert rounds[0]["title"] == "Study · Best shape under 20 M · round 1 · 2 workers"
+    assert rounds[1]["title"] == "Study · Best shape under 20 M · round 2 · 3 workers"
+    assert lead.cards[0]["title"] == "Start a study?" and "round" not in lead.cards[0]
+
+
+def test_no_round_card_on_a_contract_without_round(lead, monkeypatch):
+    from typing import Any
+
+    from pydantic import BaseModel, ConfigDict
+
+    from meshpipeline.contracts import workspace as W
+
+    class OldCard(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        kind: str
+        ref: Any
+        title: str
+        rows: list = []
+        more: int = 0
+        buttons: list = []
+        pictures: list = []
+    monkeypatch.setattr(W, "Card", OldCard)
+    s = lead.s
+    study = _propose(s)["study"]
+    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(2)})
+    assert got["round"] == 1
+    assert [c["title"] for c in lead.cards] == ["Start a study?"]

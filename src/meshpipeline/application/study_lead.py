@@ -433,10 +433,30 @@ def start_round(session: Any, study: dict[str, Any], briefs: list[dict[str, Any]
         meta = {"session_id": sid, "kind": study.get("kind"), "woken": [], "closed": False}
     meta.setdefault("rounds", []).append(int(rnd.get("n") or 0))
     _save_meta(study["id"], meta)
+    round_card(sid, study, int(rnd.get("n") or 0), len(briefs))
     return {"study": study["id"], "round": rnd.get("n"), "builds": numbers,
             "budget": {"builds": int(budget.get("builds") or 0), "used": int(budget.get("used") or 0) + len(briefs)},
             "next": "The workers build now. You are woken with the results when every build of the round is done. "
                     "Say nothing more this turn beyond one short line."}
+
+
+def round_card(session_id: str, study: dict[str, Any], n: int, workers: int) -> bool:
+    """THE SWARM CARD'S PLACE IN THE CHAT (spec 6.4, strict time order): a `study` card with the round's number, sent
+    the moment the round starts, so the chat (live and on reload) draws each round's card where its round began. The
+    card's live rows come from the study and worker pushes. Sent only when the contract's Card carries `round`
+    (asked of package 00); False when it was not sent."""
+    from meshpipeline.contracts import workspace as W
+    if "round" not in W.Card.model_fields:
+        logger.info("study lead: the round card waits for Card.round in the contract - study=%s round=%s",
+                    study.get("id"), n)
+        return False
+    title = (f"Study · {study.get('name') or ''} · round {n} · {workers} worker" + ("" if workers == 1 else "s"))
+    try:
+        registry().emit_card(str(session_id), {"kind": "study", "ref": study.get("id"), "round": n, "title": title})
+        return True
+    except Exception:  # noqa: BLE001 - the round runs; the card is drawn from the study read
+        logger.warning("study lead: the round card was not sent - study=%s", study.get("id"), exc_info=True)
+        return False
 
 
 # ------------------------------------------------------------------------------------------ the round's facts

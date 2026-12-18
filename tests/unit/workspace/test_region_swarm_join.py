@@ -10,11 +10,12 @@ import json
 import tarfile
 
 import pytest
-from test_study_lead_fakes import Lead, check, says
 
 from meshpipeline.artifact_keys import engineer_chat_key
 from meshpipeline.engineer.ws_tools import region_swarm as RT
 from meshpipeline.engineer.ws_tools import study_lead as T
+
+from .test_study_lead_fakes import Lead, check, says
 
 FACES = [{"id": "F1", "box_mm": [0, 0, 0, 10, 10, 0], "neighbours": ["F2"]},
          {"id": "F2", "box_mm": [10, 0, 0, 20, 10, 0], "neighbours": ["F1"]},
