@@ -27,7 +27,7 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 
 const ws = {
   sid: null, part: "", builds: null, studies: [], fields: null, shown: null, ticked: new Set(), open: new Set(),
-  full: new Map(), outputs: new Map(), wins: null, asked: null, mounted: new Set(), live: new Map(), timer: 0, refreshT: 0,
+  full: new Map(), outputs: new Map(), wins: null, asked: null, viewArgs: null, mounted: new Set(), live: new Map(), timer: 0, refreshT: 0,
   loading: null, args: new Map(),
 };
 
@@ -69,7 +69,8 @@ async function onSession(sid) {
   clearInterval(ws.timer);
   Object.assign(ws, { sid, part: "", builds: null, studies: [], fields: null, shown: null, ticked: sid ? loadTicks(sid) : new Set(),
                       open: new Set(), full: new Map(), outputs: new Map(), wins: null, live: new Map(), loading: null });
-  // (ws.asked stays: a window asked for while the part was still arriving is shown once its row is up)
+  // (ws.asked and ws.viewArgs stay: a window or a build asked for while the part was still arriving is shown once
+  // its row and its builds are here)
   teardown();
   if (wantLoad()) await load();
 }
@@ -97,6 +98,9 @@ async function load() {
   if (!ws.builds) { teardown(); return; }
   followLive();
   frame();
+  // a build asked for in the Viewer before the list was here is shown now
+  const asked = ws.viewArgs; ws.viewArgs = null;
+  if (asked) await showInViewer(asked);
 }
 
 /* building ones change: the list is read again now and then until each has ended (study pushes say it sooner) */
@@ -430,6 +434,8 @@ reg._bindFrame({ open, registered: () => { if (ws.wins) ws.wins.redraw(); } });
 /* the viewer's share of a `view` push: which build, what it is coloured by (over what range), the camera, the outputs */
 async function showInViewer(args) {
   const n = Array.isArray(args.builds) && args.builds.length ? Number(args.builds[0]) : null;
+  // the part's builds are not read yet (a deep link, a package on load): kept, and shown once they are (load())
+  if (n != null && !ws.builds) { ws.viewArgs = args; if (wantLoad()) load(); return; }
   if (n != null && n !== ws.shown) await showBuild(n, { chip: false });
   const v = visibleViewer();
   if (args.outputs) { await attachPanel(); openOutputs(v && v.querySelector(".ws-out")); }
@@ -515,10 +521,11 @@ async function bootDemo() {
   resumeSession(part.session, h, { watch: false });
   // the demo part is a part on screen from the start: its records are read now, not when the work area opens
   await until(() => ws.sid === part.session);
+  const asked = !!ws.viewArgs;   // a build asked for in the Viewer while the demo loaded is the one shown
   await (ws.loading || load());
   await until(() => ws.builds);
   const best = (part.study && part.study.best && part.study.best.build) || 14;
-  await showBuild(best, { chip: false, bring: false });
+  if (!asked) await showBuild(best, { chip: false, bring: false });
   document.documentElement.dataset.wsDemo = "ready";
 }
 
