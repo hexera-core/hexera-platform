@@ -243,6 +243,10 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/parts/{sid}/builds/{n}/histogram"),
         ("GET", "/api/v1/parts/{sid}/fields"),
         ("POST", "/api/v1/parts/{sid}/series"),
+        # workspace measures (package 03): a build's surface and grid surface for the viewer, and one compare picture
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/surface"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/grid-surface"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/compare/{name}.png"),
         # THE DATA-SUBJECT ROUTES (docs/compliance/dsar-runbook.md). Console session only - an API
         # key is refused both - because a leaked key must not export a tenant wholesale or erase it.
         ("GET", "/api/v1/account/export"),       # everything held about the caller, one JSON file
