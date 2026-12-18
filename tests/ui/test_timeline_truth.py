@@ -81,7 +81,7 @@ def test_every_run_shows_the_same_four_rows_and_no_result_row(live):
     # a run that said nothing about its design still shows the row, saying so
     assert out["lanes"][1]["mark"] == "skip" and "Nothing to design" in out["lanes"][1]["said"]
     assert out["lanes"][2]["said"] == "Mesh built: 3,488,033 cells."
-    assert "The check passed." in out["lanes"][3]["said"]
+    assert "Valid mesh: 1 of 1 check passed." in out["lanes"][3]["said"]
 
 
 def test_a_review_that_sends_the_mesh_back_reads_sent_back_never_a_tick(live):
@@ -243,7 +243,7 @@ def test_a_delivered_mesh_whose_checks_all_passed_never_wears_a_cross_on_its_rev
       return {{...read(), orb: orb.innerHTML}};""")
     assert marks(out) == [(ROWS[0], "done"), (ROWS[1], "skip"), (ROWS[2], "done"), (ROWS[3], "done")], marks(out)
     # the row opens on the run's own verdict in a word, said once (core/run_format.verdictWords), never a cross
-    assert out["lanes"][3]["said"] == "PassedThe check passed.", out["lanes"][3]["said"]
+    assert out["lanes"][3]["said"] == "PassedValid mesh: 1 of 1 check passed.", out["lanes"][3]["said"]
     assert out["title"] == "Mesh ready" and "r-pass" in out["head"]
     # a finished run wears a finished mark - the tick - never the turning ring standing still
     assert "end-ring" in out["orb"] and "sp-arm" not in out["orb"], out["orb"]
