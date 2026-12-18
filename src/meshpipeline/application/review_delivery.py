@@ -24,19 +24,14 @@ rule that decided (`rule`):
   3. the approved plan's requirements it misses (engine_fallback.plan_requirements: prism layers
      present on the wall, the wake refinement present; plus each measured requirement near-miss);
   4. the worst cells: max non-orthogonality, then max skewness (lower first) - read first to
-     the whole degree (NON_ORTHO_STEP), where a review that PASSED breaks the tie, then exactly;
+     the whole degree (NON_ORTHO_STEP), then exactly;
   5. layer coverage (higher first);
   6. the earlier attempt wins a tie.
 
-The review's concerns are LISTED on the delivery, never ranked against a measured difference. The
-one place a passed review counts is a tie on everything measured above to the whole degree:
-two meshes 0.01 degrees apart are the same mesh to a solver, and a run that built one its review
-passed must not deliver the other with the review's concerns (job 35d86388 delivered attempt 2,
-55.79 degrees, with a concern, over attempt 3, 55.80, which passed). The one review fact that sets a
-candidate aside is a CONFIRMED wrong-problem finding (agents/reviewer/review_policy: cited, backed
-by an inspection, not contradicted by a measurement) - the only way a review fails a run at all,
-so ranking such a mesh first would fail a run that holds a deliverable one. It only orders
-candidates against each other; it never removes the last one.
+A review ranks nothing: the measured limits decide (docs/RULES.md VER-1..5) and the review's points
+are notes on the delivery. DEL-1 and DEL-6 say so: the positions where a confirmed wrong-problem
+finding and a passed review once ranked stay in rank_key, constant, so a rank tuple a why record
+already holds replays to the same rule (contracts/decision_record.delivery_rule).
 
 THE DELIVERED ATTEMPT CARRIES ITS OWN ENGINE. A run the fallback ladder moved to another engine
 ends with `engine` naming the LAST engine; the attempt delivered here may have been built by the
@@ -92,9 +87,6 @@ class Candidate:
     max_non_ortho: float | None = None
     max_skewness: float | None = None
     layer_coverage_pct: float | None = None
-    wrong_problem: int = 0
-    #: its own review did not pass (it left concerns) - read only on a measured tie (rank_key)
-    review_left_concerns: bool = False
 
     def shortfalls(self) -> list[str]:
         """What this mesh is short of, measured, in plain words."""
@@ -126,7 +118,7 @@ def _quality_rows(engine: str, manifest: Mapping) -> list[dict]:
 
 
 def _measure(state: Mapping, *, attempt: int, engine: str, workspace: str, manifest: Mapping,
-             entry: Mapping, current: bool, findings: list, caveats: list) -> Candidate | None:
+             entry: Mapping, current: bool, caveats: list) -> Candidate | None:
     """The candidate this mesh makes, or None when it is not a complete, valid mesh."""
     raw = manifest.get("quality")
     quality: Mapping = raw if isinstance(raw, Mapping) else {}
@@ -149,35 +141,25 @@ def _measure(state: Mapping, *, attempt: int, engine: str, workspace: str, manif
                 unmet.append(_UNMET_WORDS[req])
     unmet.extend(f"short of a stated requirement ({c.get('kind') or 'requirement'})"
                  for c in caveats if isinstance(c, Mapping))
-    # the one review fact that orders candidates: a CONFIRMED wrong-problem finding (the only way a
-    # review fails a run) - never a concern
-    from meshpipeline.agents.reviewer.review_policy import blocking_findings
-    blocking = len(blocking_findings([dict(f) for f in findings if isinstance(f, Mapping)]))
-    verdict = str(entry.get("verdict") or (state.get("reviewer_verdict") if current else "") or "")
-    from meshpipeline.application.final_result import limits_decide
-    if limits_decide():
-        # ONCE THE MEASURED LIMITS DECIDE, a review ranks nothing: DEL-1 and DEL-6 never separate
-        # two meshes, and a tie on everything measured goes to the earlier attempt (DEL-10)
-        blocking, verdict = 0, ""
+    # a review ranks nothing: a tie on everything measured goes to the earlier attempt (DEL-10)
     return Candidate(attempt=attempt, engine=engine, workspace=workspace, manifest=manifest,
                      entry=entry, current=current, failed_checks=failed, unmet=tuple(unmet),
                      max_non_ortho=_num(quality.get("max_non_ortho")),
                      max_skewness=_num(quality.get("max_skewness")),
-                     layer_coverage_pct=_num(quality.get("layer_coverage_pct")),
-                     wrong_problem=blocking,
-                     review_left_concerns=verdict.strip().upper() == "FAIL")
+                     layer_coverage_pct=_num(quality.get("layer_coverage_pct")))
 
 
 def rank_key(c: Candidate) -> tuple:
     """THE FIXED ORDER (lower first) - see the module docstring. An unmeasured cell metric ranks
-    after every measured one; an unmeasured coverage counts as none."""
+    after every measured one; an unmeasured coverage counts as none. Positions 1 and 6 (DEL-1,
+    DEL-6: a review ranks nothing) are constant, kept so recorded ranks replay."""
     inf = float("inf")
-    return (c.wrong_problem > 0,
+    return (False,
             bool(c.failed_checks),
             len(c.failed_checks),
             len(c.unmet),
             (math.floor(c.max_non_ortho / NON_ORTHO_STEP) if c.max_non_ortho is not None else inf),
-            c.review_left_concerns,
+            False,
             c.max_non_ortho if c.max_non_ortho is not None else inf,
             c.max_skewness if c.max_skewness is not None else inf,
             -(c.layer_coverage_pct or 0.0),
@@ -186,12 +168,12 @@ def rank_key(c: Candidate) -> tuple:
 
 #: What each position of rank_key means, said as why the winner beat the runner-up.
 _WHY = (
-    "the review confirmed the other does not match what you asked for",
+    "a review ranks nothing (DEL-1)",
     "it passes every fixed quality limit and the other does not",
     "it fails fewer quality checks",
     "it meets more of the approved plan (layers, wake refinement, stated sizes)",
     "its worst cells are better shaped (lower non-orthogonality)",
-    "its review passed and the other's left concerns, and they measure the same",
+    "a review ranks nothing (DEL-6)",
     "its worst cells are better shaped (lower non-orthogonality)",
     "its worst cells are better shaped (lower skewness)",
     "more of its wall is covered by prism layers",
@@ -250,7 +232,6 @@ def candidates(state: Mapping) -> list[Candidate]:
             c = _measure(state, attempt=int(state.get("retry_count") or 0),
                          engine=_engine_of(manifest, {}, state),
                          workspace=here, manifest=manifest, entry=entry, current=True,
-                         findings=list(state.get("reviewer_axis_findings") or []),
                          caveats=list(state.get("requirement_caveats") or []))
             if c is not None:
                 out.append(c)
@@ -270,7 +251,6 @@ def candidates(state: Mapping) -> list[Candidate]:
         c = _measure(state, attempt=int(h.get("attempt") or 0),
                      engine=_engine_of(manifest, h, state),
                      workspace=ws, manifest=manifest, entry=h, current=False,
-                     findings=list(h.get("findings") or []),
                      caveats=list(h.get("requirement_caveats") or []))
         if c is not None:
             out.append(c)

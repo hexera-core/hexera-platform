@@ -1,4 +1,4 @@
-# Responsibility: Verify a run with a gate-passing mesh is delivered unless the review proved it the wrong problem, and is never reported as a pass it did not get.
+# Responsibility: Verify a run with a gate-passing mesh is delivered whatever the review said: the measured limits decide (docs/RULES.md VER-1..5) and the review's points, a wrong-problem claim included, are notes.
 # Boundaries: terminal status, the closing message and record, the API's review outcome, best-mesh selection, routing and the identical-evidence memo.
 from __future__ import annotations
 
@@ -44,58 +44,45 @@ def _state(**over) -> dict:
 
 
 def _final(state: dict, status: str) -> fr.FinalResult:
+    # the terminal record as pipeline_run builds it: the recorded review verdict, the run's caveats
     outcome = fr.RunOutcome.from_graph_state(state)
-    caveats = [c for c in (fr.review_concerns_caveat(outcome), fr.review_inconclusive_caveat(outcome))
-               if c]
+    caveats = [c for c in (fr.review_inconclusive_caveat(outcome), fr.measured_verdict_caveat(outcome),
+                           fr.reviewer_notes_caveat(outcome)) if c]
     result = fr.build_final_result(
         job_id="j", owner_id="o", status=fr.TerminalStatus(status), engine=state["engine"],
         purpose=state["purpose"], dimensionality="3D", approved_snapshot_id="",
         executor_success=bool(state.get("executor_success")),
-        reviewer_verdict=state.get("reviewer_verdict", ""),
+        reviewer_verdict=fr.recorded_review_verdict(outcome),
         failed_gate=state.get("executor_failed_gate", ""), api_failure=state.get("api_failure", ""),
         attempts=state["retry_count"], attempts_max=3, required_ready=status == "succeeded",
         delivered_types=["mesh_bundle"] if status == "succeeded" else [], optional_warnings=[],
-        requirement_caveats=caveats, review_blocking=fr.review_blocking(outcome))
+        requirement_caveats=caveats)
     return fr.with_engine_ladder(result, lad.final_record(state, succeeded=status == "succeeded",
                                                           system_failure=False))
 
 
-# a gate-passing mesh with a reviewer FAIL is DELIVERED, with the concerns listed
+# a gate-passing mesh with a reviewer FAIL is DELIVERED, the measured limits deciding and the
+# review's points kept as notes
 
-def test_tonights_crm_run_is_delivered_with_its_concerns():
+def test_tonights_crm_run_is_delivered_with_its_points_as_notes():
     state = _state()
     decision = fr.derive_terminal_status(fr.RunOutcome.from_graph_state(state), job_id="j",
                                          jlog=jlog)
     assert decision.succeeded
-    result = _final(state, "succeeded")
-    msg = fr.render_message(result)
-    assert msg.startswith("Delivered with the reviewer's concerns:")
-    assert "boundary layer does not cover enough of the wall" in msg      # the axis, in words
-    assert "No distinct downstream wake refinement region" in msg          # the reviewer's own
-    assert "Review: delivered with concerns (see above)" in msg
-    assert "Review: passed" not in msg                                     # never a fake PASS
-    assert "Mesh generation completed successfully." in msg
-    record = result.to_dict()
-    assert record["reviewer_verdict"] == "failed" and record["status"] == "succeeded"
-    assert fr.review_outcome_of(record) == "delivered_with_concerns"
-    assert len(fr.review_concerns_of(record)) == 2
-
-
-def test_a_material_concern_is_shown_first_and_marked():
-    findings = [dict(f) for f in CRM_FINDINGS]
-    findings[2]["severity"] = "material"
-    msg = fr.render_message(_final(_state(reviewer_axis_findings=findings), "succeeded"))
-    lines = msg.splitlines()
-    assert lines[1].startswith("  - IMPORTANT - ")
-    assert "wake behind the body is not resolved" in lines[1]
+    record = _final(state, "succeeded").to_dict()
+    assert record["status"] == "succeeded"
+    assert fr.review_outcome_of(record) in ("passed", "passed_with_notes")
+    notes = fr.review_notes_of(record)
+    assert len(notes) == 2 and all(n.startswith("Reviewer note: ") for n in notes)
+    assert any("No distinct downstream wake refinement region" in n for n in notes)
 
 
 def test_a_clean_pass_is_still_a_plain_pass():
     state = _state(reviewer_verdict="PASS",
                    reviewer_axis_findings=[{"axis_key": "surface_capture", "passed": True}])
     result = _final(state, "succeeded")
-    assert "Review: passed" in fr.render_message(result)
     assert fr.review_outcome_of(result.to_dict()) == "passed"
+    assert fr.review_notes_of(result.to_dict()) == []
 
 
 def test_succeeded_beside_a_fail_still_requires_the_stated_concerns():
@@ -108,7 +95,7 @@ def test_succeeded_beside_a_fail_still_requires_the_stated_concerns():
             optional_warnings=[], requirement_caveats=[])
 
 
-# only the gates - or a confirmed wrong problem - fail a job
+# only the gates and the measured limits fail a job
 
 def test_a_gate_failure_still_fails_the_job():
     state = _state(executor_success=False, executor_failed_gate="quality_floor",
@@ -118,20 +105,17 @@ def test_a_gate_failure_still_fails_the_job():
                                          jlog=jlog).succeeded
 
 
-def test_a_confirmed_wrong_problem_fails_the_job_and_says_which():
+def test_a_wrong_problem_claim_is_a_note_and_the_mesh_is_delivered():
     findings = [dict(f) for f in CRM_FINDINGS]
     findings[1].update({"blocking": "requirement_absent",
                         "finding": "No prism layers anywhere on the aircraft wall."})
     state = _state(reviewer_axis_findings=findings)
     decision = fr.derive_terminal_status(fr.RunOutcome.from_graph_state(state), job_id="j",
                                          jlog=jlog)
-    assert not decision.succeeded and decision.failed_reason.value == "reviewer_rejected"
-    result = _final(state, "failed")
-    msg = fr.render_message(result)
-    assert "represents a different problem than the one you confirmed" in msg
-    assert "Something the brief requires is entirely absent from the mesh" in msg
-    assert "No prism layers anywhere on the aircraft wall" in msg
-    assert fr.review_outcome_of(result.to_dict()) == "wrong_problem"
+    assert decision.succeeded
+    record = _final(state, "succeeded").to_dict()
+    assert fr.review_outcome_of(record) != "wrong_problem"
+    assert any("No prism layers anywhere on the aircraft wall" in n for n in fr.review_notes_of(record))
 
 
 def test_an_unfinished_review_keeps_its_own_delivery():
@@ -141,7 +125,7 @@ def test_an_unfinished_review_keeps_its_own_delivery():
     assert select(state) == state                       # never swapped away from
     outcome = fr.RunOutcome.from_graph_state(state)
     assert fr.review_inconclusive_caveat(outcome)["kind"] == fr.REVIEW_INCONCLUSIVE
-    assert fr.review_concerns_caveat(outcome) is None
+    assert fr.reviewer_notes_caveat(outcome) is None
     assert fr.derive_terminal_status(outcome, job_id="j", jlog=jlog).succeeded
 
 
@@ -203,17 +187,19 @@ def test_a_delivery_whose_open_points_are_all_layers_offers_fewer_layers_optiona
     assert "use 2 layers" not in fr.render_message(_final(_state(), "succeeded"))
 
 
-# routing: a rebuild only for a cited, buildable change
+# routing: the review never rebuilds - only a user's dispute does
 
-def test_the_review_only_rebuilds_for_a_buildable_change():
+def test_the_review_never_rebuilds():
     from meshpipeline.pipeline.graph import route_after_reviewer
     base = {"job_id": "j", "reviewer_verdict": "FAIL", "retry_count": 1, "executor_success": True}
     assert route_after_reviewer({**base, "reviewer_axis_findings": CRM_FINDINGS}) == "__end__"
     asks = [dict(CRM_FINDINGS[1], improve=True)]
-    assert route_after_reviewer({**base, "reviewer_axis_findings": asks}) == "node_classifier"
-    # spent: no attempt left, the run ends and the mesh is delivered
-    assert route_after_reviewer({**base, "retry_count": 3,
-                                 "reviewer_axis_findings": asks}) == "__end__"
+    for attempt in (0, 1, 2, 3):
+        assert route_after_reviewer({**base, "retry_count": attempt,
+                                     "reviewer_axis_findings": asks}) == "__end__"
+    # a user's dispute in rebuild mode is the user asking for the rebuild
+    assert route_after_reviewer({**base, "retry_count": 0, "reviewer_axis_findings": asks,
+                                 "user_dispute": {"mode": "rebuild"}}) == "node_classifier"
 
 
 def test_the_builder_is_handed_the_asks_not_the_concerns():

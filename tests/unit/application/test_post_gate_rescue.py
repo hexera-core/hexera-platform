@@ -28,8 +28,9 @@ def _reviewer_crash() -> Exception:
     ({**PASSED, "reviewer_verdict": "PASS"}, True),                  # crash after the review
     ({**PASSED, "executor_success": False}, False),                  # the gates never passed
     ({**PASSED, "executor_failed_gate": "mesh_quality"}, False),
-    ({**PASSED, "reviewer_verdict": "FAIL"}, False),                  # the reviewer rejected it
-    ({**PASSED, "reviewer_rebuild_required": True}, False),
+    # a review that rejected the mesh is a note (VER-5): no rebuild follows it, the mesh is rescued
+    ({**PASSED, "reviewer_verdict": "FAIL"}, True),
+    ({**PASSED, "reviewer_rebuild_required": True}, True),
     ({**PASSED, "user_dispute": {"of_job_id": "x"}}, False),
     (None, False),
 ])

@@ -354,7 +354,6 @@ def build_final_result(*, job_id: str, owner_id: str, status: TerminalStatus, en
                        failure_cause: str = "",
                        failure_facts: Mapping | None = None,
                        review_reruns: int = 0,
-                       review_blocking: list | None = None,
                        attempts_made: int | None = None) -> FinalResult:
     # `attempts` is the run's retry counter - the budget the category is judged against.
     # `attempts_made`, when the run knows it, is what the record SAYS was used: the attempts that
@@ -449,10 +448,6 @@ def build_final_result(*, job_id: str, owner_id: str, status: TerminalStatus, en
     if cat is FailureCategory.gate_failed:
         cause, detail, next_step = _cause_account(failed_gate, failure_cause, failure_facts,
                                                   engine)
-    elif cat is FailureCategory.review_rejected and review_blocking:
-        # THE ONLY WAY A REVIEW FAILS A RUN: the mesh is the wrong problem. Say which way, in the
-        # taxonomy's own plain words, beside what the reviewer saw.
-        detail, next_step = _wrong_problem_account(review_blocking)
     elif cat is FailureCategory.input_rejected:
         # The admission refusal, split by WHOSE it is. Only a MEASURED refusal is the CAD's; a
         # refusal of the DECLARED setup alone (a symmetry patch or a parameter this engine cannot
@@ -492,24 +487,6 @@ def build_final_result(*, job_id: str, owner_id: str, status: TerminalStatus, en
         # disagreed with the policy the moment a second required class was added.
         missing_outputs=list(required_output_classes(engine)),
         finalized_at=datetime.now(UTC).isoformat())
-
-
-def _wrong_problem_account(blocking: list) -> tuple[str, str]:
-    """(what failed, what to do next) for a run the review failed as the wrong problem."""
-    from meshpipeline.agents.reviewer.review_policy import WRONG_PROBLEM
-    rows = [f for f in blocking if isinstance(f, Mapping)]
-    parts = []
-    for f in rows:
-        words = WRONG_PROBLEM.get(str(f.get("blocking") or ""), "the mesh is the wrong problem")
-        seen = engineering_text.plain(str(f.get("finding") or "")).strip().rstrip(" .")
-        parts.append(f"{words[0].upper()}{words[1:]}" + (f" - the reviewer saw: {seen[:600]}"
-                                                         if seen else "") + ".")
-    detail = ("Every automatic check on the mesh passed, but it represents a different problem "
-              "than the one you confirmed: " + " ".join(parts)).strip()
-    next_step = ("Check the geometry and setup you confirmed - the boundaries, the flow "
-                 "direction, the size and units - then say \"run it again\", or tell me what to "
-                 "change first.")
-    return detail, next_step
 
 
 def _bare_marker(api_failure: str) -> str:
@@ -1245,8 +1222,8 @@ def _render_outcome(fr: FinalResult) -> str:
                 # validated with no gate failed (review_inconclusive_caveat)
                 lines.append(review_inconclusive_closing(fr))
             elif REVIEW_CONCERNS in core and "layer_coverage" not in core:
-                # true by construction, as above (review_concerns_caveat); the margins, if any,
-                # are listed above it in their own words
+                # a record from before the measured limits decided: the caveat was granted only on
+                # a validated mesh; the margins, if any, are listed above it in their own words
                 lines.append(review_concerns_closing(fr))
             elif core:
                 # NEVER claim every check passed when a layer caveat exists: the pipeline's
@@ -1693,75 +1670,6 @@ def _concluded_on_valid_mesh(outcome: RunOutcome) -> bool:
             and outcome.reviewer_verdict in ("PASS", "FAIL"))
 
 
-def limits_decide_for(outcome: RunOutcome) -> bool:
-    """Whether the measured limits decide THIS run: everywhere once VERDICT_BY_LIMITS is on, and an
-    FEA job always - its result screen is the measured check (engines/fea_results), and the job
-    must tell the same story (22 Oct: nine valid FEA meshes said "Review: passed" while their
-    screens said "with notes")."""
-    if limits_decide():
-        return True
-    from meshpipeline.engines import fea_review
-    return bool(fea_review.is_fea(outcome.purpose))
-
-
-def limits_decide() -> bool:
-    """Whether the measured limits decide the verdict (settings VERDICT_BY_LIMITS). Off = shadow:
-    the review-led verdict decides and the limits verdict is only logged beside it."""
-    from meshpipeline.settings import policy as polcfg
-    return bool(polcfg.VERDICT_BY_LIMITS)
-
-
-def review_blocking(outcome: RunOutcome) -> list[dict]:
-    """The concluded review's WRONG-PROBLEM findings (agents/reviewer/review_policy) - the only
-    review findings that fail a run. Empty on anything else, and always empty once the measured
-    limits decide: a review can then never fail a job (docs/RULES.md VER-4)."""
-    if limits_decide():
-        return []
-    if not _concluded_on_valid_mesh(outcome) or outcome.reviewer_verdict != "FAIL":
-        return []
-    if fea_measured_valid(outcome):
-        # AN FEA MESH THE MEASUREMENTS CALL VALID: the review explains it and adds concerns, it
-        # never fails the run - whatever a review recorded (agents/reviewer/review_policy judges
-        # the same way; this holds for a record judged before that rule)
-        return []
-    from meshpipeline.agents.reviewer.review_policy import blocking_findings
-    return blocking_findings(list(outcome.axis_findings))
-
-
-def fea_measured_valid(outcome: RunOutcome) -> bool:
-    """Whether the run is an FEA job (its saved purpose) whose delivered mesh the measured checks
-    call valid (engines/fea_review.measured_valid)."""
-    from meshpipeline.engines import fea_review
-    if not fea_review.is_fea(outcome.purpose):
-        return False
-    manifest = outcome.manifest if isinstance(outcome.manifest, Mapping) else {}
-    quality = manifest.get("quality") if isinstance(manifest.get("quality"), Mapping) else outcome.quality
-    return fea_review.measured_valid(quality if isinstance(quality, Mapping) else None) is True
-
-
-def review_concerns_caveat(outcome: RunOutcome) -> dict | None:
-    """THE one predicate for delivering a mesh whose review concluded with points left open - used
-    by derive_terminal_status to grant `succeeded` and by terminal assembly to author the caveat, so
-    the two can never disagree.
-
-    The review can never turn a valid mesh into a failed job unless the mesh is the wrong problem
-    (review_blocking). Anything else it found - partial layers, coarser than ideal, a requirement
-    it could not tie to the brief - is listed here, plainly, on the delivered mesh. Granted on a
-    validated mesh with no gate failed, a concluded FAIL verdict and no wrong-problem finding.
-    Never granted once the measured limits decide: the review's points are then notes
-    (reviewer_notes_caveat), and the limits say whether there are concerns (measured_verdict)."""
-    if limits_decide_for(outcome):
-        return None
-    if not _concluded_on_valid_mesh(outcome) or outcome.reviewer_verdict != "FAIL":
-        return None
-    if review_blocking(outcome):
-        return None
-    items = _review_points(outcome)
-    if not items:
-        return None
-    return {"kind": REVIEW_CONCERNS, "items": items}
-
-
 def _review_points(outcome: RunOutcome) -> list[dict]:
     """The concluded review's points that did not pass, in the words the customer reads."""
     labels = _axis_concerns(outcome.engine, outcome.purpose)
@@ -1864,8 +1772,8 @@ def limits_failure_checks(v: Mapping | None) -> list[dict]:
 
 
 def measured_verdict_caveat(outcome: RunOutcome) -> dict | None:
-    """The measured verdict as a delivery caveat, when the limits decide and judge this mesh."""
-    if not limits_decide_for(outcome) or not _limits_apply(outcome):
+    """The measured verdict as a delivery caveat, when the limits judge this mesh."""
+    if not _limits_apply(outcome):
         return None
     v = measured_verdict(outcome)
     if v is None or v["outcome"] not in ("pass", "concerns"):
@@ -1976,11 +1884,10 @@ def settled_by_measurement(outcome: RunOutcome, axis_key: str,
 
 
 def reviewer_notes_caveat(outcome: RunOutcome) -> dict | None:
-    """The concluded review's points as notes, when the limits decide. Shown, labelled, decide
-    nothing - whatever verdict the review reached, a wrong-problem claim included. A point a
-    measurement settles (VER-7) is not shown as an open point: it is kept, with the measurement
-    that settles it, under `settled`."""
-    if not limits_decide_for(outcome) or not _concluded_on_valid_mesh(outcome):
+    """The concluded review's points as notes. Shown, labelled, decide nothing - whatever verdict
+    the review reached, a wrong-problem claim included. A point a measurement settles (VER-7) is
+    not shown as an open point: it is kept, with the measurement that settles it, under `settled`."""
+    if not _concluded_on_valid_mesh(outcome):
         return None
     rows = _verdict_rows(outcome)
     items: list[dict] = []
@@ -1999,14 +1906,13 @@ def reviewer_notes_caveat(outcome: RunOutcome) -> dict | None:
 
 
 def recorded_review_verdict(outcome: RunOutcome) -> str:
-    """VER-6: the review verdict a run records (job row, final result) once the measured limits
-    decide it. The review ran and every gate passed, so its verdict is the measured one: PASS when
-    the limits deliver (pass, or pass with notes); the model's own call is kept beside its notes
-    (`model_verdict`). Anything else, and every run the limits do not decide, records what the
-    review said, as before."""
+    """VER-6: the review verdict a run records (job row, final result). The measured limits decide:
+    when the review ran and every gate passed, its verdict is the measured one - PASS when the
+    limits deliver (pass, or pass with notes); the model's own call is kept beside its notes
+    (`model_verdict`). Anything else records what the review said."""
     raw = str(outcome.reviewer_verdict or "")
     try:
-        if not (limits_decide_for(outcome) and _concluded_on_valid_mesh(outcome)):
+        if not _concluded_on_valid_mesh(outcome):
             return raw
         if raw == "FAIL" and _delivered_on_a_gate_concern(outcome) \
                 and measured_verdict_caveat(outcome) is not None:
@@ -2035,7 +1941,7 @@ def recorded_review_rule(outcome: RunOutcome) -> str:
     raw, recorded = str(outcome.reviewer_verdict or ""), recorded_review_verdict(outcome)
     if recorded != raw:
         return "VER-6"
-    if (recorded == "FAIL" and limits_decide_for(outcome) and _concluded_on_valid_mesh(outcome)
+    if (recorded == "FAIL" and _concluded_on_valid_mesh(outcome)
             and _delivered_on_a_gate_concern(outcome) and measured_verdict_caveat(outcome) is not None):
         return VER_GATE_CONCERN_KEEPS_FAIL
     return ""
@@ -2047,64 +1953,31 @@ def _delivered_on_a_gate_concern(outcome: RunOutcome) -> bool:
                for c in outcome.requirement_caveats or ())
 
 
-def old_review_outcome(decision_succeeded: bool, outcome: RunOutcome) -> str:
-    """What the review-led verdict comes to on this run's final state, in the measured verdict's
-    words - the shadow log's other side: pass, concerns, wrong_problem or fail. Read from the
-    facts, not from the status, so it means the same whichever verdict decided the run."""
-    if not outcome.executor_success or outcome.failed_gate:
-        return "fail"
-    if outcome.api_failure:
-        return "concerns" if review_inconclusive_caveat(outcome) is not None else "fail"
-    if outcome.reviewer_verdict == "FAIL":
-        return "wrong_problem" if _blocking_any(outcome) else "concerns"
-    if outcome.reviewer_verdict == "PASS":
-        return "pass"
-    return "pass" if decision_succeeded else "fail"
-
-
-def _blocking_any(outcome: RunOutcome) -> bool:
-    from meshpipeline.agents.reviewer.review_policy import blocking_findings
-    return bool(blocking_findings(list(outcome.axis_findings)))
-
-
-def record_verdict(job_id: str, outcome: RunOutcome, *, succeeded: bool, jlog) -> dict:
-    """THE SHADOW LOG, and the verdict's line in the run's why record. Works out the measured
-    verdict for every finished run, logs it beside the review-led one (one line, `verdict shadow:`,
-    greppable) and cites it (docs/RULES.md VER-1..4) so the why record names it and replays it.
-    Returns the comparison; never raises."""
+def record_verdict(job_id: str, outcome: RunOutcome, *, jlog) -> dict:
+    """The verdict's line in the run's log and why record. Works out the measured verdict for every
+    finished run, logs it (one line, `verdict:`, greppable) and cites it (docs/RULES.md VER-1..4) so
+    the why record names it and replays it. `decides` is whether it judged this mesh (_limits_apply):
+    a failed gate or a failure on our side decides a run before any limit is read. Returns
+    {decides, limits, rule, missed}; never raises."""
     try:
-        decides = limits_decide_for(outcome) and _limits_apply(outcome)
-        old = old_review_outcome(succeeded, outcome)
-        v, cmp = verdict_record(outcome, decided=old)
+        decides = _limits_apply(outcome)
+        v = measured_verdict(outcome)
         if v is None:
-            return cmp
+            return {}
         from meshpipeline.contracts import decision_record as dr
         missed = "; ".join(str(r.get("words") or "") for r in v["missed"]) or "none"
-        jlog.info("verdict shadow: job_id=%s engine=%s limits=%s (%s) review_led=%s agree=%s "
-                  "decides=%s missed=[%s]", job_id, outcome.engine, v["outcome"], v["rule"], old,
-                  cmp["agree"], "limits" if decides else "review", missed)
+        jlog.info("verdict: job_id=%s engine=%s limits=%s (%s) decides=%s missed=[%s]", job_id,
+                  outcome.engine, v["outcome"], v["rule"], decides, missed)
         dr.cite(job_id, stage=dr.STAGE_VERDICT, decided="outcome", value=v["outcome"],
                 rule=v["rule"], inputs={**v["inputs"], "decides": decides},
-                alternatives=[old],
                 words=(f"measured limits give {v['outcome']} ({len(v['missed'])} missed: {missed})"
                        + ("; they decided the run." if decides else
-                          f"; shadow only - the review-led verdict gave {old}.")))
-        return cmp
+                          "; a failed check or a failure on our side decided the run first.")))
+        return {"decides": decides, "limits": v["outcome"], "rule": v["rule"],
+                "missed": [r.get("words") for r in v["missed"]]}
     except Exception:  # noqa: BLE001 - a record never touches a verdict
-        logging.getLogger(__name__).warning("verdict shadow record failed", exc_info=True)
+        logging.getLogger(__name__).warning("verdict record failed", exc_info=True)
         return {}
-
-
-def verdict_record(outcome: RunOutcome, *, decided: str) -> tuple[dict | None, dict]:
-    """(the measured verdict, the shadow comparison): the limits verdict beside what decided this
-    run. `decided` is the outcome the run was given (pass, concerns, wrong_problem, fail)."""
-    v = measured_verdict(outcome)
-    new = v["outcome"] if v else ""
-    return v, {"decides": limits_decide_for(outcome), "limits": new, "rule": v["rule"] if v else "",
-               # two ways of not delivering agree: a gate refused the mesh either way
-               "review_led": decided, "agree": bool(v) and (
-                   new == decided or {new, decided} <= {"fail", "wrong_problem"}),
-               "missed": [r.get("words") for r in (v or {}).get("missed") or []]}
 
 
 #: The caveat kind a delivery carries when a fidelity measure missed its bar (engines/cad_fidelity.py):
@@ -2696,7 +2569,7 @@ def derive_terminal_status(outcome: RunOutcome, *, job_id: str, jlog) -> StatusD
                   "(job_id=%s)", d.get("outcome") or "with no ending", job_id)
         return StatusDecision(JobStatus.succeeded, None)
 
-    if limits_decide_for(outcome) and _limits_apply(outcome):
+    if _limits_apply(outcome):
         # THE MEASURED LIMITS DECIDE (docs/RULES.md VER-1..4). Every gate passed on this mesh; the
         # limits say pass or delivered with concerns, and the review's points are notes. A review
         # verdict, a wrong-problem claim or a review that did not finish changes nothing here.
@@ -2758,26 +2631,9 @@ def derive_terminal_status(outcome: RunOutcome, *, job_id: str, jlog) -> StatusD
         # un-validated mesh.
         return StatusDecision(JobStatus.succeeded, None)
 
-    if review_concerns_caveat(outcome) is not None:
-        # DELIVERED WITH CONCERNS. The gates own validity, and every one of them passed; the review
-        # concluded with points left open, none of which makes the mesh the wrong problem. A review
-        # never turns that into a failed job - the mesh is delivered with the points listed
-        # (terminal assembly authors the caveat from this same predicate), and never reported as
-        # having passed. This replaces the layer-only waiver: no criterion is a special case.
-        jlog.info("terminal status: delivered with the review's concerns listed - every gate "
-                  "passed and no finding makes it the wrong problem (job_id=%s)", job_id)
-        try:
-            from meshpipeline.metrics import inc as _minc
-            _minc("review_concerns_delivery", "pipeline")
-        except Exception:                      # noqa: BLE001 - metrics never change a verdict
-            pass
-        return StatusDecision(JobStatus.succeeded, None)
-
-    # Left: no validated mesh at all, a failed gate, or a concluded review that found the mesh is
-    # the WRONG PROBLEM (review_blocking) - the only way a review fails a run.
-    return StatusDecision(
-        JobStatus.failed,
-        FailedReason.reviewer_rejected if outcome.executor_success else FailedReason.mesh_generation)
+    # Left: no validated mesh at all, a failed gate, or a valid mesh whose measured verdict could
+    # not be worked out (measured_verdict logged why). Never the review: it only adds notes.
+    return StatusDecision(JobStatus.failed, FailedReason.mesh_generation)
 
 
 #: What the API says about a finished run's review, in one word the console can show. A delivered
@@ -2794,8 +2650,8 @@ def review_outcome_of(fr: Mapping | None) -> str | None:
     """The review outcome of a persisted final_result, or None when no review outcome applies.
 
     A record the measured limits decided (it carries a measured_verdict caveat) is read from that
-    verdict ONLY: the review's verdict is never read for it. Older records, and records from the
-    shadow period, keep their review-led reading."""
+    verdict ONLY: the review's verdict is never read for it. Records from before the limits
+    decided keep their review-led reading."""
     if not isinstance(fr, Mapping):
         return None
     caveats = [c for c in (fr.get("requirement_caveats") or []) if isinstance(c, Mapping)]

@@ -170,7 +170,7 @@ def settle(findings, measured: dict | None) -> tuple:
 
 def review_passes(findings, measured: dict | None) -> bool:
     """Whether an accepted review PASSES: every finding passed (after settle), or the job is an FEA job whose mesh
-    the measurements call valid - its verdict is the measured checks' (application/final_result.limits_decide_for),
+    the measurements call valid - its verdict is the measured checks' (application/final_result.derive_terminal_status),
     and what did not pass stands as concerns. No AI finding turns a valid FEA mesh into a FAIL."""
     return fea_valid(measured) or not any(getattr(f, "passed", True) is False for f in findings or ())
 
@@ -345,17 +345,6 @@ def measurements_from(manifest: Mapping | None, state: Mapping | None) -> dict:
     return out
 
 
-def asks_for_rebuild(axis_findings) -> bool:
-    """Whether a recorded review asks for a rebuild. A record written before findings were judged
-    (an in-flight job across a deploy) carries no `improve` key and keeps the old meaning: any
-    finding that did not pass asked for one."""
-    rows = [f for f in (axis_findings or []) if isinstance(f, dict)]
-    if not any("improve" in f for f in rows):
-        # unjudged: a FAIL with no recorded findings, or any finding that did not pass, rebuilds
-        return not rows or any(f.get("passed") is False for f in rows)
-    return any(f.get("improve") is True for f in rows)
-
-
 def blocking_findings(axis_findings) -> list[dict]:
     """The recorded findings that make the mesh the wrong problem - the only ones that fail a job."""
     return [f for f in (axis_findings or [])
@@ -364,24 +353,6 @@ def blocking_findings(axis_findings) -> list[dict]:
 
 
 __all__ = ["review_passes", "SETTLED_AXES", "settle", "settled_by_measurement", "FEA_NEVER_FAILED", "LEVERS", "MIN_QUOTE_CHARS", "NOT_WRONG_PROBLEM", "NO_LEVER", "WRONG_PROBLEM",
-           "Judgement", "asks_for_rebuild", "blocking_findings", "brief_quote_found", "fea_valid",
-           "concern_retry_spent",
+           "Judgement", "blocking_findings", "brief_quote_found", "fea_valid",
            "builder_levers", "judge", "judge_all", "measured_veto", "measurements_from"]
 
-
-def concern_retry_spent(state) -> bool:
-    """ONE IMPROVEMENT RETRY FOR CONCERNS PER RUN. True when the review that just concluded found
-    nothing that makes the mesh the wrong problem, and an EARLIER review of this run already did
-    the same and asked for an improvement (which the run has spent). The run then ends and
-    delivers its best valid mesh with the concerns listed (application/review_delivery) - a
-    concern never buys a second rebuild, and never another engine (pipeline/engine_fallback)."""
-    if blocking_findings(list(state.get("reviewer_axis_findings") or [])):
-        return False
-    now = int(state.get("retry_count", 0) or 0)
-    for h in state.get("review_history") or []:
-        if not isinstance(h, dict) or int(h.get("attempt") or 0) >= now:
-            continue
-        rows = [f for f in (h.get("findings") or []) if isinstance(f, dict)]
-        if h.get("verdict") == "FAIL" and not blocking_findings(rows) and asks_for_rebuild(rows):
-            return True
-    return False

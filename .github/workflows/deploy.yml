@@ -262,10 +262,6 @@ jobs:
       admin_domain: ${{ steps.pick.outputs.admin_domain }}
       billing_export_table: ${{ steps.pick.outputs.billing_export_table }}
       worker_env_uri: ${{ steps.pick.outputs.worker_env_uri }}
-      # THE VERDICT BY MEASURED LIMITS (docs/RULES.md VER): 'true' on shared dev and every personal
-      # environment, unstated on prod (its shipped default, off, stays in force) until dev has run
-      # with it. It reaches the workers as template metadata, so a fleet deploy applies it.
-      verdict_by_limits: ${{ steps.pick.outputs.verdict_by_limits }}
       # THE CRS v3 POSTURE: the `crs_v3` input on a personal environment, stated EMPTY on shared
       # dev (until Task 28 of the CRS v3 plan) and on prod, permanently. The provision job derives
       # every v3 repair posture from this one value.
@@ -608,8 +604,6 @@ jobs:
               # the settings inventory's own output. It carries policy, model routing and limits and
               # no credential; endpoints and secrets are injected onto the instance at boot.
               echo "worker_env_uri=gs://${_did}-transfer-${_num}/worker.env"
-              # the measured limits decide pass, concerns or fail; the AI review only adds notes
-              echo "verdict_by_limits=true"
               # THE CRS v3 POSTURE the dispatch chose. Fail-closed: only the two exact postures
               # pass, anything else (including "off" and unset) is stated empty.
               _crs_v3=""
@@ -780,8 +774,6 @@ jobs:
               # hand. It carries policy, model routing and limits, never a credential: the object
               # and instance metadata are both readable by anyone who can describe the instance.
               echo "worker_env_uri=gs://dev-transfer-224734058693/worker.env"
-              # the measured limits decide pass, concerns or fail; the AI review only adds notes
-              echo "verdict_by_limits=true"
               # THE CRS v3 POSTURE, committed config: shared dev runs the v3 flag set as ONE unit.
               # Every v3 flag in the provision job derives from this single value, so the set turns
               # on together or not at all - there is no half-on shared dev to reason about. A flag
@@ -1662,8 +1654,6 @@ jobs:
       # closed on a typo, a call that times out or returns nothing leaves the rule planner's choice
       # standing, and every directive still answers to the session caps and the progress rule.
       CAD_REPAIR_LLM_PLANNER: ${{ inputs.llm_planner != 'off' && inputs.llm_planner || (needs.target.outputs.deployment_id == 'prod' || needs.target.outputs.deployment_id == 'dev') && 'live' || '' }}
-      # The verdict by measured limits, per target (the `target` job): 'true' on dev, empty on prod.
-      VERDICT_BY_LIMITS: ${{ needs.target.outputs.verdict_by_limits }}
       # THE SHELL AI FIX (AILOOP-11), per PERSONAL environment only and off unless stated: repository
       # variables SHELL_AI_FIX_<SLUG> (on | off) and, to move its model, SHELL_FIXER_PROVIDER_<SLUG> /
       # SHELL_FIXER_MODEL_<SLUG> / SHELL_FIXER_EFFORT_<SLUG>. Shared dev and prod (no slug) never read one.

@@ -1354,8 +1354,6 @@ async def _run_async(req: JobRequest) -> dict:
             MEASURED_LIMITS_GATE,
             RunOutcome,
             derive_terminal_status,
-            review_blocking,
-            review_concerns_caveat,
         )
 
         # DELIVER, DON'T DISCARD: when the run built more than one gate-passing, reviewed mesh and
@@ -1368,9 +1366,7 @@ async def _run_async(req: JobRequest) -> dict:
         # graph state's requirement_caveats never carries it, so mid-run routing (the
         # executor caveat branch, the classifier near-miss branch, the reviewer's
         # adjudicated-deviations block) is never exposed to a review caveat.
-        _concerns_caveat = review_concerns_caveat(_run_outcome)
-        _review_blocking = review_blocking(_run_outcome)
-        # and the review-inconclusive caveat, from the predicate that grants its delivery
+        # The review-inconclusive caveat, from the predicate that grants its delivery
         from meshpipeline.application.final_result import review_inconclusive_caveat
         _review_caveat = review_inconclusive_caveat(_run_outcome)
         # and the narrow-gap note, from the verdict the resolution floor gave the delivered mesh:
@@ -1398,8 +1394,8 @@ async def _run_async(req: JobRequest) -> dict:
         # and a real gap of the fluid left unresolved, named (CFDREQ-58)
         from meshpipeline.application.final_result import fluid_gap_named_caveat
         _gap_named_caveat = fluid_gap_named_caveat(_run_outcome)
-        # and, once the measured limits decide (VERDICT_BY_LIMITS), their verdict and the AI
-        # reviewer's notes - the notes shown, labelled, deciding nothing. Both None in shadow.
+        # and the measured limits' verdict, which decides, and the AI reviewer's notes - the notes
+        # shown, labelled, deciding nothing (docs/RULES.md VER-1..7)
         from meshpipeline.application.final_result import (
             measured_verdict_caveat,
             recorded_review_verdict,
@@ -1459,10 +1455,10 @@ async def _run_async(req: JobRequest) -> dict:
         _decision = derive_terminal_status(_run_outcome, job_id=job_id, jlog=jlog)
         final_status, _failed_reason = _decision.status, _decision.failed_reason
         _limits_failed = tuple(getattr(_decision, "limits_failed", ()) or ())
-        # THE VERDICT BY MEASURED LIMITS, beside the one that decided (docs/RULES.md VER-1..4):
-        # one `verdict shadow:` log line and the verdict's entry in the why record, every run.
+        # THE VERDICT BY MEASURED LIMITS (docs/RULES.md VER-1..4): one `verdict:` log line and
+        # the verdict's entry in the why record, every run.
         from meshpipeline.application.final_result import record_verdict
-        record_verdict(job_id, _run_outcome, succeeded=_decision.succeeded, jlog=jlog)
+        record_verdict(job_id, _run_outcome, jlog=jlog)
 
         # FENCE before ANY terminal side effect. A worker whose generation/token was superseded
         # (its lease taken over while it ran) must produce NOTHING externally observable: it must not
@@ -1772,7 +1768,6 @@ async def _run_async(req: JobRequest) -> dict:
                     final_state, succeeded=final_status == JobStatus.succeeded,
                     system_failure=bool(api_failure) or _timed_out, jlog=jlog),
                 requirement_caveats=(list(final_state.get("requirement_caveats") or [])
-                                     + ([_concerns_caveat] if _concerns_caveat else [])
                                      + ([_review_caveat] if _review_caveat else [])
                                      + ([_narrow_caveat] if _narrow_caveat else [])
                                      + ([_scale_caveat] if _scale_caveat else [])
@@ -1783,7 +1778,6 @@ async def _run_async(req: JobRequest) -> dict:
                                      + ([_fidelity_caveat] if _fidelity_caveat else [])
                                      + ([_verdict_caveat] if _verdict_caveat else [])
                                      + ([_notes_caveat] if _notes_caveat else [])),
-                review_blocking=list(_review_blocking),
                 review_plan=_review_plan,
                 review_left=_review_left,
                 # what the steps that read the user's notes said they did with them

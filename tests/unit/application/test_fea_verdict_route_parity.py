@@ -15,7 +15,6 @@ from meshpipeline.contracts.mesh_purpose import is_fea_mesh
 from meshpipeline.engines import verdict_limits as vl
 from meshpipeline.engines.gmsh.gmsh_runner import quality_shortfalls
 from meshpipeline.pipeline import executor as ex
-from meshpipeline.settings import policy as polcfg
 
 jlog = logging.getLogger(__name__)
 
@@ -48,12 +47,6 @@ def _state(quality: dict) -> dict:
             "mesh_manifest": {"quality": dict(quality)}}
 
 
-@pytest.fixture(params=[True, False], ids=["limits decide", "review-led"])
-def verdict_mode(request, monkeypatch):
-    monkeypatch.setattr(polcfg, "VERDICT_BY_LIMITS", request.param)
-    return request.param
-
-
 @pytest.mark.parametrize("route", sorted(ROUTES))
 def test_every_route_reads_the_mesh_as_fea(route):
     assert is_fea_mesh(ROUTES[route])
@@ -72,8 +65,7 @@ def test_no_quality_row_gates_an_fea_mesh_on_any_route(route):
 
 
 @pytest.mark.parametrize("route", sorted(ROUTES))
-def test_the_measured_verdict_is_delivered_with_a_caveat_on_every_route(route, monkeypatch):
-    monkeypatch.setattr(polcfg, "VERDICT_BY_LIMITS", True)
+def test_the_measured_verdict_is_delivered_with_a_caveat_on_every_route(route):
     v = fr.measured_verdict(fr.RunOutcome.from_graph_state(_state(ROUTES[route])))
     assert v is not None and v["outcome"] == dr.OUTCOME_CONCERNS
     floor = [m for m in v["missed"] if m["key"] == "elements_under_floor"]
@@ -81,7 +73,7 @@ def test_the_measured_verdict_is_delivered_with_a_caveat_on_every_route(route, m
 
 
 @pytest.mark.parametrize("route", sorted(ROUTES))
-def test_the_job_is_delivered_on_every_route(route, verdict_mode):
+def test_the_job_is_delivered_on_every_route(route):
     decision = fr.derive_terminal_status(fr.RunOutcome.from_graph_state(_state(ROUTES[route])), job_id="p", jlog=jlog)
     assert decision.succeeded, (route, decision)
 

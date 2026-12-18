@@ -16,6 +16,7 @@ from meshpipeline.persistence.models import FailedReason, JobStatus
 
 
 class _Log:
+    def info(self, *a, **k): pass
     def warning(self, *a, **k): pass
     def error(self, *a, **k): pass
 
@@ -38,9 +39,10 @@ def _derive(**kw) -> StatusDecision:
 TABLE = [
     ("",            "PASS", True,  JobStatus.succeeded, None),
     ("",            "PASS", False, JobStatus.failed,    FailedReason.mesh_generation),
-    ("",            "FAIL", True,  JobStatus.failed,    FailedReason.reviewer_rejected),
+    # a mesh the gates passed: the measured limits decide, the review only adds notes (VER-5)
+    ("",            "FAIL", True,  JobStatus.succeeded, None),
     ("",            "FAIL", False, JobStatus.failed,    FailedReason.mesh_generation),
-    ("",            "",     True,  JobStatus.failed,    FailedReason.reviewer_rejected),
+    ("",            "",     True,  JobStatus.succeeded, None),
     ("",            "",     False, JobStatus.failed,    FailedReason.mesh_generation),
     ("openai: 500", "PASS", True,  JobStatus.failed,    None),   # reason classified, never success
     ("minio: down", "FAIL", False, JobStatus.failed,    None),
@@ -109,7 +111,7 @@ def test_a_delivered_success_stays_succeeded():
 
 
 def test_delivery_does_not_resurrect_a_failure():
-    bad = _derive(reviewer_verdict="FAIL", executor_success=True)
+    bad = _derive(reviewer_verdict="FAIL", executor_success=True, failed_gate="quality_floor")
     assert apply_delivery(bad, RunDelivery([{"k": 1}], True, None, None)).status is JobStatus.failed
 
 

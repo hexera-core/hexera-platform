@@ -1,4 +1,4 @@
-# Responsibility: Verify the verdict by measured limits (docs/RULES.md VER-1..4): once it decides, a review cannot change a status, cause a rebuild, a bonus attempt or a retry, or fail a job; the verdict follows from the measured numbers alone and replays from the why record; in shadow it is only logged.
+# Responsibility: Verify the verdict by measured limits (docs/RULES.md VER-1..4): it always decides, so a review cannot change a status, cause a rebuild, a bonus attempt or a retry, or fail a job; the verdict follows from the measured numbers alone and replays from the why record.
 # Boundaries: routing after the review, terminal status, the closing message and record, the API readers, best-mesh ranking and the why record. Pure; nothing meshes.
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from meshpipeline.application import review_delivery as rd
 from meshpipeline.contracts import decision_record as dr
 from meshpipeline.engines import verdict_limits as vl
 from meshpipeline.pipeline import graph
-from meshpipeline.settings import policy as polcfg
 
 jlog = logging.getLogger(__name__)
 
@@ -52,20 +51,9 @@ def _state(**over) -> dict:
     return s
 
 
-@pytest.fixture
-def limits(monkeypatch):
-    monkeypatch.setattr(polcfg, "VERDICT_BY_LIMITS", True)
-
-
-@pytest.fixture
-def shadow(monkeypatch):
-    monkeypatch.setattr(polcfg, "VERDICT_BY_LIMITS", False)
-
-
 def _final(state: dict, status: str = "succeeded") -> fr.FinalResult:
     outcome = fr.RunOutcome.from_graph_state(state)
-    caveats = [c for c in (fr.review_concerns_caveat(outcome),
-                           fr.review_inconclusive_caveat(outcome),
+    caveats = [c for c in (fr.review_inconclusive_caveat(outcome),
                            fr.measured_verdict_caveat(outcome),
                            fr.reviewer_notes_caveat(outcome)) if c]
     return fr.build_final_result(
@@ -76,7 +64,7 @@ def _final(state: dict, status: str = "succeeded") -> fr.FinalResult:
         failed_gate=state.get("executor_failed_gate", ""), api_failure=state.get("api_failure", ""),
         attempts=state["retry_count"], attempts_max=3, required_ready=status == "succeeded",
         delivered_types=["mesh_bundle"] if status == "succeeded" else [], optional_warnings=[],
-        requirement_caveats=caveats, review_blocking=fr.review_blocking(outcome))
+        requirement_caveats=caveats)
 
 
 def _status(state: dict) -> fr.StatusDecision:
@@ -86,17 +74,13 @@ def _status(state: dict) -> fr.StatusDecision:
 # a review can no longer cause a rebuild, a bonus attempt or a retry
 
 @pytest.mark.parametrize("retry_count", [0, 1, 2])
-def test_a_failing_review_ends_the_run_at_every_attempt(limits, retry_count):
+def test_a_failing_review_ends_the_run_at_every_attempt(retry_count):
     # attempt 1 (a rebuild), attempt 2 (the regular retry) and the old bonus attempt
     state = _state(retry_count=retry_count)
     assert graph.route_after_reviewer(state) == graph._END
 
 
-def test_in_shadow_the_review_led_routing_still_decides(shadow):
-    assert graph.route_after_reviewer(_state()) == "node_classifier"
-
-
-def test_a_users_dispute_still_rebuilds(limits):
+def test_a_users_dispute_still_rebuilds():
     # the user asked for the rebuild; the review only says what to look at
     state = _state(user_dispute={"mode": "rebuild"})
     assert graph.route_after_reviewer(state) == "node_classifier"
@@ -104,20 +88,21 @@ def test_a_users_dispute_still_rebuilds(limits):
 
 @pytest.mark.parametrize("marker", ["<<API_FAILURE:reviewer_timeout>>", "reviewer_stalled",
                                     "<<API_FAILURE:reviewer_non_transient>>", "reviewer_crashed"])
-def test_a_review_that_could_not_finish_ends_the_run_and_the_limits_decide(limits, marker):
+def test_a_review_that_could_not_finish_ends_the_run(marker):
     # VER-5: no review rerun and no failure because the model was busy, down or gave no answer
     state = _state(api_failure=marker, reviewer_verdict="", reviewer_axis_findings=[])
     assert graph.route_after_reviewer(state) == graph._END
-    outcome = fr.RunOutcome.from_graph_state(state)
-    assert fr.review_blocking(outcome) == []
+    assert _status(state).succeeded
 
 
-def test_in_shadow_a_review_that_could_not_finish_is_looked_at_again_or_ends(shadow):
-    state = _state(api_failure="<<API_FAILURE:reviewer_timeout>>", reviewer_verdict="")
+def test_a_disputes_review_that_could_not_finish_is_looked_at_again_or_ends():
+    # a dispute keeps its own routing: its review feeds the rebuild the user asked for
+    state = _state(api_failure="<<API_FAILURE:reviewer_timeout>>", reviewer_verdict="",
+                   user_dispute={"mode": "rebuild"})
     assert graph.route_after_reviewer(state) in ("node_review_retry", "node_failure_handler")
 
 
-def test_the_review_route_is_in_the_why_record(limits):
+def test_the_review_route_is_in_the_why_record():
     dr._CITED.pop("v5-why", None)
     graph.route_after_reviewer(_state(job_id="v5-why", api_failure="reviewer_stalled",
                                       reviewer_verdict=""))
@@ -126,7 +111,7 @@ def test_the_review_route_is_in_the_why_record(limits):
     assert rows[0]["inputs"]["review_concluded"] is False
 
 
-def test_a_crash_after_a_failing_review_is_rescued_once_the_limits_decide(limits):
+def test_a_crash_after_a_failing_review_is_rescued():
     from meshpipeline.application import post_gate_rescue as pgr
     state = _state(reviewer_rebuild_required=True)
     rescued = pgr.rescue(state, RuntimeError("checkpoint write"))
@@ -135,27 +120,17 @@ def test_a_crash_after_a_failing_review_is_rescued_once_the_limits_decide(limits
     assert pgr.rescue(_state(user_dispute={"mode": "rebuild"}), RuntimeError("x")) is None
 
 
-def test_in_shadow_a_crash_after_a_failing_review_is_not_rescued(shadow):
-    from meshpipeline.application import post_gate_rescue as pgr
-    assert pgr.rescue(_state(), RuntimeError("checkpoint write")) is None
-
-
 # a review can no longer change a status
 
-def test_a_wrong_problem_claim_no_longer_fails_a_valid_mesh(limits):
+def test_a_wrong_problem_claim_no_longer_fails_a_valid_mesh():
     state = _state()
     assert _status(state).succeeded
     record = _final(state).to_dict()
     assert record["status"] == "succeeded"
     assert fr.review_outcome_of(record) == "passed"          # every measured limit is met
-    assert fr.review_blocking(fr.RunOutcome.from_graph_state(state)) == []
 
 
-def test_the_same_claim_failed_the_job_under_the_review_led_verdict(shadow):
-    assert not _status(_state()).succeeded
-
-
-def test_a_passing_review_cannot_hide_a_missed_limit(limits):
+def test_a_passing_review_cannot_hide_a_missed_limit():
     state = _state(reviewer_verdict="PASS",
                    reviewer_axis_findings=[{"axis_key": "surface_capture", "passed": True}],
                    mesh_manifest=_manifest(max_non_ortho=74.2))
@@ -173,7 +148,7 @@ def test_a_passing_review_cannot_hide_a_missed_limit(limits):
     assert "Passed" not in msg and "passed, with notes" not in msg and "clear this engine's quality bars" not in msg
 
 
-def test_the_reviewers_points_are_shown_as_labelled_notes(limits):
+def test_the_reviewers_points_are_shown_as_labelled_notes():
     record = _final(_state()).to_dict()
     notes = fr.review_notes_of(record)
     # the layer point is settled by the measured coverage (VER-7); the wake point stays a note
@@ -188,7 +163,7 @@ def test_the_reviewers_points_are_shown_as_labelled_notes(limits):
     assert "Review: delivered with concerns" not in msg
 
 
-def test_a_review_that_did_not_finish_changes_nothing(limits):
+def test_a_review_that_did_not_finish_changes_nothing():
     state = _state(api_failure="reviewer_timeout", reviewer_verdict="",
                    reviewer_axis_findings=[])
     assert _status(state).succeeded
@@ -196,17 +171,22 @@ def test_a_review_that_did_not_finish_changes_nothing(limits):
     assert fr.review_outcome_of(record) == "passed"
 
 
-def test_a_gate_failure_still_fails_the_job(limits):
+def test_a_gate_failure_still_fails_the_job():
     state = _state(executor_success=False, executor_failed_gate="quality_floor",
                    reviewer_verdict="", reviewer_axis_findings=[])
     assert not _status(state).succeeded
 
 
-def test_a_review_ranks_nothing_between_two_meshes(limits):
-    c = rd._measure(_state(), attempt=1, engine="snappy", workspace="", manifest=_manifest(),
-                    entry={"verdict": "FAIL"}, current=False,
-                    findings=[dict(f) for f in FINDINGS], caveats=[])
-    assert c is not None and c.wrong_problem == 0 and c.review_left_concerns is False
+def test_a_review_ranks_nothing_between_two_meshes():
+    failed = rd._measure(_state(), attempt=1, engine="snappy", workspace="", manifest=_manifest(),
+                         entry={"verdict": "FAIL", "findings": [dict(f) for f in FINDINGS]},
+                         current=False, caveats=[])
+    passed = rd._measure(_state(), attempt=2, engine="snappy", workspace="", manifest=_manifest(),
+                         entry={"verdict": "PASS"}, current=False, caveats=[])
+    assert failed is not None and passed is not None
+    # the retired review positions (DEL-1, DEL-6) never separate two meshes: the earlier wins
+    assert rd.rank_key(failed)[:-1] == rd.rank_key(passed)[:-1]
+    assert min([passed, failed], key=rd.rank_key) is failed
 
 
 # the verdict follows from the measured numbers, and replays
@@ -247,11 +227,11 @@ def test_a_wrong_problem_is_named_only_from_a_measured_gate():
     assert dr.verdict(inputs) == ("fail", "VER-1")
 
 
-def test_the_why_record_replays_the_verdict(limits):
+def test_the_why_record_replays_the_verdict():
     dr._CITED.clear()
     state = _state(mesh_manifest=_manifest(max_non_ortho=74.2))
     outcome = fr.RunOutcome.from_graph_state(state)
-    cmp = fr.record_verdict("job-replay", outcome, succeeded=True, jlog=jlog)
+    cmp = fr.record_verdict("job-replay", outcome, jlog=jlog)
     assert cmp["limits"] == "concerns" and cmp["decides"] is True
     rows = [e for e in dr.cited_for("job-replay") if e["stage"] == dr.STAGE_VERDICT]
     assert len(rows) == 1 and rows[0]["rule"] == "VER-2"
@@ -260,21 +240,20 @@ def test_the_why_record_replays_the_verdict(limits):
     assert dr.replay([tampered])                              # a record that lies is caught
 
 
-def test_shadow_logs_both_verdicts_and_decides_nothing(shadow, caplog):
+def test_the_verdict_is_logged_and_cited_on_every_run(caplog):
     dr._CITED.clear()
-    state = _state()
-    outcome = fr.RunOutcome.from_graph_state(state)
-    decision = fr.derive_terminal_status(outcome, job_id="shadow", jlog=jlog)
-    assert not decision.succeeded                              # the review-led verdict decides
+    outcome = fr.RunOutcome.from_graph_state(_state())
     with caplog.at_level(logging.INFO):
-        cmp = fr.record_verdict("shadow", outcome, succeeded=decision.succeeded, jlog=jlog)
-    assert cmp == {"decides": False, "limits": "pass", "rule": "VER-3",
-                   "review_led": "wrong_problem", "agree": False, "missed": []}
-    assert any("verdict shadow:" in r.getMessage() for r in caplog.records)
-    assert fr.measured_verdict_caveat(outcome) is None
-    assert fr.reviewer_notes_caveat(outcome) is None
-    entry = next(e for e in dr.cited_for("shadow") if e["stage"] == dr.STAGE_VERDICT)
-    assert entry["inputs"]["decides"] is False and dr.replay([entry]) == []
+        cmp = fr.record_verdict("logged", outcome, jlog=jlog)
+    assert cmp == {"decides": True, "limits": "pass", "rule": "VER-3", "missed": []}
+    assert any("verdict:" in r.getMessage() for r in caplog.records)
+    entry = next(e for e in dr.cited_for("logged") if e["stage"] == dr.STAGE_VERDICT)
+    assert entry["inputs"]["decides"] is True and dr.replay([entry]) == []
+    # a failed gate decides first: the limits are still worked out and cited, deciding nothing
+    gate = fr.RunOutcome.from_graph_state(_state(executor_success=False,
+                                                 executor_failed_gate="quality_floor"))
+    assert fr.record_verdict("gate", gate, jlog=jlog)["decides"] is False
+    assert fr.measured_verdict_caveat(gate) is None and fr.reviewer_notes_caveat(gate) is None
 
 
 # the limits table
@@ -294,8 +273,8 @@ def test_every_wrong_problem_class_has_a_row():
 
 
 # AN FEA JOB TELLS ONE STORY (22 Oct: nine valid FEA meshes read "Review: passed" on the job while
-# their result screens read "with notes"): its measured limits decide even in shadow, over the same
-# rows the result screen shows
+# their result screens read "with notes"): its measured limits decide, over the same rows the
+# result screen shows
 
 def _fea_state(**quality) -> dict:
     q = {"fea": {"plan": True, "through_wall_min": 2.4, "rules": {"short": []}}, "element_order": 2,
@@ -308,7 +287,7 @@ def _fea_state(**quality) -> dict:
                   mesh_manifest={"quality": q})
 
 
-def test_an_fea_mesh_with_notes_reads_passed_with_notes_on_the_job_too(shadow):
+def test_an_fea_mesh_with_notes_reads_passed_with_notes_on_the_job_too():
     state = _fea_state(fea_max_aspect_ratio=31.0)
     assert _status(state).succeeded
     record = _final(state).to_dict()
@@ -319,7 +298,7 @@ def test_an_fea_mesh_with_notes_reads_passed_with_notes_on_the_job_too(shadow):
     assert any("aspect" in c.lower() for c in fr.review_concerns_of(record))
 
 
-def test_an_fea_mesh_without_notes_is_a_plain_pass_in_shadow_too(shadow):
+def test_an_fea_mesh_without_notes_is_a_plain_pass():
     record = _final(_fea_state()).to_dict()
     assert fr.review_outcome_of(record) == "passed"
     assert fr.render_message(_final(_fea_state())).rstrip().endswith("Verdict: passed")
@@ -345,7 +324,7 @@ def test_an_fea_result_names_no_detail_level():
     assert fr._render_fidelity(fea) == ""
 
 
-def test_an_fea_mesh_with_elements_under_the_note_floor_is_delivered_with_notes(shadow):
+def test_an_fea_mesh_with_elements_under_the_note_floor_is_delivered_with_notes():
     # dev-areen 24 Oct: a valid chair assembly, 7 curved slivers under SICN 0.01, was refused by the
     # gmsh gating row - for FEA that row is a note (validity is the only blocker)
     state = _fea_state(elements_under_floor=7, fea_min_scaled_jacobian=7.5e-05)
@@ -354,7 +333,7 @@ def test_an_fea_mesh_with_elements_under_the_note_floor_is_delivered_with_notes(
     assert fr.review_outcome_of(_final(state).to_dict()) == "passed_with_notes"
 
 
-def test_a_degenerate_fea_element_still_fails(shadow):
+def test_a_degenerate_fea_element_still_fails():
     state = _fea_state(fatal=["degenerate elements (SICN <= 0)"])
     assert any(r["key"] == "fatal" for r in vl.gating_rows("gmsh", state["mesh_manifest"]))
 
@@ -368,7 +347,7 @@ def test_a_flow_mesh_keeps_its_quality_floor_gate():
 # measurements settle. The general pattern: once the limits decide, the recorded review verdict is
 # theirs, and a point a measurement settles is not an open point.
 
-def test_once_the_limits_decide_the_recorded_review_verdict_is_the_measured_one(limits):
+def test_the_recorded_review_verdict_is_the_measured_one():
     outcome = fr.RunOutcome.from_graph_state(_state())
     assert outcome.reviewer_verdict == "FAIL"
     assert fr.recorded_review_verdict(outcome) == "PASS"
@@ -386,7 +365,7 @@ def _recorded_final(state: dict) -> fr.FinalResult:
     """The terminal record as pipeline_run builds it: the recorded review verdict, the run's caveats."""
     outcome = fr.RunOutcome.from_graph_state(state)
     caveats = list(state.get("requirement_caveats") or []) + [
-        c for c in (fr.review_concerns_caveat(outcome), fr.review_inconclusive_caveat(outcome),
+        c for c in (fr.review_inconclusive_caveat(outcome),
                     fr.measured_verdict_caveat(outcome), fr.reviewer_notes_caveat(outcome)) if c]
     return fr.build_final_result(
         job_id="j", owner_id="o", status=fr.TerminalStatus.succeeded, engine=state["engine"],
@@ -394,10 +373,10 @@ def _recorded_final(state: dict) -> fr.FinalResult:
         executor_success=True, reviewer_verdict=fr.recorded_review_verdict(outcome),
         failed_gate="", api_failure="", attempts=state["retry_count"], attempts_max=3,
         required_ready=True, delivered_types=["mesh_bundle"], optional_warnings=[],
-        requirement_caveats=caveats, review_blocking=fr.review_blocking(outcome))
+        requirement_caveats=caveats)
 
 
-def test_a_run_delivered_with_a_checks_concern_records_the_reviews_fail(limits):
+def test_a_run_delivered_with_a_checks_concern_records_the_reviews_fail():
     # Live walk 3 Dec (car, external): the run said "Delivered with concerns - one of our checks did not pass", the
     # review row said the review did not pass, and the job record's reviewer_verdict read PASS - VER-6 turned the
     # model's FAIL into the measured PASS although the run itself is not a pass. One story: the record, the API's
@@ -411,7 +390,7 @@ def test_a_run_delivered_with_a_checks_concern_records_the_reviews_fail(limits):
     assert "verdict: delivered with concerns" in fr.render_message(fr.FinalResult.from_dict(record)).lower()
 
 
-def test_a_run_the_limits_pass_still_records_the_measured_pass(limits):
+def test_a_run_the_limits_pass_still_records_the_measured_pass():
     # VER-6 holds where the run itself passes: the model's FAIL is a note, the record and the headline say passed
     from meshpipeline.api.v1.simulation import served_review
     record = _recorded_final(_state()).to_dict()
@@ -420,18 +399,13 @@ def test_a_run_the_limits_pass_still_records_the_measured_pass(limits):
     assert served_review(record, {"verdict": "FAIL"})["verdict"] == "PASS"
 
 
-def test_in_shadow_the_recorded_review_verdict_is_the_reviews_own(shadow):
-    outcome = fr.RunOutcome.from_graph_state(_state())
-    assert fr.recorded_review_verdict(outcome) == "FAIL"
-
-
-def test_an_invalid_mesh_keeps_the_reviews_own_verdict(limits):
+def test_an_invalid_mesh_keeps_the_reviews_own_verdict():
     outcome = fr.RunOutcome.from_graph_state(_state(executor_success=False,
                                                     executor_failed_gate="checkmesh"))
     assert fr.recorded_review_verdict(outcome) == "FAIL"
 
 
-def test_a_point_a_measurement_settles_is_not_an_open_point(limits):
+def test_a_point_a_measurement_settles_is_not_an_open_point():
     # the review says the layers cover only part of the wing; the measured coverage meets its limit
     outcome = fr.RunOutcome.from_graph_state(_state())
     rows = fr._verdict_rows(outcome)
@@ -450,14 +424,14 @@ def test_a_point_a_measurement_settles_is_not_an_open_point(limits):
     assert "wake_resolution" in open_keys
 
 
-def test_a_point_whose_measurement_misses_its_limit_stays_open(limits):
+def test_a_point_whose_measurement_misses_its_limit_stays_open():
     outcome = fr.RunOutcome.from_graph_state(_state(mesh_manifest=_manifest(layer_coverage_pct=3.0)))
     assert fr.settled_by_measurement(outcome, "prism_layer_coverage") == ""
     keys = [i["axis_key"] for i in fr.reviewer_notes_caveat(outcome)["items"]]
     assert "prism_layer_coverage" in keys
 
 
-def test_the_fea_face_accounting_settles_a_face_count_point(limits):
+def test_the_fea_face_accounting_settles_a_face_count_point():
     # fb44fed7: "142 named Face_k groups while the CAD has 146 faces" - the 4 are MESH-8 skins
     q = {"fea_faces": {"cad": 146, "named": 142, "accounted": 4, "missing": 0, "complete": True}}
     outcome = fr.RunOutcome.from_graph_state(_state(mesh_manifest=_manifest(**q)))
@@ -467,7 +441,7 @@ def test_the_fea_face_accounting_settles_a_face_count_point(limits):
     assert fr.settled_by_measurement(outcome, "fea_faces_named") == ""
 
 
-def test_an_axis_no_measurement_speaks_to_is_never_settled(limits):
+def test_an_axis_no_measurement_speaks_to_is_never_settled():
     outcome = fr.RunOutcome.from_graph_state(_state())
     for axis in ("surface_capture", "wake_resolution", "farfield_clearance", "lumen_fidelity"):
         assert fr.settled_by_measurement(outcome, axis) == ""

@@ -733,12 +733,11 @@ async def node_deliver_sound(state: PipelineState) -> dict:
 
 
 def limits_end_the_review(state: PipelineState) -> bool:
-    """VER-5: once the measured limits decide (VERDICT_BY_LIMITS), the review of a mesh every gate
-    passed ends the run whatever it said - and whether or not it concluded. Its points are notes;
-    the verdict is the measured one, worked out at terminal assembly. A user's dispute is the user's
-    own decision and keeps its routing."""
-    from meshpipeline.settings import policy as _polcfg
-    return bool(_polcfg.VERDICT_BY_LIMITS and state.get("executor_success") is True
+    """VER-5: the measured limits decide, so the review of a mesh every gate passed ends the run
+    whatever it said - and whether or not it concluded. Its points are notes; the verdict is the
+    measured one, worked out at terminal assembly. A user's dispute is the user's own decision and
+    keeps its routing."""
+    return bool(state.get("executor_success") is True
                 and not state.get("executor_failed_gate") and not state.get("user_dispute"))
 
 
@@ -772,8 +771,9 @@ def route_after_reviewer(
             logger.debug("route_after_reviewer: why record not kept", exc_info=True)
         return _END
     if state.get("api_failure"):
-        # A review that could not conclude says nothing about the mesh. When another look can
-        # change that, look again rather than throw away a mesh that passed every gate.
+        # Left here: a user's dispute (its review feeds the rebuild the user asked for), or a mesh
+        # no gate passed. A review that could not conclude says nothing about the mesh; when
+        # another look can change that, look again.
         if review_can_rerun(state):
             return "node_review_retry"
         return "node_failure_handler"
@@ -794,75 +794,18 @@ def route_after_reviewer(
     if _dispute.get("mode") == "accept" and retry_count == 0:
         # ACCEPT mode: the user inspected the mesh and amended the ACCEPTANCE CRITERIA
         # (their statement joined the review brief). The reviewer has just re-judged the
-        # SAME mesh against that corrected bar, so its verdict is HONOURED - pass and
-        # deliver, or fail and fall through to the normal retry path. No forced rebuild:
-        # rebuilding would throw away the very mesh the user said was good enough.
-        logger.info("route_after_reviewer: dispute ACCEPT re-review (verdict=%s) - honouring "
-                    "the verdict - job_id=%s", verdict, state.get("job_id"))
+        # SAME mesh against that corrected bar. No forced rebuild: rebuilding would throw
+        # away the very mesh the user said was good enough.
+        logger.info("route_after_reviewer: dispute ACCEPT re-review (verdict=%s) - job_id=%s",
+                    verdict, state.get("job_id"))
 
-    from meshpipeline.settings import policy as _polcfg
-    if _polcfg.VERDICT_BY_LIMITS:
-        # THE REVIEW ONLY ADDS NOTES (docs/RULES.md VER-1..4). A mesh reaches the reviewer only
-        # after every measured gate passed, so whatever the review says, the run ends here: the
-        # measured limits decide pass or concerns at terminal assembly, and the review's points
-        # are shown as notes. No rebuild, no bonus attempt, no wrong-problem failure. (A user's
-        # dispute in rebuild mode, above, is the user asking for a rebuild, not the review.)
-        logger.info("route_after_reviewer: review concluded (verdict=%s, a note only) → END; "
-                    "the measured limits decide (attempt=%d/%d) - job_id=%s", verdict,
-                    retry_count, bcfg.BUILDER_MAX_TOTAL_ATTEMPTS, state.get("job_id"))
-        return _END
-
-    # SHADOW (VERDICT_BY_LIMITS off): the review-led routing below still decides. Retired when the
-    # limits verdict is switched on: asks_for_rebuild, concern_retry_spent and the bonus attempt.
-    if verdict == Verdict.PASS:
-        logger.info(
-            "route_after_reviewer: PASS - job_id=%s attempt=%d/%d",
-            state.get("job_id"), retry_count, bcfg.BUILDER_MAX_TOTAL_ATTEMPTS,
-        )
-        return _END
-
-    # A REBUILD ONLY FOR A CHANGE THE BUILDER CAN MAKE. A review that did not pass but names no
-    # cited, buildable change (agents/reviewer/review_policy) has nothing a rebuild could act on:
-    # the run ends here and terminal assembly delivers the mesh with the concerns listed - or,
-    # for a confirmed wrong-problem finding, fails it with the class named.
-    from meshpipeline.agents.reviewer.review_policy import asks_for_rebuild, concern_retry_spent
-    if not asks_for_rebuild(state.get("reviewer_axis_findings")):
-        logger.info("route_after_reviewer: review did not pass but asks for no buildable change "
-                    "→ END (attempt=%d/%d) - job_id=%s", retry_count,
-                    bcfg.BUILDER_MAX_TOTAL_ATTEMPTS, state.get("job_id"))
-        return _END
-
-    # ONE IMPROVEMENT RETRY FOR CONCERNS. A review whose open points are all concerns (nothing
-    # makes the mesh the wrong problem) buys at most one same-engine improvement retry per run;
-    # after it the run ends and delivers its best valid mesh (application/review_delivery) with
-    # the concerns listed. Job 0d0fc370 spent three attempts - and an engine switch - on one
-    # layer-coverage concern over a production-grade mesh. (The retry stays on this engine: the
-    # ladder never moves a run on a review - pipeline/engine_fallback.)
-    if concern_retry_spent(state):
-        logger.info("route_after_reviewer: only concerns left and the run's improvement retry for "
-                    "concerns is spent → END, delivering the best valid mesh (attempt=%d/%d) "
-                    "- job_id=%s", retry_count, bcfg.BUILDER_MAX_TOTAL_ATTEMPTS,
-                    state.get("job_id"))
-        return _END
-
-    if retry_count <= bcfg.MAX_BUILDER_RETRIES:
-        logger.info(
-            "route_after_reviewer: FAIL attempt=%d/%d → classifier",
-            retry_count, bcfg.BUILDER_MAX_TOTAL_ATTEMPTS,
-        )
-        return "node_classifier"
-
-    if retry_count == bcfg.MAX_BUILDER_RETRIES + 1 and state.get("executor_success", False):
-        logger.info(
-            "route_after_reviewer: FAIL attempt=%d/%d - granting reviewer-feedback retry → classifier",
-            retry_count, bcfg.BUILDER_MAX_TOTAL_ATTEMPTS,
-        )
-        return "node_classifier"
-
-    logger.warning(
-        "route_after_reviewer: FAIL all %d attempts exhausted → END",
-        bcfg.BUILDER_MAX_TOTAL_ATTEMPTS,
-    )
+    # THE REVIEW ONLY ADDS NOTES (docs/RULES.md VER-1..5). Whatever the review says, the run ends
+    # here: the measured limits decide pass, concerns or fail at terminal assembly, and the review's
+    # points are shown as notes. No rebuild, no bonus attempt, no wrong-problem failure. (A user's
+    # dispute in rebuild mode, above, is the user asking for a rebuild, not the review.)
+    logger.info("route_after_reviewer: review concluded (verdict=%s, a note only) → END; "
+                "the measured limits decide (attempt=%d/%d) - job_id=%s", verdict,
+                retry_count, bcfg.BUILDER_MAX_TOTAL_ATTEMPTS, state.get("job_id"))
     return _END
 
 

@@ -173,12 +173,13 @@ async def test_pass_without_executor_success_fails_and_never_uploads(monkeypatch
     assert rec.repo.row.failed_reason == FailedReason.mesh_generation
 
 
-async def test_reviewer_reject_on_validated_mesh_fails_with_reviewer_reason(monkeypatch):
+async def test_reviewer_reject_on_validated_mesh_never_fails_it(monkeypatch):
+    # D7 (VER-4): the measured limits decide; a review FAIL on a mesh every gate passed is notes, never a failed job
     rec, result = await _run(monkeypatch,
                              _state(reviewer_verdict="FAIL", executor_success=True))
-    assert result["status"] == "failed"
-    assert rec.uploads == []
-    assert rec.repo.row.failed_reason == FailedReason.reviewer_rejected
+    _, plain = await _run(monkeypatch, _state(reviewer_verdict="PASS", executor_success=True))
+    assert result["status"] == plain["status"] == "succeeded"
+    assert rec.repo.row.failed_reason != FailedReason.reviewer_rejected
 
 
 async def test_api_failure_is_dead_lettered_and_fails(monkeypatch):

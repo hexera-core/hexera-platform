@@ -177,11 +177,12 @@ def test_route_after_reviewer_pass_ends_the_graph():
     assert route_after_reviewer(state) == END
 
 
-def test_route_after_reviewer_fail_with_budget_goes_to_classifier():
+def test_route_after_reviewer_fail_with_budget_never_rebuilds():
+    # the review only adds notes (docs/RULES.md VER-5): attempts left or not, a FAIL ends the run
     state = {"reviewer_verdict": "FAIL", "retry_count": 1, "api_failure": "", "executor_success": False}
     with patch.object(bcfg, "MAX_BUILDER_RETRIES", 3):
         result = route_after_reviewer(state)
-    assert result == "node_classifier"
+    assert result == END
 
 
 def test_route_after_reviewer_fail_budget_exhausted_ends_the_graph():
@@ -191,7 +192,7 @@ def test_route_after_reviewer_fail_budget_exhausted_ends_the_graph():
     assert result == END
 
 
-def test_route_after_reviewer_extended_retry_for_executor_success():
+def test_route_after_reviewer_grants_no_bonus_attempt_for_executor_success():
     state = {
         "reviewer_verdict": "FAIL",
         "retry_count": 4,
@@ -200,7 +201,7 @@ def test_route_after_reviewer_extended_retry_for_executor_success():
     }
     with patch.object(bcfg, "MAX_BUILDER_RETRIES", 3):
         result = route_after_reviewer(state)
-    assert result == "node_classifier"
+    assert result == END
 
 
 def test_route_after_reviewer_extended_retry_not_triggered_without_executor_success():

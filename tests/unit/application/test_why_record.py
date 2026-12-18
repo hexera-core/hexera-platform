@@ -128,12 +128,10 @@ def _c(attempt: int, **facts) -> rd.Candidate:
 
 
 @pytest.mark.parametrize("winner,loser,rule", [
-    (_c(2), _c(1, wrong_problem=1), "DEL-1"),
     (_c(2), _c(1, failed_checks=("max non-orthogonality",)), "DEL-2"),
     (_c(2, failed_checks=("a",)), _c(1, failed_checks=("a", "b")), "DEL-3"),
     (_c(2), _c(1, unmet=("no wake refinement behind the body",)), "DEL-4"),
     (_c(2, max_non_ortho=40.2), _c(1, max_non_ortho=45.0), "DEL-5"),
-    (_c(2, max_non_ortho=40.3), _c(1, max_non_ortho=40.2, review_left_concerns=True), "DEL-6"),
     (_c(2, max_non_ortho=40.2), _c(1, max_non_ortho=40.3), "DEL-7"),
     (_c(2, max_skewness=0.8), _c(1, max_skewness=1.2), "DEL-8"),
     (_c(2, layer_coverage_pct=95.0), _c(1, layer_coverage_pct=80.0), "DEL-9"),

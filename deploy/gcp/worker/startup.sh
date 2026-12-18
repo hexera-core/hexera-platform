@@ -117,7 +117,6 @@ for pair in "deployment-id:DEPLOYMENT_ID" \
             "crs-v5-file-usd-cap:CRS_V5_FILE_USD_CAP" \
             "crs-v5-event-stdout:CRS_V5_EVENT_STDOUT" \
             "crs-v5-force-fail:CRS_V5_FORCE_FAIL" \
-            "verdict-by-limits:VERDICT_BY_LIMITS" \
             "shell-ai-fix:SHELL_AI_FIX" \
             "shell-ai-fix-max-seconds:SHELL_AI_FIX_MAX_SECONDS" \
             "shell-ai-fix-max-calls:SHELL_AI_FIX_MAX_CALLS" \
