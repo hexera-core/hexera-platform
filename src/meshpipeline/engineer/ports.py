@@ -68,6 +68,8 @@ def log_call(role: str, *, effort: str, rounds: int, reply: ModelRoundResult | N
            "cache_read_tokens": int(getattr(reply, "cached_input_tokens", 0) or 0),
            "cache_write_tokens": int(getattr(reply, "cache_write_tokens", 0) or 0),
            "output_tokens": int(getattr(reply, "output_tokens", 0) or 0),
+           # (more than one: the seconds hold a failed try and the wait before the next - 18 Dec, 15 s of a first call)
+           "attempts": int(getattr(getattr(reply, "provider", None), "attempts", 0) or 0),
            "ok": bool(reply is not None and getattr(reply, "ok", False)), "job_id": str(job_id or "")}
     logger.info("engineer_model_call %s", json.dumps(row, sort_keys=True))
     keep_row(row, log_to)

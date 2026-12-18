@@ -31,6 +31,7 @@ from meshpipeline.engineer import prompts as PR
 from meshpipeline.engineer import tools as TL
 from meshpipeline.engineer import ws_registry as WS
 from meshpipeline.engineer.controls import QUALITY_LIMITS, Checker
+from meshpipeline.engineer.drawing import drawn
 from meshpipeline.engineer.mesh_facts import MeshFacts
 from meshpipeline.engineer.ports import timed_checker
 from meshpipeline.engineer.routes.base import STALL_S, BuildResult, write_json
@@ -256,6 +257,9 @@ class EngineerSession:
         #: the product's own final code check on a built mesh (the same floor as the delivery gate): (the build's
         #: record, its mesh facts) -> the misses, each {what, measured, floor}. None: the floor lines' numbers stand in
         self.final_check = final_check
+        #: WHERE THE PART'S READING STANDS for this turn (application/engineer_part.chat_part): {"state": "done" |
+        #: "running" | "failed", "why"}; a hook or tool reads it as t["part_reading"]
+        self.part_reading: dict[str, Any] = {"state": "done"}
         self.path = self.dir / "session.json"
         if self.path.exists():
             self.s: dict[str, Any] = json.loads(self.path.read_text(encoding="utf-8"))
@@ -494,7 +498,8 @@ class EngineerSession:
         if faces:
             try:
                 basis = self._basis(camera if camera is not None else None)
-                png, _info = PIC.render(self._ensure_scene(), basis, highlight=faces, label=["parts", *faces])
+                png, _info = drawn(PIC.render, self._ensure_scene(), basis, highlight=faces,
+                                   label=["parts", *faces])
                 name = f"user_{tag}_picked.png"
                 (self.dir / "pictures" / name).write_bytes(png)
                 names.append(name)
@@ -670,7 +675,7 @@ class EngineerSession:
                   # is kept per effort, so every flip read only the system prompt and tools back (12k of 62k tokens,
                   # 15-27 s a reply); the first reply stays quick, and from the first build on the cache is kept warm
                   "effort": "" if self.s.get("effort_raised") else _talk_effort(), "effort_raised_by": "",
-                  "context": dict(context or {})}
+                  "context": dict(context or {}), "part_reading": dict(self.part_reading)}
         running = bool(running and mode == "talk")
         self._chat_from = len(self.s["chat"])
         if notes:
@@ -737,6 +742,7 @@ class EngineerSession:
             urls = more + urls
             text += ("\nThis is the conversation about the plan (no build now): look, set the commands you would "
                      "build with, and answer with reply.")
+        text += self._reading_said(sc)
         if mode == "talk":
             # THE WORKSPACE'S TURN CONTEXT (ws_registry hook turn_context): what each package adds to this turn's input
             for extra in await WS.run_hooks_async("turn_context", self):
@@ -782,6 +788,17 @@ class EngineerSession:
         if mode == "talk":
             await WS.run_hooks_async("turn_end", self, out)
         return out
+
+    def _reading_said(self, sc: Scene) -> str:
+        """THE PART STILL BEING READ, OR READ SINCE (18 Dec): what this turn is told of it - every turn while it is being
+        read, once when it could not be, once when it has landed. "" for a part read all along."""
+        now, was = str(self.part_reading.get("state") or "done"), str(self.s.get("part_reading") or "done")
+        self.s["part_reading"] = now
+        from meshpipeline.engineer.part_input import READING_SAID
+        known = json.dumps(sc.summary())
+        if now == "running" or (now == "failed" and was != "failed"):
+            return READING_SAID[now].format(known=known, why=str(self.part_reading.get("why") or "unknown")[:200])
+        return READING_SAID["landed"].format(known=known) if now == "done" and was != "done" else ""
 
     async def _run(self, out: TurnOutcome) -> None:
         while True:
@@ -1047,7 +1064,7 @@ class EngineerSession:
             cutter = self._cutter(bid)
             if cutter is not None:
                 # a flow mesh: the cells cut by the plane, straight on (cfd_cut)
-                img, info = cutter(cut)
+                img, info = drawn(cutter, cut)
                 png = PIC.png(img)
                 lid = self._look_id("look_picture", a)
                 (self.dir / "pictures").mkdir(exist_ok=True)
@@ -1056,15 +1073,15 @@ class EngineerSession:
             vol = self._volume(bid)
             if not vol or not vol.get("cells"):
                 return {"refused": "this build's elements could not be read for a section"}
-            png, info = PIC.section(self._ensure_scene(), vol["points"], vol["cells"], axis=cut.get("axis") or "x",
-                                    at_mm=cut.get("at_mm"), keep=cut.get("keep") or "below",
-                                    basis=basis if a.get("camera") else None)
+            png, info = drawn(PIC.section, self._ensure_scene(), vol["points"], vol["cells"],
+                              axis=cut.get("axis") or "x", at_mm=cut.get("at_mm"), keep=cut.get("keep") or "below",
+                              basis=basis if a.get("camera") else None)
             lid = self._look_id("look_picture", a)
             (self.dir / "pictures").mkdir(exist_ok=True)
             (self.dir / "pictures" / f"{lid}.png").write_bytes(png)
             return {"look": lid, "build": bid, **info}, [PIC.data_url(png)], False
-        png, info = PIC.render(self._ensure_scene(), basis, mesh=mesh, highlight=a.get("highlight"),
-                               label=a.get("label") or "parts")
+        png, info = drawn(PIC.render, self._ensure_scene(), basis, mesh=mesh, highlight=a.get("highlight"),
+                          label=a.get("label") or "parts")
         lid = self._look_id("look_picture", a)
         (self.dir / "pictures").mkdir(exist_ok=True)
         (self.dir / "pictures" / f"{lid}.png").write_bytes(png)
@@ -1135,9 +1152,8 @@ class EngineerSession:
         shown = []
         (self.dir / "pictures").mkdir(exist_ok=True)
         for k, spot in enumerate(spots[:max(0, int(a.get("closeups") if a.get("closeups") is not None else 3))]):
-            png, info = PIC.closeup(self._ensure_scene(), mesh, spot["at_mm"], radius_mm=spot["radius_mm"],
-                                    label=[t for t in spot["touches"] if t[:1] in ("F", "E")],
-                                    elements=spot.get("elements"))
+            png, info = drawn(PIC.closeup, self._ensure_scene(), mesh, spot["at_mm"], radius_mm=spot["radius_mm"],
+                              label=[t for t in spot["touches"] if t[:1] in ("F", "E")], elements=spot.get("elements"))
             (self.dir / "pictures" / f"{lid}_{k + 1}.png").write_bytes(png)
             pics.append(PIC.data_url(png))
             shown.append({"picture": k + 1, "spot": k + 1, **info})
@@ -1175,7 +1191,7 @@ class EngineerSession:
         if not items:
             return [], {"refused": "nothing to show: give spot ids (S1 ...), faces or edges, points, or whole views",
                         **({"not_found": unknown} if unknown else {})}
-        sheet, captions, singles = PS.draw(sc, mesh, items, cut=self._cutter(bid))
+        sheet, captions, singles = drawn(PS.draw, sc, mesh, items, cut=self._cutter(bid))
         (self.dir / "pictures").mkdir(exist_ok=True)
         (self.dir / "pictures" / f"{tag}.png").write_bytes(sheet)
         for k, one in enumerate(singles, start=1):
@@ -1292,6 +1308,11 @@ class EngineerSession:
             return {"refused": "the unit can't be changed here; between runs, call set_unit in the chat"}
         got = dict(await asyncio.to_thread(change, str(a.get("unit") or "")))
         new = got.pop("route", None)
+        if got.get("part_reading"):
+            # (the part is read again in the new unit in the background: this turn goes on from what is known)
+            self.part_reading = dict(got["part_reading"])
+            self.t["part_reading"] = dict(self.part_reading)
+            self.s["part_reading"] = str(self.part_reading.get("state") or "done")
         if new is not None:
             self.routes[name if name in self.routes else next(iter(self.routes))] = new
             self.scene = None
