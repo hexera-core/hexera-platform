@@ -111,8 +111,12 @@ celery_app.conf.update(
         "worker.tasks.name_geometry": {"queue": "geometry_checks"},
         # the parts checklist's reading of the notes (application/part_matches): the user waits on it too
         "worker.tasks.read_part_words": {"queue": "geometry_checks"},
-        # the AI mesh engineer's answer to one message of an FEA solid conversation (application/engineer_chat)
-        "worker.tasks.engineer_talk": {"queue": "geometry_checks"},
+        "worker.tasks.measure_walls": {"queue": "geometry_checks"},
+        # THE CHAT HAS A QUEUE OF ITS OWN (18 Dec, dev: messages waited 60 to 388 s behind scouts, namings and part
+        # readings for one of the geometry queue's two slots): the engineer's answer to one message
+        # (application/engineer_chat), mostly waiting on the model, drained by a container of its own
+        # (deploy/gcp/worker/startup.sh `hexera-talk-worker`, docker-compose.yml `worker-talk`)
+        "worker.tasks.engineer_talk": {"queue": "engineer_talk"},
         # its first reading of a checked part, queued when the check finishes (application/engineer_part.preread)
         "worker.tasks.engineer_preread": {"queue": "geometry_checks"},
         # SHSTAGE-2: an FEA part's shell check for the stage's "Mesh as" - minutes, not seconds, in a child
@@ -133,6 +137,7 @@ celery_app.conf.update(
     task_queue_max_priority={
         "training_export": 9,
         "geometry_checks": 5,
+        "engineer_talk": 5,
         "simulation_jobs": 5,
         "study_workers": 5,
         "cleanup_tasks":   1,

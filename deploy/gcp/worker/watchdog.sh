@@ -42,11 +42,12 @@ GEOMETRY_STOP_TIMEOUT="$(md geometry-stop-timeout || true)"
 [[ "${WORKER_STOP_TIMEOUT}" =~ ^[0-9]+$ ]] || WORKER_STOP_TIMEOUT=75
 [[ "${GEOMETRY_STOP_TIMEOUT}" =~ ^[0-9]+$ ]] || GEOMETRY_STOP_TIMEOUT=30
 
-# container : guest-attribute prefix : stop budget. The study container (startup.sh) takes the
-# geometry container's short budget there and here alike. Its `study-*` attributes are published for
-# a person to read; the fleet roll (create-worker-fleet.sh) still verifies only `worker` and `geometry`.
+# container : guest-attribute prefix : stop budget. The talk and study containers (startup.sh) take the
+# geometry container's short budget there and here alike. Their `talk-*` and `study-*` attributes are published
+# for a person to read; the fleet roll (create-worker-fleet.sh) still verifies only `worker` and `geometry`.
 CONTAINERS=("hexera-worker:worker:${WORKER_STOP_TIMEOUT}"
             "hexera-geometry-worker:geometry:${GEOMETRY_STOP_TIMEOUT}"
+            "hexera-talk-worker:talk:${GEOMETRY_STOP_TIMEOUT}"
             "hexera-study-worker:study:${GEOMETRY_STOP_TIMEOUT}")
 
 say() { logger -t hexera-watchdog -- "$*" 2>/dev/null || true; echo "hexera-watchdog: $*"; }
@@ -87,7 +88,7 @@ if [ "${WATCHDOG_ONCE:-}" = 1 ]; then
   pass
   exit 0
 fi
-say "watching hexera-worker, hexera-geometry-worker and hexera-study-worker every ${WATCHDOG_INTERVAL_SECONDS}s"
+say "watching hexera-worker, hexera-geometry-worker, hexera-talk-worker and hexera-study-worker every ${WATCHDOG_INTERVAL_SECONDS}s"
 while [ ! -e "${SHUTDOWN_MARK}" ]; do
   pass
   sleep "${WATCHDOG_INTERVAL_SECONDS}"
