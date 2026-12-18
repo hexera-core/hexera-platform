@@ -83,8 +83,8 @@ class _Repo:
     async def get_for_owner(self, db, session_id, owner_id, organization_id=""):
         return self.w.session
 
-    async def append_message(self, db, session_id, role, content):
-        self.w.session.messages = [*self.w.session.messages, {"role": role, "content": content}]
+    async def append_message(self, db, session_id, role, content, *, extra=None):
+        self.w.session.messages = [*self.w.session.messages, {"role": role, "content": content, **(extra or {})}]
 
     async def set_messages(self, db, session_id, messages):
         self.w.session.messages = list(messages)
@@ -371,6 +371,58 @@ class World:
     def steps(self) -> list[str]:
         read = flow.steps(self.session.messages)
         return [*read, ST] if self.dispatched else read
+
+
+class OpusChat:
+    """OPUS ON THIS CHAT, scripted: every message the route hands to the engineer runs `turn(session, text)` (the tools
+    Opus would call, on its turn as engineer/session.py keeps it) and answers `reply`; `poll` is the console fetching
+    that reply. The record objects live in an in-memory store. Everything after the turn is the real code."""
+
+    def __init__(self, world, monkeypatch, turn=None, reply="Opening the part check again."):
+        import time as _time
+
+        from meshpipeline.application import chat_extras as CX
+        from meshpipeline.application import engineer_chat as EC
+        from meshpipeline.contracts import geometry_check as seam
+        from meshpipeline.contracts import object_storage
+        self.world, self.turn, self.reply, self.asked, self.key = world, turn, reply, [], ""
+        self.objects = objects = {}
+
+        class _Store:
+            def get_bytes(self, *, object_key):
+                if object_key not in objects:
+                    raise object_storage.ObjectNotFound(object_key)
+                return objects[object_key]
+
+            def exists(self, *, object_key):
+                return object_key in objects
+
+            def upload_file(self, *, local_path, object_key, content_type=None, metadata=None):
+                objects[object_key] = local_path.read_bytes()
+
+            def delete_object(self, *, object_key):
+                objects.pop(object_key, None)
+        store = _Store()
+        monkeypatch.setattr(object_storage, "get_object_store", lambda: store)
+
+        def enqueue(**kw):
+            self.asked.append(kw)
+            self.key = kw["key"]
+            lead = SimpleNamespace(session_id=str(SID), role="lead", brief=None, s={"plan_to_build": True},
+                                   t={"mode": "talk", "running": False, "words": kw["text"], "context": {}})
+            CX.begin_turn(str(SID), kw["key"])
+            try:
+                self.said = self.turn(lead, kw["text"]) if self.turn else None
+            finally:
+                CX.end_turn(str(SID), kw["key"])
+            # (as after a plan turn whose plan still stands: the record's flag says a plan waits to be built)
+            EC._write_owed(str(SID), {"key": kw["key"], "status": "done", "reply": self.reply, "plan": "",
+                                      "proceed": True, "since": _time.time()})
+        monkeypatch.setattr(seam, "_engineer_talk_enqueuer", enqueue)
+
+    async def poll(self, key=None):
+        from meshpipeline.api.v1.chat import engineer_reply
+        return await engineer_reply(SID, key or self.key, owner_id="alice", organization_id="")
 
 
 async def _run(monkeypatch, script, *, bad="", said_back=""):
@@ -696,11 +748,28 @@ async def test_the_conditions_question_has_its_buttons_and_reads_a_named_fluid(m
 
 @pytest.mark.asyncio
 async def test_a_change_of_analysis_after_the_stage_opens_the_stage_again(monkeypatch):
+    # clean-out rule 3: Opus reads the words and opens the part check again itself (its reopen_part_check)
+    from meshpipeline.engineer.ws_tools import study_lead as T
     world = await _run(monkeypatch, [("say", "FEA"), ("stage", FEA_DECL)])
+    opus = OpusChat(world, monkeypatch, lambda s, text: T.reopen_part_check(
+        s, {"said": text, "why": "the mesh is for CFD", "analysis": "internal_cfd"}))
+    sent = await world.say("actually it is CFD, air flowing through it")
+    assert sent.reply_later and world.restaged == 0 and opus.said["opens"] is True
+    out = await opus.poll()
+    assert out["restage"] is True and world.restaged == 1 and world.model.calls == 0
+    assert out["then"]["reply"] == gh.HOLD_REPLY          # the stage step's own line, nothing asked in chat
+    assert not flow.latest_declaration(world.session.messages)     # the old confirmation is withdrawn
+    assert pm.reading_for(world.session.messages).route == pm.ROUTE_FLOW
+
+
+@pytest.mark.asyncio
+async def test_while_opus_is_not_reachable_the_words_still_open_the_stage_again(monkeypatch):
+    world = await _run(monkeypatch, [("say", "FEA"), ("stage", FEA_DECL)])
+    monkeypatch.setattr(msg, "_opus_reachable", lambda sid: False)
     out = await world.say("actually it is CFD, air flowing through it")
     assert out.restage is True and world.restaged == 1 and world.model.calls == 0
-    assert out.reply == gh.HOLD_REPLY                     # the stage step's own line, nothing asked in chat
-    assert not flow.latest_declaration(world.session.messages)     # the old confirmation is withdrawn
+    assert out.reply == gh.HOLD_REPLY
+    assert not flow.latest_declaration(world.session.messages)
     assert pm.reading_for(world.session.messages).route == pm.ROUTE_FLOW
 
 

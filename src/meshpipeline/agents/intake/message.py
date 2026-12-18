@@ -873,8 +873,10 @@ def yes_with_nothing_pending(content: str, gate: dict, run, messages: list) -> t
                      if isinstance(m, dict) and m.get("role") == "assistant"), "")
         return (NO_PLAN_REPLY, None) if ap.ends_with_proceed_ask(last.strip()) else None
     expired = approval.get("status") == ap.AWAITING and time.time() > float(approval.get("expires_at", 0) or 0)
-    if not approval.get("payload") or not (approval.get("status") == ap.DISPATCHED or expired):
-        # (a plan withdrawn by a correction is the turn's to remake, with the questions it asks)
+    if not approval.get("payload") or approval.get(ap.PART_REOPENED) \
+            or not (approval.get("status") == ap.DISPATCHED or expired):
+        # (a plan withdrawn by a correction is the turn's to remake, with the questions it asks; so is one the part
+        # check was opened again after)
         return None
     users = sum(1 for m in messages or () if isinstance(m, dict) and m.get("role") == "user")
     again = {**gate, "approval": ap.rearm(approval, user_msg_count=users)}
@@ -1056,30 +1058,101 @@ async def _settle_route_change(inbound: InboundMessage, db, *, locked, messages:
 
 
 async def _restage(inbound: InboundMessage, db, *, locked, messages: list, session_repo, gate: dict,
-                   why: str) -> str | None:
+                   why: str, analysis: str = "") -> str | None:
     """THE STAGE OPENS AGAIN on the part the check already read: the confirmation and its naming withdrawn and the
     naming queued again (application/geometry_hold.reopen_stage, queue_naming), the stage's declarations and openings
-    taken off the session, a live plan withdrawn (`why`), and the stage line stored as the reply. Returns that reply;
-    None when the naming could not be queued (nothing else changed)."""
+    taken off the session, the plan withdrawn (`why`; its request text too, so no reload draws its card), and the stage
+    line stored as the reply. `analysis` (purpose_map.SET_ANALYSES): the analysis Opus read in the user's words, kept
+    on their message, so the route is that one whatever the words. Returns that reply; None when the naming could not
+    be queued (nothing else changed)."""
     from meshpipeline.application import geometry_hold as gh
     from meshpipeline.application import purpose_map as pm
     from meshpipeline.application.geometry_confirmation import _is_declaration
 
-    kept = [m for m in messages if not _is_declaration(m)]
+    kept = pm.with_analysis([m for m in messages if not _is_declaration(m)], analysis)
     interpretation = await gh.interpretation_payload(db, locked, inbound.owner_id, inbound.organization_id)
     gh.reopen_stage(str(inbound.session_id))
     if not gh.queue_naming(str(inbound.session_id), inbound.owner_id, gh.purpose_from(kept), interpretation):
         return None
-    await session_repo.set_messages(db, inbound.session_id, [m for m in (getattr(locked, "messages", None) or [])
-                                                             if not _is_declaration(m)])
+    await session_repo.set_messages(db, inbound.session_id, pm.with_analysis(
+        [m for m in (getattr(locked, "messages", None) or []) if not _is_declaration(m)], analysis))
     await session_repo.set_intake_patches(db, inbound.session_id, [])
-    if ap.is_live(gate.get("approval")):
-        gate = {**gate, "approval": ap.invalidate(gate.get("approval"), why)}
+    if gate.get("approval"):
+        approval = gate.get("approval")
+        if ap.is_live(approval):
+            approval = ap.invalidate(approval, why)
+        gate = {**gate, "approval": ap.part_reopened(approval)}
         await session_repo.set_intake_gate(db, inbound.session_id, gate)
+    if getattr(locked, "request_txt", None):
+        await session_repo.set_request_txt(db, inbound.session_id, "")
     _reading = pm.reading_for(kept)
     reply = gh.hold_reply(False, "", _reading, solid=pm.solid_fea(_reading, kept))
     await session_repo.append_message(db, inbound.session_id, "assistant", reply)
     return reply
+
+
+#: what opening the part check again came to: it is open again, it was open already, or it could not be opened
+PART_REOPENED, PART_OPEN, PART_NOT_REOPENED = "reopened", "open", "failed"
+#: said when Opus read another analysis in the user's words and the part check could not be opened again for it
+REOPEN_FAILED = ("I couldn't open the part check again here, so what the mesh is for can't be changed in this chat. "
+                 "Upload the part again and say what it is for - the upload box is below the chat.")
+
+
+def _declared_analysis(messages: list) -> str:
+    """The analysis the part was confirmed for (a purpose_map.SET_ANALYSES key), from the stage's own declaration."""
+    from meshpipeline.agents.intake import flow
+    from meshpipeline.application.geometry_confirmation import fea_declared
+    if fea_declared(messages):
+        return "fea"
+    said = flow.latest_declaration(messages)
+    return ("external_cfd" if "the fluid flows around it" in said else
+            "internal_cfd" if "the fluid flows through it" in said else "cfd")
+
+
+async def reopen_part_check(session_id, owner_id: str, *, said: str, analysis: str = "", why: str = "",
+                            organization_id: str = "", session_repo, db_factory) -> tuple[str, str]:
+    """OPUS OPENED THE PART CHECK AGAIN (its reopen_part_check: code found `said` in the user's message): on another
+    analysis (`analysis`, FEA to CFD or back) or on the same one to mark the openings again ("" - the confirmed
+    analysis stands). The same restage as the word rules' (_restage), under the session's lock. (PART_REOPENED, the
+    stage line kept in the conversation); (PART_OPEN, "") when the check is open already; (PART_NOT_REOPENED, our line
+    with the way on), with nothing changed, when no check can show the part again."""
+    from meshpipeline.agents.intake import flow
+    from meshpipeline.application import geometry_hold as gh
+    from meshpipeline.application.geometry_confirmation import thermal_declared
+
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None or str(locked.owner_id) != str(owner_id):
+            return PART_NOT_REOPENED, REOPEN_FAILED
+        if getattr(locked, "job_id", None):
+            return PART_NOT_REOPENED, ("A run of this part is going, so the part check can't open again now. Stop the "
+                                       "run or wait for it to end, then tell me again.")
+        messages = list(getattr(locked, "messages", None) or [])
+        if not flow.latest_declaration(messages):
+            return PART_OPEN, ""
+        was = _declared_analysis(messages)
+        to = analysis or was
+        if to == "cfd" and was != "fea":
+            to = was                        # (still CFD, through or around not said again: as it was confirmed)
+        line = REOPEN_FAILED if to != was else REMARK_NO_STAGE
+        if thermal_declared(messages) or not gh.stage_can_reopen(str(session_id)):
+            return PART_NOT_REOPENED, line
+        inbound = InboundMessage(session_id=session_id, owner_id=str(owner_id), content=str(said or ""),
+                                 organization_id=organization_id)
+        reply = await _restage(inbound, db, locked=locked, messages=messages, session_repo=session_repo,
+                               gate=dict(getattr(locked, "intake_gate", None) or {}),
+                               why=why or "the part check was opened again", analysis=to)
+        if reply is None:
+            return PART_NOT_REOPENED, line
+        try:
+            await db.commit()
+        except Exception:
+            gh.withdraw_naming(str(session_id))          # (queued for a change that does not exist)
+            raise
+    import logging
+    logging.getLogger(__name__).info("intake message: Opus opened the part check again on the user's words %r "
+                                     "(%s -> %s) - session=%s", str(said or "")[:120], was, to, session_id)
+    return PART_REOPENED, reply
 
 
 #: INT-tmp46: said when a "mark the openings again" click finds no part check to show the part again from
@@ -1617,7 +1690,10 @@ async def offer_plan_again(session_id, *, session_repo, db_factory, again: bool 
             return False
         gate = dict(getattr(locked, "intake_gate", None) or {})
         approval = gate.get("approval")
-        if not approval or not approval.get("payload"):
+        if not approval or not approval.get("payload") or approval.get(ap.PART_REOPENED):
+            return False
+        if getattr(locked, "job_id", None):
+            # (the plan is this run's: offered again it would lose the run it started - a reload while it goes)
             return False
         users = sum(1 for m in getattr(locked, "messages", None) or [] if isinstance(m, dict)
                     and m.get("role") == "user")

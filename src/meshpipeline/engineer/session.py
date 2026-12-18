@@ -268,6 +268,8 @@ class EngineerSession:
         # A PLAN TO BUILD STANDS (live run 1, 15 Dec): a reply gave a plan and no mesh has been delivered since - the
         # console offers Proceed for it, after a delivered mesh as before the first one
         self.s.setdefault("plan_to_build", False)
+        if str(self.s.get("purpose") or purpose) != purpose:
+            self._analysis_changed(purpose)
         self.scene: Scene | None = None
         self.t: dict[str, Any] = {}
         self.live: list[dict[str, Any]] = []
@@ -291,6 +293,15 @@ class EngineerSession:
         #: a change run started for messages sent during the last run: where it begins (FOLLOWUP_FROM's keys)
         self.followup_from = "delivered"
         self._said_upto = 0
+
+    def _analysis_changed(self, purpose: str) -> None:
+        """THE USER CHANGED WHAT THE MESH IS FOR (FEA to CFD or back: the part check was opened again and confirmed):
+        the record goes on as that job's. The engine, the commands and the plan were the old job's and go; the model
+        starts a new thread whose header says the new job; the chat, the builds and their numbers stay to be read."""
+        was = str(self.s.get("purpose") or "")
+        self.s.update(purpose=purpose, engine=CAT.default_engine(purpose), engine_as_asked=False, proposed_engine=None,
+                      controls=[], messages=[], effort_mark="", delivered=None, card_plan="", plan_to_build=False,
+                      changed_from=was)
 
     # ------------------------------------------------------------------------------------------------ persistence
     def save(self) -> None:
@@ -676,6 +687,10 @@ class EngineerSession:
             header = (f"Job: {self.purpose.upper()} mesh. The part: {json.dumps(sc.summary())}. "
                       f"Engine now: {self.s['engine']} (the default for {self.purpose.upper()}; "
                       "change it with set_engine when the user's meaning calls for another).")
+            if self.s.get("changed_from"):
+                header += (f" The user changed what this mesh is for: it was {str(self.s['changed_from']).upper()}, it is "
+                           f"{self.purpose.upper()} now. The old commands and plan are gone; look_record has the "
+                           "conversation so far and the old builds.")
             named = self._named()
             if named:
                 header += (" Named in this run (the user's own names; the delivered case carries them as they are): "

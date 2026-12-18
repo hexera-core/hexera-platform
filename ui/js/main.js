@@ -26,7 +26,7 @@ import { Stage, closeLightbox, openLightbox, setCancelHandler, setPlanCostHandle
 import { configure as configureStream, lastSeq, replay, start as startStream, terminalResult }
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
-import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer, resumeEngineerReply,
+import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer, reopenStage, resumeEngineerReply,
   REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, say,
   setPlaceholder, showRunFile }
   from "./shell/composer.js";
@@ -492,13 +492,15 @@ async function openRun(runId) {
   // and its end opens the box for the next word exactly as live (Areen's propeller run, 15 Dec)
   if (latest && (getState.jobId() === runId || inWorkspace())) continueSession(job.session_id);
   if (latest && history.engineer_reply) resumeEngineerReply(job.session_id, history.engineer_reply);
+  // the part check Opus opened again after this run still waits: its stage opens, as it did live
+  const next = () => { openForNext(); if (history.restage) reopenStage(job.session_id); };
   if (!isTerminalStatus(job.status) || getState.jobId() !== runId) {
     if (latest && getState.jobId() === runId) holdForRun();
     // an earlier run of the part, a later one of it drawn after: the conversation still takes the next word
-    else if (latest && inWorkspace() && isTerminalStatus(job.status)) openForNext();
+    else if (latest && inWorkspace() && isTerminalStatus(job.status)) next();
     return;
   }
-  if (latest) openForNext();
+  if (latest) next();
   else { disableInput(); setPlaceholder(lockedPrompt()); }
 }
 

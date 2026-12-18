@@ -178,9 +178,16 @@ def stored_thermal(session_id: str) -> tuple[bool, str]:
 
 def purpose_from(messages: list[dict] | None) -> str:
     """Everything the user has said so far, for the model: the answer to the opening question,
-    and the unit answer when there was one."""
-    return "\n".join(str(m.get("content", "")).strip() for m in (messages or [])
-                     if m.get("role") == "user" and str(m.get("content", "")).strip())[:2000]
+    and the unit answer when there was one. An analysis Opus read in their words (its reopen_part_check) is the last
+    line, in plain words: the naming reads the route from these words alone, its last line first."""
+    from meshpipeline.application.purpose_map import set_analysis_line
+
+    said = "\n".join(str(m.get("content", "")).strip() for m in (messages or [])
+                     if m.get("role") == "user" and str(m.get("content", "")).strip())
+    line = set_analysis_line(messages)
+    if not line:
+        return said[:2000]
+    return f"{said[:2000 - len(line) - 1]}\n{line}"
 
 
 def hold_applies(session_id: str) -> str | None:

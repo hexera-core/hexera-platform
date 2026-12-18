@@ -35,12 +35,17 @@ def stage_route(stored: dict | None, messages) -> str:
     """Which stage the check opens on: "thermal" for a whole thermal model (its file decides),
     "fea" or "flow" once the user's words settle the purpose (application/purpose_map), and ""
     while they do not - no answer yet, or the one purpose question still open. A stage opened
-    before the purpose is known would show an FEA part the flow form and its stickers."""
+    before the purpose is known would show an FEA part the flow form and its stickers. A part confirmed on its stage
+    keeps that stage, as the intake's route does (agents/intake/flow.route_of): a question that merely mentions the
+    other analysis changes nothing; only the part check opened again does (it takes the confirmation away)."""
     from meshpipeline.application import purpose_map as pm
+    from meshpipeline.application.geometry_confirmation import _is_declaration, fea_declared
     from meshpipeline.contracts.intake_formats import THERMAL_CHECK
 
     if (stored or {}).get("check_mode") == THERMAL_CHECK:
         return STAGE_THERMAL
+    if any(isinstance(m, dict) and _is_declaration(m) for m in messages or ()):
+        return STAGE_FEA if fea_declared(messages) else STAGE_FLOW
     reading = pm.reading_for(messages)
     if not reading.settled:
         return ""

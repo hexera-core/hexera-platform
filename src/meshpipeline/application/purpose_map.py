@@ -475,6 +475,63 @@ def _answer_to(messages, asked: str) -> str:
     return ""
 
 
+#: THE ANALYSIS OPUS READ IN THE USER'S WORDS when it opened the part check again (its reopen_part_check), kept on the
+#: user's own message under this key: the route is then what Opus understood, whatever words said it - no pattern
+#: reads that message again. Each value's route, flow kind and the plain line the naming gets (it reads words only).
+ANALYSIS_SET = "analysis_set"
+SET_ANALYSES = {
+    "fea": (ROUTE_FEA, "", "This is FEA: structural analysis."),
+    "external_cfd": (ROUTE_FLOW, "external", "This is CFD: external flow around it."),
+    "internal_cfd": (ROUTE_FLOW, "internal", "This is CFD: internal flow through it."),
+    "cfd": (ROUTE_FLOW, "", "This is CFD."),
+}
+
+
+def with_analysis(messages, analysis: str) -> list:
+    """The conversation with `analysis` (a SET_ANALYSES key) kept on the user's latest message; as it was for ""."""
+    out = list(messages or [])
+    if analysis not in SET_ANALYSES:
+        return out
+    at = next((i for i in range(len(out) - 1, -1, -1) if isinstance(out[i], dict) and out[i].get("role") == "user"),
+              None)
+    if at is not None:
+        out[at] = {**out[at], ANALYSIS_SET: analysis}
+    return out
+
+
+def _set_reading(message: Mapping) -> PurposeReading | None:
+    got = SET_ANALYSES.get(str(message.get(ANALYSIS_SET) or ""))
+    if got is None:
+        return None
+    said = str(message.get("content") or "")
+    return PurposeReading(route=got[0], topology=got[1], analysis=analysis_of(said) if got[0] == ROUTE_FEA else "",
+                          why="Opus read it in the user's words")
+
+
+def _latest_word(messages) -> tuple[PurposeReading | None, str]:
+    """The latest message that settles the analysis by itself: (its reading, the plain line of an analysis Opus read,
+    "" for words that name one). (None, "") when none does."""
+    users = [m for m in messages or [] if isinstance(m, dict) and m.get("role") == "user"
+             and str(m.get("content") or "").strip()]
+    for i in range(len(users) - 1, -1, -1):
+        kept = _set_reading(users[i])
+        if kept is not None:
+            return kept, SET_ANALYSES[str(users[i][ANALYSIS_SET])][2]
+        if i == 0:
+            break                       # (the first answer is read with the rest, as it always was)
+        text = str(users[i].get("content") or "").strip()
+        named = named_analysis(text)
+        if named.settled:
+            full = read_purpose(text)
+            return (full if full.route == named.route else named), ""
+    return None, ""
+
+
+def set_analysis_line(messages) -> str:
+    """The plain line of the analysis Opus read, while it is the latest word on it; "" otherwise."""
+    return _latest_word(messages)[1]
+
+
 def reading_for(messages) -> PurposeReading:
     """THE CONVERSATION'S PURPOSE, as the application routes it. The answer to a purpose question
     the application asked speaks first (it answers exactly that) and keeps speaking: it is the
@@ -486,12 +543,11 @@ def reading_for(messages) -> PurposeReading:
     generic path (a flow, whose stage asks through-or-around) - never a second question."""
     texts = _user_texts(messages)
     # THE LATEST WORD ON THE ANALYSIS WINS: a message that names one outright ("actually it is CFD, air
-    # flowing through it") after the route was read sends the job down its path - the stage opens again
-    for text in reversed(texts[1:]):
-        named = named_analysis(text)
-        if named.settled:
-            full = read_purpose(text)
-            return full if full.route == named.route else named
+    # flowing through it") after the route was read sends the job down its path - the stage opens again. An analysis
+    # Opus read in the user's words (ANALYSIS_SET) counts the same, whatever the words
+    latest, _line = _latest_word(messages)
+    if latest is not None:
+        return latest
     asked = question_asked(messages)
     said = _answer_to(messages, asked) if asked else ""
     if said:
@@ -584,4 +640,4 @@ __all__ = ["ANALYSES", "ANALYSIS_KEYS", "ANALYSIS_LABELS", "ANALYSIS_QUESTION", 
            "FEA_SOLID_HOLD", "PurposeReading", "ROUTES", "ROUTE_ELECTRONICS", "ROUTE_FEA",
            "ROUTE_FLOW", "THERMAL_QUESTION", "V1_ANALYSES", "analysis_of", "choices_for",
            "coming_soon_note", "fea_hold_text", "mesh_as_answer", "mesh_as_of", "question_asked", "question_for", "read_purpose",
-           "reading_for", "solid_fea"]
+           "reading_for", "set_analysis_line", "solid_fea", "with_analysis"]

@@ -64,12 +64,79 @@ async def _plan_put_up(session_id, repo) -> None:
     try:
         if not await asyncio.to_thread(EC.proceed_offered, str(session_id)):
             return
-        since = (await asyncio.to_thread(EC.owed, str(session_id)) or {}).get("since")
+        owed = await asyncio.to_thread(EC.owed, str(session_id)) or {}
+        if await asyncio.to_thread(CR.part_reopened, str(session_id), str(owed.get("key") or "")):
+            return              # (that turn opened the part check again: the plan it knew is withdrawn)
+        since = owed.get("since")
         if await asyncio.to_thread(CR.plan_after_turn, str(session_id), since) \
                 or not await asyncio.to_thread(CR.holds_plan, str(session_id)):
             await msg.offer_plan_again(session_id, session_repo=repo, db_factory=get_db, again=False)
     except Exception:  # noqa: BLE001 - the reply stands; the card in front is unchanged
         logger.warning("chat: the engineer's new plan was not put up - session=%s", session_id, exc_info=True)
+
+
+async def _part_again(session_id, key: str, repo, owner_id: str, organization_id: str = "") -> dict | None:
+    """OPUS OPENED THE PART CHECK AGAIN ("actually it is CFD", "I marked the wrong face as the inlet"; its
+    reopen_part_check: code found the words in the user's message of turn `key`). Done here, once that turn's reply is
+    collected, through the message authority's one restage. {"restage": True, "then": the stage line} for the console,
+    which opens the stage - the same answer on every poll of that reply; None when that turn asked for no such thing
+    or it could not be done (said in the chat with the way on; the plan stands)."""
+    import asyncio
+
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.application import engineer_chat as EC
+    row = await asyncio.to_thread(CR.part_again, str(session_id), str(key))
+    if row is None or row.get("state") == CR.FAILED:
+        return None
+    if row.get("state") != CR.DONE:
+        if str((await asyncio.to_thread(EC.owed, str(session_id)) or {}).get("key") or "") != str(key):
+            logger.info("chat: the part check is not opened again - the user has sent another message since - "
+                        "session=%s", session_id)
+            return None
+        try:
+            state, line = await msg.reopen_part_check(
+                session_id, owner_id, said=str(row.get("said") or ""), analysis=str(row.get("analysis") or ""),
+                why=str(row.get("why") or ""), organization_id=organization_id, session_repo=repo, db_factory=get_db)
+        except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: said with the way on
+            logger.exception("chat: the part check could not be opened again - session=%s", session_id)
+            state, line = msg.PART_NOT_REOPENED, msg.REOPEN_FAILED
+        if state == msg.PART_NOT_REOPENED:
+            await asyncio.to_thread(CR.part_again_settled, str(session_id), row, CR.FAILED, line)
+            async with get_db() as db:
+                await repo.append_message(db, session_id, "assistant", line)
+                await db.commit()
+            return {"then": {"reply": line, "choices": []}}
+        await asyncio.to_thread(CR.withdraw, str(session_id))
+        row = {**row, "reply": line}
+        await asyncio.to_thread(CR.part_again_settled, str(session_id), row, CR.DONE, line)
+    return {"restage": True, **({"then": {"reply": row["reply"], "choices": []}} if row.get("reply") else {})}
+
+
+async def _after_reply(session_id, key: str, repo, owner_id: str, organization_id: str = "") -> dict:
+    """WHAT OPUS'S REPLY SET GOING, done once its reply is collected (by the console's poll, or by the history when no
+    page polled): the part check opened again - then nothing of the old plan is offered or started - else the plan it
+    left offered, and the run it started on the user's words. What the poll's answer says of it."""
+    again = await _part_again(session_id, key, repo, owner_id, organization_id)
+    if again is not None and again.get("restage"):
+        return again
+    await _plan_put_up(session_id, repo)
+    # (Opus judged the message a clear yes to its plan: the run starts now, as the plan's Proceed would start it)
+    started = await _plan_go(session_id, key, repo, owner_id, organization_id)
+    return {**(again or {}), **({"job_id": started, "done": True} if started else {})}
+
+
+async def _stage_open_again(session_id, messages) -> bool:
+    """Whether the part check Opus opened again still waits: a reload opens its stage, after a finished run too."""
+    import asyncio
+
+    from meshpipeline.agents.intake import flow
+    from meshpipeline.application import card_rule as CR
+    try:
+        row = await asyncio.to_thread(CR.part_again, str(session_id))
+        return bool(row) and row.get("state") == CR.DONE and not flow.latest_declaration(messages)
+    except Exception:  # noqa: BLE001 - unknown: the page watches the check as it always did
+        logger.warning("chat history: the reopened part check was not read - session=%s", session_id, exc_info=True)
+        return False
 
 
 async def _plan_go(session_id, key: str, repo, owner_id: str, organization_id: str = "") -> str | None:
@@ -273,6 +340,8 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
         "last_job_id": _last_job_id(session),
         # the reply Opus is still writing to the user's last message, for the page to poll (None when nothing is owed)
         "engineer_reply": owed_key,
+        # THE PART CHECK IS OPEN AGAIN (another analysis, or the openings marked again): the page opens its stage
+        "restage": await _stage_open_again(session_id, session.messages),
     }
 
 
@@ -306,8 +375,7 @@ async def _keep_owed(session_id, session_repo, owner_id: str = "",
         res = await EC.collect(session_id, key, session_repo=session_repo, db_factory=get_db)
         status = str(res.get("status") or "")
         if status == "done" and owner_id:
-            await _plan_put_up(session_id, session_repo)
-            await _plan_go(session_id, key, session_repo, owner_id, organization_id)
+            await _after_reply(session_id, key, session_repo, owner_id, organization_id)
         return (key if status == "thinking" else None), status in ("done", "failed")
     except Exception:  # noqa: BLE001
         logger.warning("chat: the owed reply was not kept - session=%s", session_id, exc_info=True)
@@ -526,8 +594,12 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
     if session is None or not await asyncio.to_thread(EC.applies, session):
         return None
     if first:
-        if await asyncio.to_thread(EC.owed, str(session_id)) is not None:
-            return None
+        spoken = await asyncio.to_thread(EC.owed, str(session_id))
+        if spoken is not None:
+            # (the plan after the part check was opened again is a first plan: the new route's is Opus's to give too)
+            from meshpipeline.application import card_rule as CR
+            if not await asyncio.to_thread(CR.part_reopened, str(session_id), str(spoken.get("key") or "")):
+                return None
         # the engineer's first turn reads every word the user said while the job was set up, verbatim
         text = "\n".join(str(m.get("content") or "") for m in getattr(session, "messages", None) or []
                           if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip())
@@ -596,18 +668,14 @@ async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depend
         raise HTTPException(404, "Session not found")
     got = await EC.collect(session_id, str(key), session_repo=repo, db_factory=get_db)
     if got.get("status") == "done":
-        await _plan_put_up(session_id, repo)
-        # (Opus judged the message a clear yes to its plan: the run starts now, as the plan's Proceed would start it)
-        started = await _plan_go(session_id, str(key), repo, owner_id, organization_id)
-        if started:
-            got = {**got, "job_id": started, "done": True}
+        got = {**got, **await _after_reply(session_id, str(key), repo, owner_id, organization_id)}
     if got.get("status") in ("done", "failed"):
         async with get_db() as db:
             held = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
         from meshpipeline.contracts.engine_text import without_tool_names
         brief = await _brief(held, owner_id)
         got = {**got, "reply": without_tool_names(got.get("reply") or ""), "brief": brief,
-               "awaiting_confirmation": bool(held is not None and (held.job_id is None
+               "awaiting_confirmation": bool(held is not None and not got.get("restage") and (held.job_id is None
                                                                   or (brief or {}).get("proceed_ask"))
                                              and not await _study_holds(session_id)),
                "followup": await EC.followup(session_id, str(key), db_factory=get_db,

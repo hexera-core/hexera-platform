@@ -202,6 +202,16 @@ def invalidate(approval: dict | None, reason: str) -> dict | None:
             "invalidated_at": time.time()}
 
 
+#: THE PART CHECK WAS OPENED AGAIN AFTER THIS PLAN (another analysis, or the openings marked again): the plan is kept as
+#: the record of what was approved, and nothing offers it, starts it or answers from it again. The next plan is a new
+#: snapshot (create) without the mark.
+PART_REOPENED = "part_reopened"
+
+
+def part_reopened(approval: dict | None) -> dict | None:
+    return {**approval, PART_REOPENED: True} if (approval or {}).get("payload") else approval
+
+
 #: The reason message.py writes when the user's answer to a summary was read as a change.
 _ANSWERED_WITH = "user replied with a "
 
