@@ -1,7 +1,7 @@
 # Responsibility: Verify the live chat (Areen, 17 Dec: it should feel like Claude) in the page: the engineer's own
 # thinking lines show as they come (grey, a mark each, a thin rule at the left); once the answer starts they fold
 # under a clickable "Thought for N s" and the answer shows as it is written; the checked reply then takes its place in
-# place, carrying the fold - and when its words differ from what streamed, a small "corrected" note says so.
+# place, carrying the fold - and when its words differ from what streamed, nothing is said about it (Areen, 18 Dec).
 # Boundaries: the page's own wiring (ui/js/shell/composer.js engineerLater, render/live_reply.js, render/stage.js);
 # only the network and the socket are stood in for.
 from __future__ import annotations
@@ -106,7 +106,7 @@ def test_thinking_lines_show_then_fold_as_the_answer_streams_and_the_checked_rep
     assert opened == {"open": True, "lines": ["Reading the question", "Looking at the holes"]}
 
 
-def test_a_corrected_reply_replaces_the_streamed_words_in_place_with_a_small_note(live):
+def test_a_corrected_reply_replaces_the_streamed_words_in_place_and_says_nothing_about_it(live):
     _open(live, "6b0f3c55-1a2b-4c3d-8e9f-000000000102")
     _push(live, {"status": "live", "lines": ["Estimating the count"], "text": "Expect exactly 31,337 elements.",
                  "thought_s": 3})
@@ -122,10 +122,12 @@ def test_a_corrected_reply_replaces_the_streamed_words_in_place_with_a_small_not
                   ".replace(/[\\u202f\\u00a0\\u2009]/g, ' ').trim().endsWith('with the holes at 1 mm.')",
                   timeout=1, what="the checked reply's last words")
     got = live.evaluate("""(() => { const g = [...document.querySelectorAll('#cc .im.assistant')].pop();
-      return {text: g.querySelector('.txt').innerText.trim(), note: (g.querySelector('.lv-corrected') || {}).innerText,
+      return {text: g.querySelector('.txt').innerText.trim(), said: g.innerText.trim(),
               all: document.getElementById('cc').innerText, at: [...document.getElementById('cc').children].indexOf(g)};
     })()""")
-    assert _plain(got["text"]).startswith("Yes: 4 mm everywhere") and got["note"] == "corrected" and got["at"] == at
+    assert _plain(got["text"]).startswith("Yes: 4 mm everywhere") and got["at"] == at
+    # a lone "corrected" under a reply means nothing to a user: the record keeps it, the chat does not say it
+    assert "corrected" not in got["said"].lower() and "corrected" not in got["all"].lower()
     assert "31,337" not in got["all"]                                     # only the checked reply stands
 
 

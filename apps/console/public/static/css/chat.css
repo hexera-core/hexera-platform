@@ -221,4 +221,3 @@
 .lv-fold[open]>.lv-lines{margin-top:6px}
 .lv-fold.lv-empty>summary::after{display:none}
 .im.assistant>.lv-fold{margin:0 0 8px}
-.lv-corrected{margin-top:4px;font-size:11.5px;color:var(--text-faint);letter-spacing:.02em}

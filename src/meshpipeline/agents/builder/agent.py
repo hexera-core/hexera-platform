@@ -257,6 +257,9 @@ async def node_builder(state: PipelineState) -> dict:
     # BUILDER_MAX_TOTAL_ATTEMPTS is the TRUE ceiling (incl. the reviewer-feedback bonus), so the
     # denominator is honest and constant across attempts - no "5 of 4", no goalpost that jumps
     # partway through.
+    if not attempt.retry_count:
+        from meshpipeline.pipeline.engine_select import open_choosing
+        await open_choosing(state)
     await _publish.aattempt(attempt.retry_count, bcfg.BUILDER_MAX_TOTAL_ATTEMPTS)
     await _publish.anote("Designing the mesh", op_id=f"designing:{attempt.retry_count}")
     # this attempt has not said its design yet (contracts/mesh_design)

@@ -354,9 +354,10 @@ OP_ID = "repair:progress"
 
 class ProgressRelay:
     """`push` is called from the repair's worker thread; `run` (a task on the node's loop) publishes each event in
-    order as a narration step row (text, `n` = problem index, `of` = problem total) and - with a `lane` - as the typed
-    `repair_progress` event the repair view reads, re-said by the lane from its own templates. Each event is also
-    kept (`events`) so the run's record can carry them."""
+    order, ONCE: with a `lane`, as the typed `repair_progress` event the repair view reads, re-said by the lane from its
+    own templates; without one, as a narration step row (text, `n` = problem index, `of` = problem total). Both at once
+    put every step on two rows of the run box - "Repairing your CAD" and "Choosing the engine" both running, both
+    "Still checking your CAD" (dev, 18 Dec). Each event is also kept (`events`) so the run's record can carry them."""
 
     def __init__(self, job_id: str, loop: asyncio.AbstractEventLoop | None = None,
                  lane: Lane | None = None) -> None:
@@ -394,13 +395,14 @@ class ProgressRelay:
                 return
             self.events.append(event)
             try:
+                if self.lane is not None:
+                    await self.lane.feed({**event, "event": "repair_progress"})
+                    continue
                 if publisher is None:
                     from meshpipeline.application.execution_publisher import execution_publisher
                     publisher = execution_publisher(self.job_id, agent=AGENT)
                 await astep(publisher, STAGE_KIND.get(str(event.get("stage")), "check"), str(event.get("text") or ""),
                             n=event.get("problem_index"), of=event.get("problem_total"), op_id=OP_ID)
-                if self.lane is not None:
-                    await self.lane.feed({**event, "event": "repair_progress"})
             except StaleExecutionPublish:
                 return          # a superseded generation stops publishing; the repair itself is not this task's
             except Exception:  # noqa: BLE001 - the user stream is never load-bearing

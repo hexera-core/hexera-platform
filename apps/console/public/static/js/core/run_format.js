@@ -87,7 +87,8 @@ export function caption({ doing, n, of, unit, noun, elapsed }) {
 
 /** What each section says while it runs, when the run has not said something more exact. */
 export const RUNNING = {
-  engine: "Checking your CAD and choosing an engine",
+  repair: "Checking your CAD",
+  engine: "Choosing the engine",
   design: "Designing the mesh",
   build: "Getting the machine ready",
   review: "Running the checks",
@@ -161,9 +162,15 @@ export function engineLabel(engine) {
   return /^[A-Z]/.test(t) && /\s/.test(t) ? t : "";
 }
 
-/** THE ENGINE SECTION'S FACTS: the engine in plain words, why (one sentence), and the CAD check's result.
+/** THE CAD CHECK'S RESULT as its own row says it: "Nothing to fix", "Repaired 3 defects: closed 2 gaps". */
+export function cadWords(check) {
+  const t = String(check || "").trim().replace(/^The repair check found\s+/i, "");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** THE ENGINE SECTION'S FACTS: the engine in plain words and why (one sentence).
  *  `engine` is the backend's "Mesh engine: <what it builds> - <why>" line (or the engine's name alone). */
-export function engineFacts(engine, check) {
+export function engineFacts(engine) {
   const t = String(engine || "").trim().replace(/^Mesh engine:\s*/, "");
   const cut = t.indexOf(" - ");
   const name = cut > 0 ? t.slice(0, cut) : t;
@@ -171,9 +178,6 @@ export function engineFacts(engine, check) {
   const out = [];
   if (name) out.push(name);
   if (why) out.push(`Why: ${why.replace(/\.$/, "")}.`);
-  const c = String(check || "").trim();
-  if (c) out.push(`CAD check: ${c.replace(/^The repair check found\s+/i, "").replace(/\.$/, "")}.`
-    .replace(/^CAD check: nothing to fix/i, "CAD check: nothing to fix"));
   return out;
 }
 
