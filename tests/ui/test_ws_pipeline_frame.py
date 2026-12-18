@@ -16,7 +16,7 @@ PANE = "document.querySelector('#workbench > .ws-pane[data-w=pipeline]')"
 def test_pipeline_in_the_frame_sets_the_chip_and_follows_the_study(live, base_url):
     _ready(live, base_url)
     live.evaluate("window.__reg.openWindow('pipeline', {builds: [14]})")
-    live.wait_for(f"{PANE} && !{PANE}.hidden && {PANE}.querySelectorAll('.wpl-box').length >= 4", timeout=20,
+    live.wait_for(f"{PANE} && !{PANE}.hidden && {PANE}.querySelectorAll('.wpl-box:not(.wpl-ghost)').length >= 4", timeout=20,
                   what="the boxes of build #14")
     names = live.evaluate(f"[...{PANE}.querySelectorAll('.wpl-name')].map(b => b.textContent)")
     assert names[:3] == ["Machine", "Surface mesh", "Volume & layers"] and "Quality" in names, names

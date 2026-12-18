@@ -1,7 +1,9 @@
-/* Responsibility: The Pipeline view: a row of step boxes joined by arrows, each with its name, engine, key settings,
-   checks, outputs and time; the study line; the empty, loading and error lines. */
-/* Boundaries: only .wpl* rules; every colour, size and radius reads a theme token. Status colour only on the status
-   word and a failed check; a chosen setting wears the stone selection, never red. */
+/* Responsibility: The Pipeline view: step cards joined by curved wires (a row, a zig-zag down two columns, or a column,
+   as the window allows), each with its name, engine, time, settings, checks, outputs and study progress; the soft pulse
+   along the wires; the study line; the empty, loading and error states. */
+/* Boundaries: only .wpl* rules; every colour reads a theme token. Status colour only on the status word, a failed
+   check and a failing step's port; a chosen setting wears the stone selection, never red. Motion is 150-200 ms
+   ease-out, and none at all under prefers-reduced-motion. */
 
 .wpl{display:flex;flex-direction:column;gap:12px;min-height:100%;padding:16px 18px 24px;color:var(--text);
   font:400 var(--fs-md)/1.45 var(--sans);overflow:auto}
@@ -21,48 +23,96 @@
   color:var(--text-muted);font:500 var(--fs-sm) var(--sans);cursor:pointer}
 .wpl-retry:hover{background:var(--hover);color:var(--text);border-color:var(--border-strong)}
 
-/* the boxes: one row, joined by arrows; it scrolls sideways when the window is narrower than the row */
-.wpl-flow{display:flex;align-items:stretch;gap:0;overflow-x:auto;padding:2px 2px 10px;scroll-snap-type:x proximity}
-.wpl-box{flex:1 1 0;min-width:132px;max-width:260px;display:flex;flex-direction:column;gap:6px;padding:10px 12px;
-  border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-1);scroll-snap-align:start;
-  animation:wpl-in .18s ease-out}
-@keyframes wpl-in{from{opacity:0}to{opacity:1}}
-.wpl-arrow{flex:none;align-self:center;width:18px;height:10px;position:relative}
-.wpl-arrow::before{content:"";position:absolute;left:3px;right:6px;top:50%;border-top:1px solid var(--border-strong)}
-.wpl-arrow::after{content:"";position:absolute;right:3px;top:50%;width:6px;height:6px;margin-top:-3px;
-  border-top:1px solid var(--border-strong);border-right:1px solid var(--border-strong);transform:rotate(45deg)}
+/* ---------------------------------------------------------------- the flow: its three shapes */
+.wpl-flow{position:relative;display:grid;align-items:start;gap:16px 44px;padding:10px 12px 24px;margin-top:4px}
+.wpl-flow[data-shape="row"]{grid-template-columns:repeat(var(--n,5),minmax(0,1fr));column-gap:60px}
+.wpl-flow[data-shape="zig"]{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:84px;row-gap:18px}
+.wpl-flow[data-shape="col"]{grid-template-columns:minmax(0,420px);justify-content:center;row-gap:46px}
+.wpl-flow[data-shape="col"]>.wpl-box{translate:var(--shift,0px) 0}
 
-.wpl-name{align-self:flex-start;max-width:100%;padding:0;border:0;background:none;color:var(--text-faint);
-  font:500 10.5px/1.6 var(--mono);letter-spacing:.14em;text-transform:uppercase;text-align:left;cursor:pointer;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:var(--r-sm)}
-.wpl-name:hover{color:var(--text)}
-.wpl-engine{margin:0;color:var(--text);font-size:var(--fs-md)}
+/* the wires, under the cards */
+.wpl-wires{position:absolute;left:0;top:0;z-index:0;overflow:visible;pointer-events:none}
+.wpl-wire-line{fill:none;stroke:var(--border-strong);stroke-width:1.4;stroke-linecap:round;
+  transition:stroke .18s ease-out,stroke-width .18s ease-out}
+.wpl-wire.is-lit .wpl-wire-line{stroke:var(--text-faint);stroke-width:1.8}
+.wpl-port{fill:var(--background);stroke:var(--text-faint);stroke-width:1.4;transition:stroke .18s ease-out,fill .18s ease-out}
+.wpl-port.is-out{fill:var(--text-faint)}
+.wpl-wire.is-lit .wpl-port{stroke:var(--text-muted)}
+.wpl-wire.is-lit .wpl-port.is-out{fill:var(--text-muted)}
+.wpl-port.is-failed,.wpl-wire.is-lit .wpl-port.is-failed{stroke:var(--danger);fill:var(--background)}
+.wpl-pulse{fill:var(--text-bright);filter:drop-shadow(0 0 3px var(--text-bright))}
+.wpl-flow.is-loading .wpl-wire-line{stroke:var(--divider)}
+.wpl-flow.is-loading .wpl-port{stroke:var(--divider);fill:var(--background)}
+
+/* ---------------------------------------------------------------- a card */
+.wpl-box{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;border:1px solid var(--border);
+  border-radius:12px;background:var(--surface-1);box-shadow:0 10px 28px -18px rgba(0,0,0,.7);
+  transition:border-color .18s ease-out,box-shadow .18s ease-out,transform .18s ease-out}
+.wpl-box:hover{border-color:var(--border-strong);transform:translateY(-2px);box-shadow:0 16px 32px -18px rgba(0,0,0,.8)}
+.wpl-box.is-chosen{border-color:var(--border-bright);box-shadow:0 0 0 3px var(--selected),0 16px 32px -18px rgba(0,0,0,.8)}
+
+.wpl-card-head{display:flex;align-items:flex-start;gap:8px;padding:12px 14px 11px}
+.wpl-titles{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.wpl-name{align-self:flex-start;max-width:100%;padding:1px 5px;margin:-1px -5px;border:0;border-radius:var(--r-md);
+  background:none;color:var(--text-bright);font:500 13.5px/1.35 var(--sans);text-align:left;cursor:pointer;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .16s ease-out}
+.wpl-name:hover{background:var(--hover)}
+.wpl-engine{margin:0;color:var(--text-faint);font:400 11px/1.4 var(--mono);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.wpl-time{flex:none;height:20px;padding:0 7px;border:1px solid var(--border);border-radius:6px;color:var(--text-muted);
+  font:400 10.5px/18px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.wpl-time[hidden]{display:none}
+.wpl-time.is-reused{color:var(--text-faint);border-style:dashed}
+
+.wpl-sec{padding:9px 14px 10px;border-top:1px solid var(--divider)}
+.wpl-sec-t{margin:0 0 4px;color:var(--text-faint);font:500 10px/1.6 var(--mono);letter-spacing:.14em;text-transform:uppercase}
 .wpl-lines{display:flex;flex-direction:column;gap:1px;margin:0;padding:0;list-style:none}
-.wpl-lines li{display:flex;align-items:baseline;gap:6px;min-width:0}
-.wpl-set{min-width:0;max-width:100%;padding:2px 6px;margin:0 -6px;border:0;border-radius:var(--r-sm);background:none;
-  color:var(--text);font:400 var(--fs-sm)/1.5 var(--sans);text-align:left;cursor:pointer;white-space:nowrap;
-  overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;transition:background-color .16s ease-out}
+.wpl-lines li{display:flex;align-items:center;gap:6px;min-width:0}
+.wpl-set{flex:1;display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0;padding:3px 6px;
+  margin:0 -6px;border:0;border-radius:var(--r-md);background:none;color:var(--text);font:400 var(--fs-sm)/1.45 var(--sans);
+  text-align:left;cursor:pointer;transition:background-color .16s ease-out}
 .wpl-set:hover{background:var(--hover)}
-.wpl-set[aria-pressed="true"],.wpl-name[aria-pressed="true"]{background:var(--selected);box-shadow:inset 0 0 0 1px var(--border-bright);
-  color:var(--text-bright)}
-.wpl-name[aria-pressed="true"]{padding:0 4px;margin-left:-4px}
-.wpl-set:focus-visible,.wpl-name:focus-visible,.wpl-more:focus-visible,.wpl-retry:focus-visible{outline:1px solid var(--focus);outline-offset:1px}
+.wpl-k{min-width:0;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wpl-k::first-letter{text-transform:uppercase}
+.wpl-v{flex:none;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+.wpl-set[aria-pressed="true"],.wpl-name[aria-pressed="true"]{background:var(--selected);
+  box-shadow:inset 0 0 0 1px var(--border-bright)}
+.wpl-set[aria-pressed="true"] .wpl-k{color:var(--text-bright)}
+.wpl-set:focus-visible,.wpl-name:focus-visible,.wpl-more:focus-visible,.wpl-retry:focus-visible{outline:1px solid var(--focus);
+  outline-offset:1px}
 .wpl-word{flex:none;font-size:var(--fs-xs);color:var(--text-faint)}
 .wpl-check.is-failed .wpl-word{color:var(--danger)}
-.wpl-out{padding:2px 0;color:var(--text-muted);font-size:var(--fs-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wpl-more{align-self:flex-start;padding:0;border:0;background:none;color:var(--text-faint);font:400 var(--fs-xs) var(--sans);
-  cursor:pointer}
+.wpl-out{padding:3px 0;color:var(--text-muted);font-size:var(--fs-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wpl-more{align-self:flex-start;margin:-4px 14px 10px;padding:0;border:0;background:none;color:var(--text-faint);
+  font:400 var(--fs-xs) var(--sans);cursor:pointer}
 .wpl-more:hover{color:var(--text)}
-.wpl-count{margin:0;color:var(--text-muted);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
-.wpl-time{margin:auto 0 0;padding-top:6px;border-top:1px solid var(--divider);color:var(--text-faint);
-  font:400 var(--fs-xs) var(--mono);font-variant-numeric:tabular-nums;min-height:22px}
-.wpl-time.is-reused{color:var(--text-muted)}
 
-/* loading: quiet boxes of the right size */
-.wpl-ghost{min-height:150px;background:var(--surface-1);border-color:var(--divider);animation:wpl-breathe 1.6s ease-in-out infinite}
+.wpl-foot{margin-top:auto;padding:9px 14px 12px;border-top:1px solid var(--divider)}
+.wpl-foot[hidden]{display:none}
+.wpl-count{margin:0;color:var(--text-muted);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
+.wpl-meter{height:3px;margin-top:7px;border-radius:2px;background:var(--divider);overflow:hidden}
+.wpl-meter i{display:block;width:0;height:100%;border-radius:2px;background:var(--text-muted);transition:width .2s ease-out}
+.wpl-box.is-busy{animation:wpl-busy 1.8s ease-in-out infinite}
+@keyframes wpl-busy{50%{border-color:var(--border-bright);box-shadow:0 0 0 4px var(--selected),0 10px 28px -18px rgba(0,0,0,.7)}}
+
+/* ---------------------------------------------------------------- arriving */
+.wpl-flow.is-enter>.wpl-box{animation:wpl-rise .2s ease-out both;animation-delay:calc(var(--i,0) * 60ms)}
+@keyframes wpl-rise{from{opacity:0;transform:translateY(8px)}}
+.wpl-flow.is-enter .wpl-wire-line{stroke-dasharray:1;animation:wpl-draw .2s ease-out both;
+  animation-delay:calc(var(--i,1) * 60ms + 60ms)}
+@keyframes wpl-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+.wpl-flow.is-enter .wpl-port{animation:wpl-fade .18s ease-out both;animation-delay:calc(var(--n,5) * 60ms)}
+@keyframes wpl-fade{from{opacity:0}}
+
+/* loading: quiet cards of the right size, already joined */
+.wpl-ghost{min-height:150px;border-color:var(--divider);box-shadow:none;animation:wpl-breathe 1.6s ease-in-out infinite;
+  animation-delay:calc(var(--i,0) * 120ms)}
+.wpl-ghost:hover{transform:none;border-color:var(--divider)}
 @keyframes wpl-breathe{50%{opacity:.45}}
 
 @media (prefers-reduced-motion:reduce){
-  .wpl-box,.wpl-ghost{animation:none}
-  .wpl-set{transition:none}
+  .wpl-box,.wpl-ghost,.wpl-box.is-busy,.wpl-flow.is-enter>.wpl-box,.wpl-flow.is-enter .wpl-wire-line,
+  .wpl-flow.is-enter .wpl-port{animation:none}
+  .wpl-box,.wpl-set,.wpl-name,.wpl-wire-line,.wpl-port,.wpl-meter i{transition:none}
+  .wpl-box:hover{transform:none}
 }

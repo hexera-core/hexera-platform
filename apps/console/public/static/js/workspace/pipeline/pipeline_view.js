@@ -1,5 +1,6 @@
-// Responsibility: The Pipeline view: the shown build's steps as boxes in the order a mesh is made (name, engine, the
-//                 key settings with "N more", the checks, the outputs, and each box's time or "Reused"); a click on a
+// Responsibility: The Pipeline view: the shown build's steps as cards in the order a mesh is made (name, engine, the
+//                 key settings with "N more", the checks, the outputs, and each card's time or "Reused"), joined by
+//                 curved wires in a row, a zig-zag or a column as the window allows; a click on a
 //                 box or a setting puts "About #N · <box> · <setting>" in the chat's chip; while a study runs, each box
 //                 says how many of its builds are past it ("3 of 6 done"), from the study's pushes.
 // Boundaries: read-only - it shows facts and has no inputs; a change is typed in the chat. Data only through the
@@ -62,12 +63,13 @@ function keyWords(key) {
 function fieldOf(fields, key) {
   return (fields || []).find((f) => f && f.key === key) || { key, label: keyWords(key), unit: "" };
 }
-function settingWords(field, value) {
+/** A setting as [its words, its value with the unit]: ["base size", "4 mm"]. */
+function settingParts(field, value) {
   const l = String(field.label || "");
   const label = /^[A-Z][a-z]/.test(l) ? l.charAt(0).toLowerCase() + l.slice(1) : l;
   const v = num(value);
   const unit = field.unit ? (field.unit === "%" ? " %" : ` ${field.unit}`) : "";
-  return `${label} ${v}${v && typeof value === "number" ? unit : ""}`.trim();
+  return [label, `${v}${v && typeof value === "number" ? unit : ""}`.trim()];
 }
 
 export function createPipelineView(deps) {
@@ -77,7 +79,7 @@ export function createPipelineView(deps) {
     outputs: api.buildOutputs || api.listOutputs, studies: api.listStudies, study: api.getStudy,
   };
   const S = { el: null, sid: null, n: null, build: null, fields: null, outputs: [], study: null, seq: 0,
-              open: new Set(), state: "idle", timer: 0 };
+              open: new Set(), state: "idle", timer: 0, hot: null, drawn: "", enterTimer: 0, wireRaf: 0, ro: null };
   let head, sub, status, studyLine, flow, empty;
 
   /* ------------------------------------------------------------------ window hooks ---------------------------- */
@@ -91,6 +93,11 @@ export function createPipelineView(deps) {
     empty = h("div", { class: "wpl-empty", hidden: true });
     flow = h("div", { class: "wpl-flow", role: "list", "aria-label": "Steps of the build" });
     el.replaceChildren(head, studyLine, empty, flow);
+    if (typeof ResizeObserver === "function") {
+      // a wider or narrower window: the flow may change shape; the wires follow the cards either way
+      S.ro = new ResizeObserver(() => { if (flow.querySelector(":scope > .wpl-box")) { shape(); wiresSoon(); } });
+      S.ro.observe(flow);
+    }
     const sid = (ctx && ctx.sid) || (currentPart() || {}).sid;
     const n = (getContext() || {}).build ?? (currentPart() || {}).build;
     open(sid, Number.isInteger(n) ? n : null);
@@ -106,6 +113,10 @@ export function createPipelineView(deps) {
 
   function unmount() {
     clearTimeout(S.timer);
+    clearTimeout(S.enterTimer);
+    cancelAnimationFrame(S.wireRaf);
+    if (S.ro) S.ro.disconnect();
+    S.ro = null;
     S.el = null;
   }
 
@@ -198,6 +209,20 @@ export function createPipelineView(deps) {
   }
 
   /* ------------------------------------------------------------------ drawing --------------------------------- */
+  // The flow takes the shape the window has room for: one row, a zig-zag down two columns, or one column. Curved wires
+  // join each step's output to the next step's first line; a soft pulse runs along them from the first step to the
+  // last; a step a study's builds are in breathes. No motion at all under prefers-reduced-motion.
+  const ROW_MIN = 190, ROW_GAP = 60, ZIG_MIN = 560, TRAVEL = 0.7, REST = 2.6;
+  const SEC_WORDS = { settings: "Settings", checks: "Checks", outputs: "Outputs" };
+  const NS = "http://www.w3.org/2000/svg";
+  const reduced = () => !!(globalThis.matchMedia && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  function sv(tag, attrs, parent) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined) n.setAttribute(k, String(v));
+    if (parent) parent.append(n);
+    return n;
+  }
+
   function setHead() {
     sub.textContent = S.n !== null && S.n !== undefined ? ` \u00b7 Build #${S.n}` : S.study ? " \u00b7 Study" : "";
     const st = S.build && S.build.status;
@@ -208,11 +233,16 @@ export function createPipelineView(deps) {
     }
   }
 
+  function clearFlow() {
+    flow.replaceChildren();
+    flow.classList.remove("is-loading", "is-enter");
+    delete flow.dataset.shape;
+  }
+
   function setEmpty(words) {
     S.state = "empty";
     setHead();
-    flow.replaceChildren();
-    flow.classList.remove("is-loading");
+    clearFlow();
     empty.replaceChildren(h("p", {}, words));
     empty.hidden = false;
     renderStudy();
@@ -221,8 +251,7 @@ export function createPipelineView(deps) {
   function error(words) {
     S.state = "error";
     setHead();
-    flow.replaceChildren();
-    flow.classList.remove("is-loading");
+    clearFlow();
     empty.replaceChildren(h("p", {}, words),
       h("button", { type: "button", class: "wpl-retry", onclick: () => open(S.sid, S.n) }, "Try again"));
     empty.hidden = false;
@@ -232,18 +261,20 @@ export function createPipelineView(deps) {
     S.state = "loading";
     sub.textContent = Number.isInteger(n) ? ` \u00b7 Build #${n}` : sub.textContent;
     empty.hidden = true;
-    flow.classList.add("is-loading");
     const ghosts = [];
-    for (let i = 0; i < 5; i++) {
-      if (i) ghosts.push(h("span", { class: "wpl-arrow", "aria-hidden": "true" }));
-      ghosts.push(h("div", { class: "wpl-box wpl-ghost", "aria-hidden": "true" }));
-    }
-    flow.replaceChildren(...ghosts);
+    for (let i = 0; i < 5; i++) ghosts.push(h("div", { class: "wpl-box wpl-ghost", "aria-hidden": "true", style: `--i:${i}` }));
+    place(ghosts, { enter: false });
+    flow.classList.add("is-loading");
   }
 
-  function chip(text, ctx, cls) {
-    const b = h("button", { type: "button", class: cls, title: text, "aria-pressed": "false",
-                            "data-step": ctx.step, "data-input": ctx.input || "" }, text);
+  /** Words as a label on the left and a value on the right; the text reads as one phrase ("base size 4 mm"). */
+  function kv(k, v) {
+    return v ? [h("span", { class: "wpl-k" }, `${k} `), h("span", { class: "wpl-v" }, v)] : [h("span", { class: "wpl-k" }, k)];
+  }
+
+  function chip(kids, title, ctx, cls) {
+    const b = h("button", { type: "button", class: cls, title, "aria-pressed": "false",
+                            "data-step": ctx.step, "data-input": ctx.input || "" }, kids);
     b.addEventListener("click", () => {
       setContext(ctx.input ? { build: S.n, step: ctx.step, input: ctx.input } : { build: S.n, step: ctx.step });
       markChosen({ build: S.n, step: ctx.step, input: ctx.input || null });
@@ -251,49 +282,181 @@ export function createPipelineView(deps) {
     return b;
   }
 
-  function boxEl(box) {
-    const ctxStep = { step: box.name };
-    const kids = [chip(box.name, ctxStep, "wpl-name")];
-    if (box.engine) kids.push(h("p", { class: "wpl-engine" }, ENGINE[String(box.engine).toLowerCase()] || keyWords(box.engine).toLowerCase()));
-    const settings = box.settings.map((s) => {
-      const f = fieldOf(S.fields, s.key);
-      return h("li", {}, chip(settingWords(f, s.value), { step: box.name, input: s.key }, "wpl-set"));
-    });
-    const checks = box.checks.map((c) => {
-      const lim = c.op && c.limit !== undefined && c.limit !== null ? ` ${OP[c.op] || c.op} ${num(c.limit)}` : "";
-      const word = c.result === "failed" ? "failed" : c.result === "not_measured" ? "not measured" : "";
-      const li = h("li", { class: `wpl-check is-${c.result || "passed"}` },
-        chip(`${c.name}${lim}`, { step: box.name, input: c.field || null }, "wpl-set"),
-        word ? h("span", { class: "wpl-word" }, word) : null);
-      return li;
-    });
-    const outs = box.outputs.map((o) => h("li", { class: "wpl-out", title: o.label }, o.label));
-    const lines = [...settings, ...checks, ...outs];
-    const open = S.open.has(box.id);
-    const shown = open ? lines : lines.slice(0, KEY_SETTINGS);
-    if (shown.length) kids.push(h("ul", { class: "wpl-lines" }, shown));
-    if (lines.length > KEY_SETTINGS) {
-      const more = h("button", { type: "button", class: "wpl-more", "aria-expanded": open ? "true" : "false" },
-        open ? "Fewer" : `${lines.length - KEY_SETTINGS} more`);
-      more.addEventListener("click", () => {
-        if (S.open.has(box.id)) S.open.delete(box.id); else S.open.add(box.id);
-        render();
-      });
-      kids.push(more);
-    }
-    kids.push(h("p", { class: "wpl-count", hidden: true, "data-box": box.id }));
+  function boxEl(box, i) {
+    const failed = box.checks.some((c) => c && c.result === "failed");
+    const engine = box.engine ? (ENGINE[String(box.engine).toLowerCase()] || keyWords(box.engine).toLowerCase()) : "";
     const time = box.reused ? "Reused" : stepTime(box.seconds);
     const tip = box.steps.map((s) => `${s.name}: ${s.reused ? "reused" : stepTime(s.seconds) || "no time recorded"}`)
       .join("\n");
-    kids.push(h("p", { class: `wpl-time${box.reused ? " is-reused" : ""}`, title: tip || null }, time));
-    return h("section", { class: "wpl-box", role: "listitem", "data-box": box.id, "aria-label": box.name }, kids);
+    const head = h("div", { class: "wpl-card-head" },
+      h("div", { class: "wpl-titles" }, chip(box.name, box.name, { step: box.name }, "wpl-name"),
+        engine ? h("p", { class: "wpl-engine" }, engine) : null),
+      h("span", { class: `wpl-time${box.reused ? " is-reused" : ""}`, title: tip || null, hidden: !time }, time));
+
+    const lines = [
+      ...box.settings.map((s) => {
+        const [k, v] = settingParts(fieldOf(S.fields, s.key), s.value);
+        return { sec: "settings", el: h("li", {}, chip(kv(k, v), v ? `${k} ${v}` : k, { step: box.name, input: s.key }, "wpl-set")) };
+      }),
+      ...box.checks.map((c) => {
+        const lim = c.op && c.limit !== undefined && c.limit !== null ? `${OP[c.op] || c.op} ${num(c.limit)}` : "";
+        const word = c.result === "failed" ? "failed" : c.result === "not_measured" ? "not measured" : "";
+        return { sec: "checks", el: h("li", { class: `wpl-check is-${c.result || "passed"}` },
+          chip(kv(c.name, lim), lim ? `${c.name} ${lim}` : c.name, { step: box.name, input: c.field || null }, "wpl-set"),
+          word ? h("span", { class: "wpl-word" }, word) : null) };
+      }),
+      ...box.outputs.map((o) => ({ sec: "outputs", el: h("li", { class: "wpl-out", title: o.label }, o.label) })),
+    ];
+    const isOpen = S.open.has(box.id);
+    const shown = isOpen ? lines : lines.slice(0, KEY_SETTINGS);
+    const secs = ["settings", "checks", "outputs"].map((sec) => {
+      const items = shown.filter((l) => l.sec === sec).map((l) => l.el);
+      return items.length ? h("div", { class: "wpl-sec", "data-sec": sec },
+        h("p", { class: "wpl-sec-t" }, SEC_WORDS[sec]), h("ul", { class: "wpl-lines" }, items)) : null;
+    });
+    let more = null;
+    if (lines.length > KEY_SETTINGS) {
+      more = h("button", { type: "button", class: "wpl-more", "aria-expanded": isOpen ? "true" : "false" },
+        isOpen ? "Fewer" : `${lines.length - KEY_SETTINGS} more`);
+      more.addEventListener("click", () => {
+        if (S.open.has(box.id)) S.open.delete(box.id); else S.open.add(box.id);
+        render({ enter: false });
+      });
+    }
+    const foot = h("div", { class: "wpl-foot", hidden: true },
+      h("p", { class: "wpl-count", hidden: true, "data-box": box.id }),
+      h("div", { class: "wpl-meter", "aria-hidden": "true" }, h("i", {})));
+    const card = h("section", { class: `wpl-box${failed ? " has-failed" : ""}${lines.length ? "" : " is-bare"}`,
+                                role: "listitem", "data-box": box.id, "aria-label": box.name, style: `--i:${i}` },
+      head, secs, more, foot);
+    card.addEventListener("pointerenter", () => { S.hot = i; lightWires(); });
+    card.addEventListener("pointerleave", () => { if (S.hot === i) S.hot = null; lightWires(); });
+    return card;
   }
 
-  function render() {
+  /** Put the cards in the flow, in the shape the window has room for, with their wires. */
+  function place(cards, { enter }) {
+    const svg = sv("svg", { class: "wpl-wires", "aria-hidden": "true", focusable: "false" });
+    flow.replaceChildren(svg, ...cards);
+    flow.classList.remove("is-loading");
+    clearTimeout(S.enterTimer);
+    flow.classList.toggle("is-enter", !!enter && !reduced());
+    if (enter) S.enterTimer = setTimeout(() => flow && flow.classList.remove("is-enter"), 260 + cards.length * 60);
+    shape();
+    wiresSoon();
+  }
+
+  function shapeFor(n) {
+    const w = flow.clientWidth || 0;
+    if (n <= 1 || w >= n * ROW_MIN + (n - 1) * ROW_GAP) return "row";
+    return w >= ZIG_MIN ? "zig" : "col";
+  }
+
+  function shape() {
+    const cards = [...flow.querySelectorAll(":scope > .wpl-box")];
+    const s = shapeFor(cards.length);
+    const changed = flow.dataset.shape !== s;
+    flow.dataset.shape = s;
+    flow.style.setProperty("--n", String(Math.max(1, cards.length)));
+    cards.forEach((c, i) => {
+      c.style.gridColumn = s === "zig" ? String((i % 2) + 1) : "";
+      c.style.gridRow = s === "zig" ? `${i + 1} / span 2` : "";
+      c.style.setProperty("--shift", s === "col" ? (i % 2 ? "14px" : "-14px") : "0px");
+    });
+    return changed;
+  }
+
+  function wiresSoon() {
+    cancelAnimationFrame(S.wireRaf);
+    S.wireRaf = requestAnimationFrame(drawWires);
+  }
+
+  function drawWires() {
+    if (!S.el || !flow) return;
+    const svg = flow.querySelector(":scope > .wpl-wires");
+    if (!svg) return;
+    svg.replaceChildren();
+    const cards = [...flow.querySelectorAll(":scope > .wpl-box")];
+    // measured with the wires out of the way, so a narrower window never keeps the old, wider drawing
+    svg.setAttribute("width", 0);
+    svg.setAttribute("height", 0);
+    const W = flow.scrollWidth, H = flow.scrollHeight;
+    svg.setAttribute("width", W);
+    svg.setAttribute("height", H);
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    if (cards.length < 2) return;
+    const base = flow.getBoundingClientRect();
+    const R = (el) => {
+      const r = el.getBoundingClientRect();
+      return { l: r.left - base.left + flow.scrollLeft, t: r.top - base.top + flow.scrollTop, w: r.width, h: r.height };
+    };
+    const mid = (el, r, sel) => {
+      const n = el.querySelector(sel);
+      if (!n) return r.t + Math.min(24, r.h / 2);
+      const q = R(n);
+      return q.t + Math.min(q.h / 2, 20);
+    };
+    const s = flow.dataset.shape;
+    const ghost = flow.classList.contains("is-loading");
+    const motion = !reduced() && !ghost;
+    const cycle = (cards.length - 1) * TRAVEL + REST;
+    const f = (v) => Math.round(v * 10) / 10;
+    cards.forEach((c, i) => {
+      if (!i) return;
+      const a = cards[i - 1], ra = R(a), rb = R(c);
+      let p1, p2, d;
+      if (s === "col") {
+        p1 = [ra.l + ra.w / 2, ra.t + ra.h];
+        p2 = [rb.l + rb.w / 2, rb.t];
+        const dy = Math.max(14, (p2[1] - p1[1]) * 0.6);
+        d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0])},${f(p1[1] + dy)} ${f(p2[0])},${f(p2[1] - dy)} ${f(p2[0])},${f(p2[1])}`;
+      } else if (rb.l >= ra.l + ra.w / 2) {
+        // rightward: out of the step's head, into the next step's first line
+        p1 = [ra.l + ra.w, mid(a, ra, ".wpl-card-head")];
+        p2 = [rb.l, mid(c, rb, s === "row" && c.querySelector(".wpl-lines li") ? ".wpl-lines li" : ".wpl-card-head")];
+        const dx = Math.max(18, (p2[0] - p1[0]) * 0.55);
+        d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0] + dx)},${f(p1[1])} ${f(p2[0] - dx)},${f(p2[1])} ${f(p2[0])},${f(p2[1])}`;
+      } else {
+        // the zig-zag's way back: out of the left edge, into the next step's right edge
+        p1 = [ra.l, mid(a, ra, ".wpl-card-head")];
+        p2 = [rb.l + rb.w, mid(c, rb, ".wpl-card-head")];
+        const dx = Math.max(18, (p1[0] - p2[0]) * 0.55);
+        d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0] - dx)},${f(p1[1])} ${f(p2[0] + dx)},${f(p2[1])} ${f(p2[0])},${f(p2[1])}`;
+      }
+      const g = sv("g", { class: "wpl-wire", "data-from": i - 1, "data-to": i }, svg);
+      sv("path", { class: "wpl-wire-line", d, pathLength: 1, style: `--i:${i}` }, g);
+      sv("circle", { class: `wpl-port is-out${a.classList.contains("has-failed") ? " is-failed" : ""}`,
+                     cx: f(p1[0]), cy: f(p1[1]), r: 3.5 }, g);
+      sv("circle", { class: "wpl-port is-in", cx: f(p2[0]), cy: f(p2[1]), r: 3.5 }, g);
+      if (motion) {
+        const t = TRAVEL / cycle, begin = `${((i - 1) * TRAVEL).toFixed(2)}s`, dur = `${cycle.toFixed(2)}s`;
+        const dot = sv("circle", { class: "wpl-pulse", r: 2.6, opacity: 0 }, g);
+        sv("animateMotion", { path: d, dur, begin, repeatCount: "indefinite", calcMode: "linear",
+                              keyPoints: "0;1;1", keyTimes: `0;${t.toFixed(4)};1` }, dot);
+        sv("animate", { attributeName: "opacity", dur, begin, repeatCount: "indefinite", values: "0;1;1;0;0",
+                        keyTimes: `0;${(t * 0.15).toFixed(4)};${(t * 0.8).toFixed(4)};${t.toFixed(4)};1` }, dot);
+      }
+    });
+    if (motion && typeof svg.setCurrentTime === "function") svg.setCurrentTime(0);
+    lightWires();
+  }
+
+  /** The wires of the step under the pointer, and of the chosen step, light up. */
+  function lightWires() {
+    if (!flow) return;
+    const cards = [...flow.querySelectorAll(":scope > .wpl-box")];
+    const on = new Set();
+    if (Number.isInteger(S.hot)) on.add(S.hot);
+    cards.forEach((c, i) => { if (c.classList.contains("is-chosen")) on.add(i); });
+    flow.querySelectorAll(".wpl-wire").forEach((g) => {
+      g.classList.toggle("is-lit", on.has(Number(g.dataset.from)) || on.has(Number(g.dataset.to)));
+    });
+  }
+
+  function render({ enter } = {}) {
     if (!S.el) return;
     S.state = "ready";
     setHead();
-    flow.classList.remove("is-loading");
     let boxes = S.build ? placeBuild(S.build, { fields: S.fields || [], outputs: S.outputs }) : [];
     if (!boxes.length && S.study) {
       // a study with no build shown yet: the steps every build goes through, with their counts only
@@ -303,17 +466,14 @@ export function createPipelineView(deps) {
     if (!boxes.length) {
       empty.replaceChildren(h("p", {}, `Build #${S.n} has no steps recorded yet.`));
       empty.hidden = false;
-      flow.replaceChildren();
+      clearFlow();
       renderStudy();
       return;
     }
     empty.hidden = true;
-    const kids = [];
-    boxes.forEach((b, i) => {
-      if (i) kids.push(h("span", { class: "wpl-arrow", "aria-hidden": "true" }));
-      kids.push(boxEl(b));
-    });
-    flow.replaceChildren(...kids);
+    const fresh = enter !== undefined ? enter : S.drawn !== `${S.sid}#${S.n}`;
+    S.drawn = `${S.sid}#${S.n}`;
+    place(boxes.map((b, i) => boxEl(b, i)), { enter: fresh });
     markChosen();
     renderStudy();
   }
@@ -326,6 +486,26 @@ export function createPipelineView(deps) {
         && (ctx.input || "") === (b.dataset.input || "");
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
+    flow.querySelectorAll(":scope > .wpl-box").forEach((card) => {
+      card.classList.toggle("is-chosen", !!card.querySelector('button[aria-pressed="true"]'));
+    });
+    lightWires();
+  }
+
+  /** The box a study's working builds are in now: the last box whose worker step they have reached. */
+  function busyBoxes(st) {
+    const ids = new Set();
+    const order = Object.entries(BOX_WORKER_STEP).sort((x, y) => x[1] - y[1]);
+    for (const r of (st && Array.isArray(st.rounds) ? st.rounds : [])) {
+      for (const w of (r && r.workers) || []) {
+        if (!w || w.state !== "working") continue;
+        const k = Number(w.step);
+        let at = null;
+        for (const [id, step] of order) if (k >= step) at = id;
+        if (at) ids.add(at);
+      }
+    }
+    return ids;
   }
 
   function renderStudy() {
@@ -333,22 +513,36 @@ export function createPipelineView(deps) {
     const st = S.study;
     const live = st && (st.status === "running" || st.status === "waiting_proceed" || !st.status);
     const counts = live ? studyCounts(st) : null;
+    const cards = flow ? [...flow.querySelectorAll(":scope > .wpl-box")] : [];
     if (!counts || !counts.of) {
       studyLine.hidden = true;
-      flow && flow.querySelectorAll(".wpl-count").forEach((p) => { p.hidden = true; });
+      cards.forEach((card) => {
+        card.classList.remove("is-busy");
+        const foot = card.querySelector(".wpl-foot");
+        if (foot) foot.hidden = true;
+        const p = card.querySelector(".wpl-count");
+        if (p) p.hidden = true;
+      });
       return;
     }
     const name = st.name ? ` \u00b7 ${st.name}` : "";
     studyLine.textContent = `Study${name} \u00b7 ${counts.done} of ${counts.of} done`
       + (counts.failed ? ` \u00b7 ${counts.failed} failed` : "");
     studyLine.hidden = false;
-    flow.querySelectorAll(".wpl-count").forEach((p) => {
+    const busy = busyBoxes(st);
+    cards.forEach((card) => {
+      const p = card.querySelector(".wpl-count"), foot = card.querySelector(".wpl-foot");
+      if (!p || !foot) return;
       const id = p.dataset.box;
-      if (!(id in counts.perBox)) { p.hidden = true; return; }
+      card.classList.toggle("is-busy", busy.has(id));
+      if (!(id in counts.perBox)) { p.hidden = true; foot.hidden = true; return; }
       let t = `${counts.perBox[id]} of ${counts.of} done`;
       if (id === "quality" && counts.judged) t += ` \u00b7 checks pass on ${counts.pass} of ${counts.judged}`;
       p.textContent = t;
       p.hidden = false;
+      foot.hidden = false;
+      const bar = foot.querySelector(".wpl-meter i");
+      if (bar) bar.style.width = `${Math.round((100 * counts.perBox[id]) / counts.of)}%`;
     });
   }
 
