@@ -121,6 +121,52 @@ def test_a_part_that_cannot_be_meshed_ends_with_the_reason_never_the_old_pipelin
     assert said and said[-1][0] == FE.OP_STOPPED and "could not read this part" in said[-1][1]
 
 
+@pytest.mark.parametrize(("kinds", "meaning", "name", "why"), [
+    ([], "", "Tetrahedral mesh", "it meshes any solid or thin-walled part and keeps its curved surfaces"),
+    (["tetrahedra", "hexahedra"], "The part is made of plain blocks.", "Hex mesh (hexahedra where the part is made "
+     "of blocks)", "The part is made of plain blocks"),
+    # a reason that names a tool is not said: what the engine is good at is
+    ([], "gmsh run_mesh() is the default", "Tetrahedral mesh",
+     "it meshes any solid or thin-walled part and keeps its curved surfaces")])
+def test_the_engine_row_names_what_was_chosen_and_why(kinds, meaning, name, why):
+    from meshpipeline.engines.fea_engineer import engine_chosen
+    s = SimpleNamespace(s={"engine": "gmsh", "controls": [{"op": "elements", "kind": k} for k in kinds]},
+                        t={"engine_meaning": meaning})
+    assert engine_chosen(s) == (name, why)
+
+
+def test_no_engine_is_named_before_there_is_one():
+    from meshpipeline.engines import cfd_engineer as CE
+    from meshpipeline.pipeline.engine_select import chosen_while_designing
+    # an FEA solid: Opus picks as it designs, so the run starts naming none; a shell's engine is settled
+    assert chosen_while_designing({"purpose": "structural"})
+    assert not chosen_while_designing({"purpose": "structural", "fea_mesh_as": "shell"})
+    # external CFD starts on its engine: that engine is named, never "chosen by Opus"
+    assert CE.ENGINE_LINE == ("Mesh engine: Hex core (wall layers + cube core) - its cells follow your CAD closely, "
+                              "with wall layers on every wall")
+
+
+@pytest.mark.parametrize(("state", "opened"), [
+    ({"purpose": "structural", "job_id": "j1"}, [("engine_select", "choosing")]),
+    ({"purpose": "structural", "job_id": "j1", "fea_mesh_as": "shell"}, []),      # its engine was settled and said
+    ({"purpose": "external_cfd", "job_id": "j1", "engine": "bodyfit"}, [])])
+def test_the_engines_step_opens_when_the_choice_begins(monkeypatch, state, opened):
+    # (dev, 18 Dec: it opened as the run started, and its clock ran beside the CAD repair's for 11 minutes)
+    from meshpipeline.application import execution_publisher as EP
+    from meshpipeline.pipeline.engine_select import open_choosing
+    got: list = []
+
+    class Pub:
+        def __init__(self, agent):
+            self.agent = agent
+
+        async def astage(self, *, op_id):
+            got.append((self.agent, op_id))
+    monkeypatch.setattr(EP, "execution_publisher", lambda job_id, agent=None: Pub(agent))
+    asyncio.run(open_choosing(state))
+    assert got == opened
+
+
 def test_notes_become_the_turn():
     from meshpipeline.engines.fea_engineer import turn_input
     st = {"user_notes": [{"text": FIRST, "turn": 1},
@@ -133,18 +179,34 @@ def test_notes_become_the_turn():
     assert picks[1]["point"] == pytest.approx([10.0, 20.0, 0.0]) and picks[1]["radius_mm"] == pytest.approx(5.0)
 
 
-def test_a_live_fea_job_is_meshed_by_the_engineer(tmp_path, wired):
+def test_a_live_fea_job_is_meshed_by_the_engineer(tmp_path, wired, monkeypatch):
+    from meshpipeline.engineer.routes.gmsh_fea import GmshFea
     from meshpipeline.engines import fea_engineer as FE
+    from meshpipeline.pipeline import engine_select as ES
     box, said = wired
+    order: list = []
+
+    async def say_chosen(job_id, name, why, *, op_id):
+        order.append((job_id, name, why))
+    build = GmshFea.build
+
+    def built(self, *a, **k):
+        order.append("build")
+        return build(self, *a, **k)
+    monkeypatch.setattr(ES, "say_chosen", say_chosen)
+    monkeypatch.setattr(GmshFea, "build", built)
     ws = tmp_path / "ws"
     _stage(SP.bracket_with_holes(tmp_path), ws)
     seen: list = []
     box["eng"] = Recorded(_replies(4.0, "4 mm", "4 mm everywhere. Engine: gmsh.", seen=seen))
     state = {"purpose": "structural", "user_notes": [{"text": FIRST, "source": "chat", "turn": 1}]}
-    ok, _marker, _outcome = asyncio.run(FE.drive(ws, state, job_id="j1", publish=None, run=_Run()))
+    ok, _marker, _outcome = asyncio.run(FE.drive(ws, state, job_id="j1", publish=SimpleNamespace(), run=_Run()))
     assert ok
     # the plan line before the build, the report after, in the live chat
     assert said == [(FE.OP_PLAN, "4 mm everywhere. Engine: gmsh."), (FE.OP_REPORT, "Done: 4 mm everywhere.")]
+    # the run box's engine row: named once, with its reason, as the first build starts - not before the plan
+    assert order == [("j1", "Tetrahedral mesh",
+                      "it meshes any solid or thin-walled part and keeps its curved surfaces"), "build"]
     # the route's own files, in metres (the bracket is 80 x 40 x 10 mm)
     for name in ("mesh.msh", "mesh.inp", "quality.json", "gmsh_spec.json"):
         assert (ws / name).is_file(), name
@@ -178,6 +240,7 @@ def test_a_live_fea_job_is_meshed_by_the_engineer(tmp_path, wired):
 def test_a_change_carries_the_engineers_thread(tmp_path, wired, monkeypatch):
     import meshpipeline.settings.runtime as rtcfg
     from meshpipeline.engines import fea_engineer as FE
+    from meshpipeline.pipeline import engine_select as ES
     box, said = wired
     monkeypatch.setattr(rtcfg, "WORKSPACE_BASE", str(tmp_path / "base"))
     part = SP.bracket_with_holes(tmp_path)
@@ -195,7 +258,14 @@ def test_a_change_carries_the_engineers_thread(tmp_path, wired, monkeypatch):
     box["eng"] = Recorded(_replies(2.0, "2 mm", "Now 2 mm everywhere. Engine: gmsh.", seen=seen))
     state = {"purpose": "structural",
              "user_notes": [note1, {"text": CHANGE, "source": "change", "turn": 2, "change_of": "jobA"}]}
-    assert asyncio.run(FE.drive(change_ws, state, job_id="jobB", publish=None, run=_Run()))[0]
+    # the plan it carries has its engine: named before Opus's first word of this run, and once
+    named: list = []
+
+    async def say_chosen(job_id, name, why, *, op_id):
+        named.append((job_id, name, len(seen)))
+    monkeypatch.setattr(ES, "say_chosen", say_chosen)
+    assert asyncio.run(FE.drive(change_ws, state, job_id="jobB", publish=SimpleNamespace(), run=_Run()))[0]
+    assert named == [("jobB", "Tetrahedral mesh", 0)]
     s = json.loads((change_ws / FE.ENGINEER_DIR / "session.json").read_text())
     # one thread: the first turn's words and the change's, each given once
     assert s["said"] == [FIRST, CHANGE] and len(s["turns"]) == 2

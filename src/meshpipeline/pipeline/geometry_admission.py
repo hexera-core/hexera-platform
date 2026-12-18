@@ -155,6 +155,11 @@ async def _admit(state: PipelineState) -> dict:
     return await _refuse(state, job_id, engine, list(rejections), analysis=analysis)
 
 
+def _engine_label(engine: str) -> str:
+    from meshpipeline.engines.base import _label
+    return _label(engine)
+
+
 async def _refuse(state, job_id: str, engine: str, rejections: list, *, analysis) -> dict:
     import dataclasses
 
@@ -183,8 +188,10 @@ async def _refuse(state, job_id: str, engine: str, rejections: list, *, analysis
                                             f"{cap.who_can(flow, form, able=able, takers=takers_by_form(state))}")
         # (an engine we chose ourselves hands over: the ladder's switch note says which engine takes it, and why)
     else:
-        await _publish(job_id, "ERROR",
-                       f"Input rejected - the engine cannot service this request: {reason}")
+        # (the engine's own limit on this surface, said as that - never "input rejected" as if no engine could take
+        # it: the ladder's wrap rung still can, and the run's end says what comes next)
+        await _publish(job_id, "ERROR", f"{_engine_label(engine)} could not take "
+                                        f"this surface, so nothing was built on it: {reason}")
     try:
         from meshpipeline.capture.logger import TrainingLogger
         TrainingLogger(job_id).log(

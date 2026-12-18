@@ -50,8 +50,8 @@ PENDING_MEASURING = "This can take a few minutes."
 #: ... and when the measurement ended with no reading, what stopped it and the way on
 UNREAD_KIND = "surface_unread"
 UNREAD_WORDS = "This file has no closed solid, and it could not be read as a surface to mesh as a shell: {why}."
-UNREAD_WAY_OUT = ("To go on, upload it again to read it once more, or upload the part as one closed solid (a STEP from "
-                  "your CAD). If you meant a fluid flowing around or through it (CFD), upload it again and say so.")
+UNREAD_WAY_OUT = ("To go on, upload the part as one closed solid (a STEP from your CAD). If you meant a fluid "
+                  "flowing around or through it (CFD), say so here.")
 UNREAD_STOPPED = "the check stopped before the surface was read"
 UNREAD_FACES = "its faces could not be read as one surface"
 _BREP_FORMATS = ("step", "stp", "iges", "igs", "brep", "3dm")  # a Rhino model is read as CAD

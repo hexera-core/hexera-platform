@@ -292,7 +292,7 @@ def upload_read(files, tmp_path, monkeypatch):
     monkeypatch.setattr(EP, "bound_unit", lambda sid: None)
     queued: list[dict] = []
     monkeypatch.setattr(CGK, "_engineer_preread_enqueuer", lambda **kw: queued.append(kw))
-    yield SimpleNamespace(store=store, facts=facts, queued=queued, EP=EP)
+    yield SimpleNamespace(store=store, facts=facts, queued=queued, EP=EP, file=str(files["igs"]))
     object_storage.set_object_store(None)
 
 
@@ -323,45 +323,258 @@ def test_the_part_read_when_the_check_finishes_answers_the_first_question(upload
     assert EP.LOOKING not in said, "nothing to wait for: the part was read already"
 
 
-def test_a_question_asked_while_the_part_is_read_waits_saying_so(upload_read, tmp_path, monkeypatch):
-    import threading
+def _ask_now(tmp_path, monkeypatch, name="talk", text="how many faces has it?", said=None, during=None):
+    """One talk turn of session s1 on the part as far as it has been read: (the reply, what Opus was given, seconds)."""
+    import time
 
-    EP = upload_read.EP
-    monkeypatch.setattr(EP, "PREREAD_POLL_S", 0.05)
-    EP._put_marker(upload_read.store, "s1", {"sha": "a" * 64, "state": "reading", "since": __import__("time").time()})
-    worker = threading.Timer(0.3, lambda: EP.preread(session_id="s1", owner_id="u1", source={"source_id": "s1"}))
-    worker.start()
-    said: list[str] = []
-    here = tmp_path / "talk"
-    here.mkdir()
-    try:
-        assert EP.take_preread(here, "s1", {"source_id": "s1"}, said.append)
-    finally:
-        worker.join()
-    assert said == [EP.LOOKING]
-    assert json.loads((here / "scene" / "scene.json").read_text())["faces"]
+    from meshpipeline.application import engineer_chat as EC
+    from meshpipeline.engineer import ports
+    given: list[str] = []
+
+    def answer(messages):
+        given.append(json.dumps(messages))
+        if during is not None:
+            during()
+        return reply(("reply", {"message": said or ANSWER}))
+    monkeypatch.setattr(ports, "router_engineer", lambda job_id="", user_id="": Recorded([answer]))
+    monkeypatch.setattr(ports, "router_checker", lambda job_id="", user_id="": checker_passes())
+    here = tmp_path / name
+    here.mkdir(exist_ok=True)
+    t0 = time.monotonic()
+    got, *_r = asyncio.run(EC._talk(here, session_id="s1", owner_id="u1", text=text, faces=[],
+                                    source={"source_id": "s1", "original_filename": "bracket.igs", "size_bytes": 20480}))
+    return got, given[0], time.monotonic() - t0
 
 
-def test_a_stale_or_other_uploads_reading_is_not_waited_on(upload_read, tmp_path):
+def test_a_question_asked_while_the_part_is_read_is_answered_at_once(upload_read, tmp_path, monkeypatch):
+    """18 Dec, Areen: "until its read, the agent answers whatever it can". The turn gets the file's name and size and
+    what the check measured, and the plain fact that the part is still being read; it reads nothing itself. The next
+    turn has the part, and is told it has been read since."""
     import time
 
     EP = upload_read.EP
-    here = tmp_path / "talk"
-    here.mkdir()
-    # still "reading" long past the wait (its worker died): the turn reads the part itself, at once
-    EP._put_marker(upload_read.store, "s1", {"sha": "a" * 64, "state": "reading",
-                                             "since": time.time() - EP.PREREAD_WAIT_S - 5})
-    t0 = time.time()
-    assert not EP.take_preread(here, "s1", {"source_id": "s1"}, lambda w: None)
-    assert time.time() - t0 < 1.0
-    # another upload's reading
-    EP._put_marker(upload_read.store, "s1", {"sha": "b" * 64, "state": "done", "since": time.time()})
-    assert not EP.take_preread(here, "s1", {"source_id": "s1"})
-    # nothing configured to run it: not queued, and marked off so no turn waits on it
+    EP._put_marker(upload_read.store, "s1", {"sha": "a" * 64, "state": "reading", "since": time.time(),
+                                             "beat": time.time()})
+    monkeypatch.setattr(PI, "_scene", lambda *a, **k: (_ for _ in ()).throw(AssertionError("read in the turn")))
+    got, given, seconds = _ask_now(tmp_path, monkeypatch)
+    assert got == ANSWER and seconds < 5.0
+    assert "STILL BEING READ" in given and "bracket.igs" in given and "not known yet" in given
+    assert "100.0" in given, "the check's size"
+    assert not (tmp_path / "talk" / "scene").exists(), "a stand-in is not kept as the part"
+
+    monkeypatch.undo()
+    _again(upload_read, monkeypatch, tmp_path)
+    assert EP.preread(session_id="s1", owner_id="u1", source={"source_id": "s1"}) == {"state": "done"}
+    _got, given, _s = _ask_now(tmp_path, monkeypatch)
+    # where the seconds went, for the next look at a slow chat
+    rows = [json.loads(ln) for ln in (tmp_path / "talk" / "timings.jsonl").read_text().splitlines()]
+    assert [r["state"] for r in rows if r["role"] == "part"] == ["running", "done"]
+    assert "THE PART HAS BEEN READ since you last spoke" in given and "IS STILL BEING READ" not in given.split(
+        "THE PART HAS BEEN READ")[-1]
+    assert json.loads((tmp_path / "talk" / "scene" / "scene.json").read_text())["faces"]
+
+
+def _again(upload_read, monkeypatch, tmp_path):
+    """The fixture's own stand-ins, set again after a monkeypatch.undo()."""
+    import meshpipeline.settings.runtime as rtcfg
     from meshpipeline.contracts import geometry_check as CGK
+    EP = upload_read.EP
+    monkeypatch.setattr(rtcfg, "JOBS_DIR", str(tmp_path / "jobs"))
+    monkeypatch.setattr(EP, "_sha", lambda source: "a" * 64 if source else "")
+    monkeypatch.setattr(EP, "_upload", lambda sid, src: upload_read.file)
+    monkeypatch.setattr(EP, "_stored_check", lambda sid: {"facts": upload_read.facts})
+    monkeypatch.setattr(EP, "_understanding", lambda sid: None)
+    monkeypatch.setattr(EP, "bound_unit", lambda sid: None)
+    monkeypatch.setattr(CGK, "_engineer_preread_enqueuer", lambda **kw: upload_read.queued.append(kw))
+
+
+@pytest.fixture
+def woken(monkeypatch):
+    """The turns the chat was given by itself."""
+    from meshpipeline.application import engineer_chat as EC
+    got: list[tuple[str, str]] = []
+    monkeypatch.setattr(EC, "wake_reading", lambda sid, state: got.append((sid, state)) or True)
+    return got
+
+
+def test_the_reading_that_lands_while_a_reply_is_written_wakes_the_chat_once(upload_read, woken, tmp_path, monkeypatch):
+    """The card comes by itself: the message was answered without the part, so Opus is given the part when it lands,
+    once - whether that is before the reply is out or long after."""
+    EP = upload_read.EP
+    assert EP.queue_preread("s1", "u1", {"source_id": "s1"})
+    got, given, _s = _ask_now(tmp_path, monkeypatch, text="mesh it for stress",
+                              during=lambda: EP.preread(**upload_read.queued[0]))
+    assert got == ANSWER and "STILL BEING READ" in given
+    assert woken == [("s1", "done")]
+    assert EP.preread(**upload_read.queued[0]) == {"state": "done"}      # (the same task handed out twice)
+    assert woken == [("s1", "done")]
+
+
+def test_a_chat_nobody_wrote_in_is_not_woken(upload_read, woken):
+    EP = upload_read.EP
+    EP.queue_preread("s1", "u1", {"source_id": "s1"})
+    EP.preread(**upload_read.queued[0])
+    assert woken == []
+
+
+def test_a_reading_that_fails_is_said_and_the_chat_still_answers(upload_read, woken, tmp_path, monkeypatch):
+    EP = upload_read.EP
+    monkeypatch.setattr(EP, "_check_running", lambda sid: False)
+    monkeypatch.setattr(EP, "_upload", lambda sid, src: "")        # (nothing can open it)
+    EP.queue_preread("s1", "u1", {"source_id": "s1"})
+    _got, given, _s = _ask_now(tmp_path, monkeypatch)
+    assert "STILL BEING READ" in given
+    assert EP.preread(**upload_read.queued[0]) == {"state": "failed"}
+    assert woken == [("s1", "failed")]
+    got, given, _s = _ask_now(tmp_path, monkeypatch)
+    assert got == ANSWER and "THE PART COULD NOT BE READ" in given and "100.0" in given
+    # said once, not at every message
+    _got, given, _s = _ask_now(tmp_path, monkeypatch)
+    assert given.count("THE PART COULD NOT BE READ") == 1
+
+
+def test_a_size_nobody_has_measured_is_never_said(upload_read, tmp_path, monkeypatch):
+    """A message sent before the check has anything: the file's name and size, and no box, face count or unit."""
+    EP = upload_read.EP
+    monkeypatch.setattr(EP, "_stored_check", lambda sid: None)
+    part = EP.chat_part(tmp_path, "s1", "u1", {"source_id": "s1", "original_filename": "x.igs", "size_bytes": 2048})
+    assert part.reading["state"] == "running"
+    from meshpipeline.engineer.scene import Scene
+    told = Scene(tmp_path / "scene" / "scene.json").summary()
+    assert told["file"] == {"name": "x.igs", "size_kb": 2.0}
+    assert not {"box_mm", "diag_mm", "faces", "parts", "edges"} & set(told), told
+
+
+def test_the_wake_gives_opus_the_part_unless_a_run_is_going(monkeypatch):
+    """The turn nobody typed: none while a run is going, none once the chat is not the engineer's."""
+    from meshpipeline.application import engineer_chat as EC
+    from meshpipeline.application import engineer_part as EP
+    row, asked = SimpleNamespace(id="s1", owner_id="u1"), []
+    monkeypatch.setattr(EC, "ask", lambda session, **kw: asked.append(kw) or "k1")
+    for going, applies in ((True, True), (False, False)):
+        monkeypatch.setattr(EP, "_in_own_loop", lambda load, going=going: (row, going))
+        monkeypatch.setattr(EC, "applies", lambda session, applies=applies: applies)
+        assert not EC.wake_reading("s1", "done") and asked == []
+    monkeypatch.setattr(EC, "applies", lambda session: True)
+    assert EC.wake_reading("s1", "done") and EC.wake_reading("s1", "failed")
+    assert [a["text"] for a in asked] == [EC.PART_READ_TEXT, EC.PART_NOT_READ_TEXT]
+    assert {a["kind"] for a in asked} == {EC.PART_READ_KIND}
+
+
+def test_a_message_before_anything_was_read_starts_the_reading_and_goes_on(upload_read, tmp_path):
+    """No reading was ever queued (an upload from before this), or its worker went away: the first message queues it,
+    once, and is answered without it."""
+    import time
+
+    EP = upload_read.EP
+    part = EP.chat_part(tmp_path, "s1", "u1", {"source_id": "s1"})
+    assert part.reading["state"] == "running" and len(upload_read.queued) == 1
+    assert EP.chat_part(tmp_path, "s1", "u1", {"source_id": "s1"}).reading["state"] == "running"
+    assert len(upload_read.queued) == 1
+    EP._put_marker(upload_read.store, "s1", {"sha": "a" * 64, "state": "reading", "since": time.time() - 200,
+                                             "beat": time.time() - EP.BEAT_LOST_S - 5})
+    assert EP.chat_part(tmp_path, "s1", "u1", {"source_id": "s1"}).reading["state"] == "running"
+    assert len(upload_read.queued) == 2
+
+
+def test_the_reading_starts_the_moment_the_upload_lands(upload_read, monkeypatch):
+    """Beside the check and before it, for every file: the check's end used to start it."""
+    from meshpipeline.application import geometry_check as GC
+    from meshpipeline.application import geometry_reuse as GR
+    from meshpipeline.contracts import geometry_check as CGK
+    order = []
+    monkeypatch.setattr(GR, "reuse_scout", lambda *a, **k: None)
+    monkeypatch.setattr(GC, "write_status", lambda *a, **k: None)
+    monkeypatch.setattr(CGK, "_engineer_preread_enqueuer", lambda **kw: order.append("reading"))
+    monkeypatch.setattr(CGK, "_enqueuer", lambda **kw: order.append("check"))
+    assert GC.start_scout("s1", "u1", source={"source_id": "s1"}, interpretation=None)
+    assert order == ["reading", "check"]
+
+
+def test_a_unit_said_while_the_part_is_read_is_the_one_it_ends_in(upload_read, monkeypatch):
+    """The reading began before anybody said the unit: it ends in the unit in force then, never the older one."""
+    EP = upload_read.EP
+    facts = {k: v for k, v in upload_read.facts.items() if k != "scale_to_m"}
+    monkeypatch.setattr(EP, "_stored_check", lambda sid: {"facts": facts})
+    bound, real, reads = {"now": None}, EP.talk_part, []
+
+    def read(*a, **k):
+        got = real(*a, **k)
+        reads.append(1)
+        bound["now"] = INCH
+        return got
+    monkeypatch.setattr(EP, "bound_unit", lambda sid: bound["now"])
+    monkeypatch.setattr(EP, "talk_part", read)
+    EP.queue_preread("s1", "u1", {"source_id": "s1"})
+    assert EP.preread(**upload_read.queued[0]) == {"state": "done"}
+    assert len(reads) == 2
+    assert EP._marker(upload_read.store, "s1")["scale_to_m"] == pytest.approx(INCH["scale_to_metres"])
+
+
+def test_the_same_file_again_takes_over_the_reading_of_this_owner_only(upload_read, tmp_path, monkeypatch):
+    """18 Dec: a re-uploaded file's check was answered from the earlier one and returned before any reading was queued,
+    so the first message read the part for two minutes. Now the earlier scene of the same owner, file and unit is
+    used; anybody else's upload of the same bytes, or the same bytes in another unit, is read afresh."""
+    from meshpipeline.application import geometry_check as GC
+    from meshpipeline.application import geometry_reuse as GR
+
+    EP = upload_read.EP
+    source = {"source_id": "s1", "sha256": "a" * 64}
+    assert EP.queue_preread("s1", "u1", source)
+    assert EP.preread(**upload_read.queued.pop()) == {"state": "done"}
+
+    record = {"facts": upload_read.facts, "reused_from": {"session_id": "s1"}}
+    monkeypatch.setattr(GR, "reuse_scout", lambda *a, **k: dict(record))
+    monkeypatch.setattr(GC, "write_status", lambda *a, **k: None)
+    assert GC.start_scout("s2", "u1", source=source, interpretation=None)
+    assert upload_read.queued == [] and EP._marker(upload_read.store, "s2")["state"] == "done"
+    here = tmp_path / "talk2"
+    here.mkdir()
+    assert EP.take_reading(here, "s2", "u1", source) == {"state": "done", "reused_from": "s1"}
+    assert json.loads((here / "scene" / "scene.json").read_text())["faces"]
+
+    assert GC.start_scout("s3", "somebody-else", source=source, interpretation=None)
+    assert [q["session_id"] for q in upload_read.queued] == ["s3"]
+    upload_read.queued.clear()
+    other = {**upload_read.facts, "scale_to_m": float(upload_read.facts.get("scale_to_m") or 0.001) * 25.4}
+    monkeypatch.setattr(EP, "_stored_check", lambda sid: {"facts": other})
+    assert EP.queue_preread("s4", "u1", source)
+    assert [q["session_id"] for q in upload_read.queued] == ["s4"]
+
+
+def test_a_later_message_opens_the_part_only_when_something_needs_it(files, tmp_path, monkeypatch):
+    """18 Dec: every later message read and sewed the file again (9 to 13 s on a 255-face IGES) for a turn that opens no
+    part. The same reading is still what a build opens."""
+    from meshpipeline.engineer.routes.gmsh_fea import GmshFea
+
+    here = tmp_path / "talk"
+    (here / "scene").mkdir(parents=True)
+    (here / "scene" / "scene.json").write_text(json.dumps(
+        {"loaded": {"read_as": PI.CAD, "unit_to_mm": 1.0}, "faces": [], "parts": [], "edges": []}))
+    read = []
+    real = PI.from_upload
+    monkeypatch.setattr(PI, "from_upload", lambda *a, **k: read.append(1) or real(*a, **k))
+    route, _part = PI.ensure_scene(here, files["igs"], {}, lambda p: GmshFea(p.path, p.unit_to_mm))
+    assert read == []
+    opened = route.cad
+    assert read == [1] and Path(opened).exists() and route.cad == opened and read == [1]
+
+
+def test_another_uploads_reading_is_not_this_parts_and_with_no_worker_the_turn_reads_it(upload_read, tmp_path):
+    import time
+
+    from meshpipeline.contracts import geometry_check as CGK
+    EP = upload_read.EP
+    EP._put_marker(upload_read.store, "s1", {"sha": "b" * 64, "state": "done", "since": time.time()})
+    assert EP.take_reading(tmp_path, "s1", "u1", {"source_id": "s1"})["state"] == "running"
+    assert len(upload_read.queued) == 1
+    # nothing configured to run it: not queued, and the turn reads it itself
     CGK.set_engineer_preread_enqueuer(None)
-    assert not EP.queue_preread("s1", "u1", {"source_id": "s1"})
-    assert EP._marker(upload_read.store, "s1")["state"] == "off"
+    assert not EP.queue_preread("s2", "u1", {"source_id": "s1"})
+    assert EP._marker(upload_read.store, "s2")["state"] == "off"
+    assert EP.take_reading(tmp_path, "s2", "u1", {"source_id": "s1"}) == {"state": "here"}
+    assert EP.chat_part(tmp_path, "s2", "u1", {"source_id": "s1"}).reading == {"state": "done"}
+    assert json.loads((tmp_path / "scene" / "scene.json").read_text())["faces"]
 
 
 # ------------------------------------------------------------------------------------------- a file with no unit

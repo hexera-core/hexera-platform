@@ -197,7 +197,8 @@ def local_floor(gmsh, plan: dict, entities: list[tuple[int, int]], tags_of) -> d
 
 def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = None,
                 protected: set[int] | None = None, groups: dict[int, str] | None = None,
-                floor_of=None, frozen: set[int] | None = None, width: float | None = None) -> dict:
+                floor_of=None, frozen: set[int] | None = None, width: float | None = None,
+                explain: bool = False) -> dict:
     """MESH-9's decisions on the current (synchronised, not yet meshed) model, at the plan's sizes as the
     model reads them: {"faces": {tiny surface: neighbour}, "chains": [[curves]...], "alone": [surfaces],
     "rows": [...] (the record)}. Empty lists everywhere when nothing is tiny. `groups` (the CFD path): each
@@ -206,7 +207,9 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
     `frozen`: surfaces whose mesh this pass does not make (an earlier pass's kept parts, LAD-fea-11) - never
     merged, merged into, or bounded by a compound curve. `width` (the engineer's own, in model units): a face
     narrower than it (an edge shorter) is tiny, in place of MESH-9's share of the local size; the record then also
-    lists each such face kept as drawn and why ("kept")."""
+    lists each such face kept as drawn and why ("kept"). `explain` (the engineer's route): "kept" always, plus the
+    part's narrowest face ("narrowest": {face, width_m}) and the width a face had to be under ("limit_m"), so a
+    command that merged nothing can say why."""
     frozen = {int(t) for t in frozen or ()}
     protected = set(protected or ()) | frozen
     base = float(plan["base_size_m"])
@@ -231,11 +234,14 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
         per = sum(length.get(c, 0.0) for c in bound[s])
         width[s] = 2.0 * _area(gmsh, s) / per if per > 0 else 0.0
     # CANDIDATES by the base size first (the local size is never above it), then held to their own floor
+    nar = min((s for s in surfaces if width[s] > 0.0 and s not in frozen), key=lambda s: width[s], default=None)
+    told = {"kept": [], "limit_m": limit_base,
+            "narrowest": {"face": int(nar), "width_m": width[nar]} if nar is not None else None} if explain else {}
     cand_s = [s for s in surfaces if 0.0 < width[s] < limit_base and s not in frozen]
     cand_c = [c for c in curves if 0.0 < length[c] < limit_base and not frozen & set(_faces_of(gmsh, c))]
     empty: dict = {"faces": {}, "chains": [], "alone": [], "rows": [], "short": []}
     if not cand_s and not cand_c:
-        return {**empty, "kept": []} if asked else empty
+        return {**empty, "kept": [], **told} if asked or explain else empty
     near: dict[int, set[int]] = {s: {n for c in bound[s] for n in _faces_of(gmsh, c)} for s in cand_s}
     ents = sorted({(2, s) for s in cand_s} | {(2, n) for s in cand_s for n in near[s]}
                   | {(2, f) for c in cand_c for f in _faces_of(gmsh, c)})
@@ -251,7 +257,8 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
         short = {c for c in cand_c if length[c] < TINY_SHARE * min([floor.get((2, f), base) for f in _faces_of(gmsh, c)]
                                                                     or [base])}
     if not tiny and not short:
-        return {**empty, "kept": []} if asked else empty
+        # (below the base size, but not under MESH-9's share of the size where the face is)
+        return {**empty, "kept": [], **told} if asked or explain else empty
     signs = outward_signs(gmsh)
     target: dict[int, int] = {}
     rows: list[dict] = []
@@ -362,6 +369,8 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
            "rows": rows, "short": short_rows}
     if asked:
         got["kept"] = kept
+    if explain:
+        got.update({**told, "kept": kept})
     return got
 
 

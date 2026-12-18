@@ -32,7 +32,7 @@ const read = () => ({
 Stage.mount();
 """
 
-ROWS = ["Choosing the engine", "Designing the mesh", "Creating the mesh", "Reviewing the mesh"]
+ROWS = ["Checking your CAD", "Choosing the engine", "Designing the mesh", "Creating the mesh", "Reviewing the mesh"]
 
 
 def run(page, body: str):
@@ -68,7 +68,7 @@ def marks(out) -> list[tuple[str, str]]:
     return [(lane["name"], lane["mark"]) for lane in out["lanes"]]
 
 
-def test_every_run_shows_the_same_four_rows_and_no_result_row(live):
+def test_every_run_shows_the_same_rows_and_no_result_row(live):
     out = run(live, f"""
       play([{START}{attempt(1, built=True, verdict='PASS')}]);
       Stage.final({{pass:true, attempts:1, text:''}});
@@ -77,11 +77,11 @@ def test_every_run_shows_the_same_four_rows_and_no_result_row(live):
     # one time per row, and nothing else counts: no "N steps" beside a name
     # (these events carry no time of their own, so each row's time reads empty: a time or nothing, never a count)
     assert all(re.fullmatch(r"(\d+ (s|min|h)( \d+ (s|min))?)?", lane["dur"]) for lane in out["lanes"]), out["lanes"]
-    assert out["lanes"][0]["said"] == "snappy"
+    assert out["lanes"][1]["said"] == "snappy"
     # a run that said nothing about its design still shows the row, saying so
-    assert out["lanes"][1]["mark"] == "skip" and "Nothing to design" in out["lanes"][1]["said"]
-    assert out["lanes"][2]["said"] == "Mesh built: 3,488,033 cells."
-    assert "Valid mesh: 1 of 1 check passed." in out["lanes"][3]["said"]
+    assert out["lanes"][2]["mark"] == "skip" and "Nothing to design" in out["lanes"][2]["said"]
+    assert out["lanes"][3]["said"] == "Mesh built: 3,488,033 cells."
+    assert "Valid mesh: 1 of 1 check passed." in out["lanes"][4]["said"]
 
 
 def test_a_review_that_sends_the_mesh_back_reads_sent_back_never_a_tick(live):
@@ -100,15 +100,16 @@ def test_a_review_that_sends_the_mesh_back_reads_sent_back_never_a_tick(live):
       Stage.final({{pass:true, reviewOutcome:'delivered_with_concerns', attempts:2, text:''}});
       return {{between, sent, end: read()}};""")
     # while the rebuild runs, the review that sent it back says so - never a tick
-    review = out["sent"]["lanes"][3]
+    review = out["sent"]["lanes"][4]
     assert review["mark"] == "back" and review["title"] == "sent back for a rebuild", review
     # the new attempt says why in one line, under its own heading "Attempt N of M"
-    assert "The last try stopped: the review asked for changes · building it again" in out["sent"]["lanes"][2]["said"]
-    assert out["sent"]["lanes"][2]["said"].endswith("Attempt 3 of 3"), out["sent"]["lanes"][2]["said"]
+    assert "The last try stopped: the review asked for changes · building it again" in out["sent"]["lanes"][3]["said"]
+    assert out["sent"]["lanes"][3]["said"].endswith("Attempt 3 of 3"), out["sent"]["lanes"][3]["said"]
     end = out["end"]
-    assert marks(end) == [(ROWS[0], "done"), (ROWS[1], "skip"), (ROWS[2], "done"), (ROWS[3], "warn")], marks(end)
+    assert marks(end) == [(ROWS[0], "skip"), (ROWS[1], "done"), (ROWS[2], "skip"),
+                        (ROWS[3], "done"), (ROWS[4], "warn")], marks(end)
     assert end["attempts"].count("Attempt 2") == 3, "each row's steps set the second attempt apart"
-    assert "Took 2 attempts." in end["lanes"][2]["said"]
+    assert "Took 2 attempts." in end["lanes"][3]["said"]
     assert end["title"] == "Mesh ready, with concerns" and end["count"] == "2 attempts"
     assert "r-concerns" in end["head"], "the header's mark did not take the verdict's colour"
 
@@ -118,7 +119,8 @@ def test_a_failed_run_never_wears_a_tick_on_its_review_or_its_header(live):
       play([{START}{attempt(1, built=True, verdict='FAIL')}]);
       Stage.final({{pass:false, attempts:1, text:''}});
       return read();""")
-    assert marks(out) == [(ROWS[0], "done"), (ROWS[1], "skip"), (ROWS[2], "done"), (ROWS[3], "bad")], marks(out)
+    assert marks(out) == [(ROWS[0], "skip"), (ROWS[1], "done"), (ROWS[2], "skip"),
+                        (ROWS[3], "done"), (ROWS[4], "bad")], marks(out)
     assert out["title"] == "Run failed" and "r-fail" in out["head"]
 
 
@@ -130,7 +132,7 @@ def test_attempts_that_never_ran_a_mesher_are_not_counted_as_attempts(live):
       Stage.final({{pass:false, attempts:2, text:''}});
       return read();""")
     assert out["count"] == "no mesh was built", out["count"]
-    build = out["lanes"][2]
+    build = out["lanes"][3]
     assert build["mark"] == "nomesh" and "The last try stopped: nothing was built" in build["said"], build
 
 
@@ -162,9 +164,9 @@ def test_warnings_errors_and_failed_checks_mark_their_row(live):
             {type:'check', stage:'executor', statement:'Your geometry can be meshed by this engine', ok:false}]);
       Stage.final({pass:false, attempts:0, text:''});
       return read();""")
-    assert marks(out)[0] == (ROWS[0], "bad") and marks(out)[3] == (ROWS[3], "bad"), marks(out)
+    assert marks(out)[0] == (ROWS[0], "bad") and marks(out)[4] == (ROWS[4], "bad"), marks(out)
     assert "Input rejected" in out["lanes"][0]["said"], "an error is said on its row, in view"
-    assert "The check did not pass:Your geometry can be meshed by this engine" in out["lanes"][3]["said"]
+    assert "The check did not pass:Your geometry can be meshed by this engine" in out["lanes"][4]["said"]
     assert out["count"] == "", "a run with no attempt events invented a count"
 
 
@@ -180,10 +182,10 @@ def test_a_cancelled_run_stops_its_open_row_and_its_live_line(live):
       return {{...read(), live, liveAfter: saying(),
                barOpen: Stage.meshBar !== null}};""")
     assert out["live"], "the running row did not say what it was doing"
-    assert (ROWS[2], "ended") in marks(out), marks(out)
+    assert (ROWS[3], "ended") in marks(out), marks(out)
     assert out["title"] == "Run cancelled" and "r-cancelled" in out["head"]
     assert not out["barOpen"] and not out["liveAfter"], "the live line kept going after the run ended"
-    assert out["lanes"][3]["said"] == "Not reached."
+    assert out["lanes"][4]["said"] == "Not reached."
 
 
 def test_a_run_ends_once_however_many_polls_see_it_end(live):
@@ -208,7 +210,7 @@ def test_a_new_run_on_the_same_page_starts_clean(live):
             {type:'meshed', stage:'builder', cells:10},
             {type:'attempt', stage:'builder', n:2, of:3}]);
       return {...read(), boxes: document.querySelectorAll('.proc').length};""")
-    assert out["boxes"] == 1 and len(out["lanes"]) == 4
+    assert out["boxes"] == 1 and len(out["lanes"]) == len(ROWS)
     assert out["attempts"] == ["Attempt 2"] * 3, out["attempts"]
 
 
@@ -241,9 +243,10 @@ def test_a_delivered_mesh_whose_checks_all_passed_never_wears_a_cross_on_its_rev
       Stage.final({{pass:true, reviewOutcome:'passed', attempts:1, text:''}});
       const orb = document.querySelector('.proc .proc-orb');
       return {{...read(), orb: orb.innerHTML}};""")
-    assert marks(out) == [(ROWS[0], "done"), (ROWS[1], "skip"), (ROWS[2], "done"), (ROWS[3], "done")], marks(out)
+    assert marks(out) == [(ROWS[0], "skip"), (ROWS[1], "done"), (ROWS[2], "skip"),
+                        (ROWS[3], "done"), (ROWS[4], "done")], marks(out)
     # the row opens on the run's own verdict in a word, said once (core/run_format.verdictWords), never a cross
-    assert out["lanes"][3]["said"] == "PassedValid mesh: 1 of 1 check passed.", out["lanes"][3]["said"]
+    assert out["lanes"][4]["said"] == "PassedValid mesh: 1 of 1 check passed.", out["lanes"][4]["said"]
     assert out["title"] == "Mesh ready" and "r-pass" in out["head"]
     # a finished run wears a finished mark - the tick - never the turning ring standing still
     assert "end-ring" in out["orb"] and "sp-arm" not in out["orb"], out["orb"]
@@ -327,4 +330,4 @@ def test_a_meshed_count_never_takes_a_steps_noun(live):
             {{type:'narrate', stage:'builder', kind:'refine', text:'Meshing the faces', n:3, of:5, unit:'faces'}},
             {{type:'meshed', stage:'builder', cells:1344}}]);
       return read();""")
-    assert out["lanes"][2]["said"].endswith("Mesh built: 1,344 cells."), out["lanes"][2]["said"]
+    assert out["lanes"][3]["said"].endswith("Mesh built: 1,344 cells."), out["lanes"][3]["said"]

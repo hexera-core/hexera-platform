@@ -145,8 +145,8 @@ class Lead:
 
     def press(self, study_id: str) -> dict:
         """The study card's Proceed (application/card_press._start_study): its first round, under the press's grant."""
-        from meshpipeline.contracts import start_gate
         from meshpipeline.application import card_rule as CR
+        from meshpipeline.contracts import start_gate
         row = CR.front(str(self.sid)) or {}
         on_card = str(row.get("ref") or "") == str(study_id)
         if on_card:

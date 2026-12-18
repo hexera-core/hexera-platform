@@ -57,7 +57,11 @@ QUEUE_NAME="${QUEUE_NAME:-${REDIS_KEY_PREFIX:-}simulation_jobs}"
 # at a time an instance, and a fleet that counted none of them left uploads waiting on two slots
 # (1 Nov). Under the same prefix, for the reason given above.
 GEOMETRY_QUEUE_NAME="${GEOMETRY_QUEUE_NAME:-${REDIS_KEY_PREFIX:-}geometry_checks}"
-QUEUE_NAMES="${QUEUE_NAME},${GEOMETRY_QUEUE_NAME}"
+# THE CHAT'S QUEUE, counted the same way (18 Dec): its turns run in a container of their own, and a message sent to
+# a fleet at zero has to wake it. TALK_SLOTS_PER_INSTANCE is the talk container's default --concurrency.
+TALK_QUEUE_NAME="${TALK_QUEUE_NAME:-${REDIS_KEY_PREFIX:-}engineer_talk}"
+TALK_SLOTS_PER_INSTANCE="${TALK_WORKER_SLOTS:-128}"
+QUEUE_NAMES="${QUEUE_NAME},${GEOMETRY_QUEUE_NAME},${TALK_QUEUE_NAME}"
 # The check slots one instance carries - the geometry container's --concurrency in worker/startup.sh
 # (tests/unit/deploy/test_geometry_check_queue.py holds the two equal) - and the jobs one instance is
 # worth to the autoscaler, so the checks' instances are said in the demand's own unit.
@@ -140,6 +144,7 @@ log "program: ${PROGRAM#"${REPO_ROOT}/"} (${QUEUE_DEPTH_PROGRAM_BYTES} bytes, sh
 
 export QUEUE_DEPTH_PROGRAM_B64 QD_SA_EMAIL APP_IMAGE QUEUE_NAME QUEUE_NAMES
 export GEOMETRY_QUEUE_NAME GEOMETRY_SLOTS_PER_INSTANCE JOBS_PER_INSTANCE
+export TALK_QUEUE_NAME TALK_SLOTS_PER_INSTANCE
 export QUEUE_DEPTH_SA_EMAIL="${QD_SA_EMAIL}"
 export CLOUDRUN_QUEUE_DEPTH_JOB="${QD_JOB}"
 export VPC_NETWORK="${VPC_NETWORK:-default}"

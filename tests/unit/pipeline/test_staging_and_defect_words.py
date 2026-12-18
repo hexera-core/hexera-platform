@@ -316,12 +316,13 @@ def test_the_refusal_says_where_how_big_and_what_to_do():
     assert reason.startswith("[GEOMETRY_UNSUITABLE] the input surface self-intersects in 2 "
                              "places - first near x=191, y=209, z=-48 mm, within about 3.2 x "
                              "1.5 x 0.8 mm")
-    assert "tube mesh cannot fill it" in reason and "No mesh parameter changes that" in reason
+    assert "tube mesh cannot fill it" in reason and "no setting of it changes that" in reason
+    assert "A mesher that wraps the surface does not need it to be clean" in reason
     assert "self-intersecting-face selection" in reason and "export it again" in reason
     # without a location the sentence still stands, and still gives the way on
     plain = get_spec("vmtk").geometry_unsuitable({"self_intersecting": True})
     assert plain.startswith("[GEOMETRY_UNSUITABLE] the input surface self-intersects: there")
-    assert "Fix the surface where it crosses" in plain
+    assert "fix the surface where it crosses" in plain
 
 
 def test_the_closing_message_keeps_the_whole_refusal_and_blames_the_file_not_cad():

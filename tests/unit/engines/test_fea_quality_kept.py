@@ -26,12 +26,12 @@ def _ws(parent, tmp_path, monkeypatch):  # noqa: F811
     ws.mkdir()
     shutil.copy(parent / "geometry.step", ws / "geometry.step")
     monkeypatch.setattr(MM, "previous_mesh", lambda _ws, job: parent if job == "parent1" else None)
-    monkeypatch.delenv(FLR.SETTING, raising=False)
+    monkeypatch.setenv(FLR.SETTING, "off")                          # on by default now (D20): these test it off
     return ws
 
 
 def test_quality_only_asks_go_local_with_the_setting_off(monkeypatch):
-    monkeypatch.delenv(FLR.SETTING, raising=False)
+    monkeypatch.setenv(FLR.SETTING, "off")
     assert FLR.quality_only([{"kind": "quality"}, {"kind": "quality"}])
     assert not FLR.quality_only([{"kind": "quality"}, {"kind": "finer"}]) and not FLR.quality_only(None)
 

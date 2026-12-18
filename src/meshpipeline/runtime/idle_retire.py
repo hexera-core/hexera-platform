@@ -36,7 +36,7 @@ THE ORDER IS THE SAFETY PROPERTY - a clean drain first:
   3. stop taking work (cancel the consumer on the sizing queue) and confirm the consumer stopped;
   4. wait a moment, then check again that this worker holds nothing - a job that arrived between
      the idle check and the cancel is kept and run here, and the retire is called off - and that
-     the geometry-check and study workers on the same VM are running nothing either;
+     the geometry-check, chat and study workers on the same VM are running nothing either;
   5. read the group again under the lock, and only then remove or recycle this VM.
 Any failure after step 3 resumes taking work. A VM whose removal was accepted but which is still
 running ten minutes later also resumes, so a worker can never sit alive and deaf.
@@ -180,8 +180,8 @@ class WorkerTap(Protocol):
     def taking(self) -> bool: ...        # is it consuming that queue right now?
     def stop_taking(self) -> None: ...
     def resume_taking(self) -> None: ...
-    def neighbour_holding(self) -> int | None: ...  # tasks the geometry + study workers on this VM hold
-    def neighbour_stop_taking(self) -> None: ...    # the geometry + study workers on this VM take no new task
+    def neighbour_holding(self) -> int | None: ...  # tasks the geometry, chat + study workers on this VM hold
+    def neighbour_stop_taking(self) -> None: ...    # the geometry, chat + study workers on this VM take no new task
     def neighbour_resume_taking(self) -> None: ...
 
 
@@ -492,12 +492,12 @@ class IdleRetirer:
                 logger.info("idle self-retire: a job arrived while draining - keeping it, staying")
                 self._idle_since = self._clock()
                 return Action.STAY
-            # The geometry and study workers beside this one go down with the VM, and a check or a
+            # The geometry, chat and study workers beside this one go down with the VM, and a check, a chat turn or a
             # study build they have already taken would be lost with it. Nobody answering is not a
             # reason to stay: a VM with neither, or both too broken to answer, has nothing to finish.
             checks = self._tap.neighbour_holding()
             if checks:
-                logger.info("idle self-retire: the geometry and study workers on this VM hold %d "
+                logger.info("idle self-retire: the geometry, chat and study workers on this VM hold %d "
                             "task(s) - staying", checks)
                 self._backoff(GROUP_RECHECK_SECONDS)
                 return Action.STAY

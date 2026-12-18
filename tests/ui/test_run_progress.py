@@ -63,12 +63,12 @@ def test_the_run_line_follows_the_run_row_by_row(live):
     })()""", timeout=60)
     w = out["waiting"]
     # the wait is said once, as the line itself (S03-10): never again as a note under it
-    assert w["live"] and w["row"] == "engine" and "fleet wakes up" in w["now"] and not w["note"], w
+    assert w["live"] and w["row"] == "repair" and "fleet wakes up" in w["now"] and not w["note"], w
     p = out["planning"]
     # every caption in the one format: "Still <doing> · <elapsed>" when nothing is counted
     assert p["row"] == "design" and re.match(r"^Still designing the mesh · \d", p["now"]), p
     # the engine's facts: the engine, then why
-    assert p["rows"][0] == "done:engine:snappyHexMeshWhy: it did best in our lab on shapes like this one.", p["rows"]
+    assert p["rows"][1] == "done:engine:snappyHexMeshWhy: it did best in our lab on shapes like this one.", p["rows"]
     m = out["meshing"]
     assert m["row"] == "build" and m["step"] in STEPS and re.match(r"^Still [a-z].* · \d", m["now"]), m
     assert any(r.startswith("done:design:Plan: about 2.1M cells, 5 wall layers, finer cells in the wake")
@@ -79,7 +79,8 @@ def test_the_run_line_follows_the_run_row_by_row(live):
     assert re.match(r"^Still reviewing the mesh against your brief · \d", out["reviewing"]["now"]), out["reviewing"]
     d = out["done"]
     assert not d["live"] and d["title"] == "Mesh ready" and out["clock"] == "7 min 12 s"
-    assert all(r.startswith("done:") for r in d["rows"]), d["rows"]
+    assert d["rows"][0] == "skip:repair:No CAD check was run.", d["rows"]        # (no check in these events)
+    assert all(r.startswith("done:") for r in d["rows"][1:]), d["rows"]
     assert_clean(live, "the run box through a whole run")
 
 
@@ -105,7 +106,7 @@ def test_a_rebuild_runs_the_rows_again_and_a_failed_run_stops_where_it_was(live)
     build = next(r for r in s["rows"] if ":build:" in r)
     assert "The last try stopped: the review asked for changes · building it again" in build and "Attempt 2" in build
     # a pinned engine is named by its plain label, never its id
-    assert s["rows"][0] in ("skip:engine:", "done:engine:Cube mesh (even layer along the wall)"), s["rows"]
+    assert s["rows"][1] in ("skip:engine:", "done:engine:Cube mesh (even layer along the wall)"), s["rows"]
     assert any(r.startswith("back:review:") for r in s["rows"]), s["rows"]
     e = out["ended"]
     assert not e["live"] and e["title"] == "Run failed"

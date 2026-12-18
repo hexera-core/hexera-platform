@@ -315,32 +315,65 @@ def tessellate(gmsh, diag: float, *, keep: bool = False) -> tuple[np.ndarray, np
 
 def ray_hits(origins: np.ndarray, dirs: np.ndarray, A: np.ndarray, B: np.ndarray, C: np.ndarray,
              *, eps: float) -> tuple[np.ndarray, np.ndarray]:
-    """Moller-Trumbore, batched: for each ray the nearest hit distance past eps (inf for none) and how many
-    triangles it crosses past eps (for the inside test)."""
+    """Moller-Trumbore, batched: for each ray (unit directions) the nearest hit distance past eps (inf for none) and
+    how many triangles it crosses past eps (for the inside test).
+
+    BY BLOCKS OF NEIGHBOURS (18 Dec: 71 of the 99 s a 255-face part's first reading took were these rays, every ray
+    tested against every triangle): the triangles go into small blocks of near ones, each with a ball round it, and a
+    ray is tested only against the triangles of the blocks whose ball it passes through. The same hits."""
     k = len(origins)
     nearest = np.full(k, np.inf)
     count = np.zeros(k, dtype=np.int64)
     if k == 0 or len(A) == 0:
         return nearest, count
+    order, centre, radius = _ray_blocks(A, B, C)
     e1, e2 = B - A, C - A
-    step = max(1, int(2_000_000 // max(len(A), 1)))
-    for i0 in range(0, k, step):
-        o = origins[i0:i0 + step, None, :]
-        d = dirs[i0:i0 + step, None, :]
-        p = np.cross(d, e2[None, :, :])
-        det = np.einsum("rtk,tk->rt", p, e1)
-        ok = np.abs(det) > 1e-14
-        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
-        s = o - A[None, :, :]
-        u = np.einsum("rtk,rtk->rt", s, p) * inv
-        q = np.cross(s, e1[None, :, :])
-        v = np.einsum("rtk,rtk->rt", d, q) * inv
-        t = np.einsum("tk,rtk->rt", e2, q) * inv
-        hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > eps)
-        tt = np.where(hit, t, np.inf)
-        nearest[i0:i0 + step] = tt.min(axis=1)
-        count[i0:i0 + step] = hit.sum(axis=1)
+    for i0 in range(0, k, _RAYS_AT_ONCE):
+        to = centre[None, :, :] - origins[i0:i0 + _RAYS_AT_ONCE, None, :]
+        along = np.einsum("rbk,rk->rb", to, dirs[i0:i0 + _RAYS_AT_ONCE])
+        # (room for rounding: the distance is a difference of squares)
+        reach = radius + 1e-6 * (radius.max() + float(np.abs(to).max()))
+        rays, blocks = np.nonzero((np.einsum("rbk,rbk->rb", to, to) - along ** 2 <= reach ** 2) & (along >= -reach))
+        for j in range(0, len(rays), _PAIRS_AT_ONCE):
+            at = blocks[j:j + _PAIRS_AT_ONCE, None] * _BLOCK + np.arange(_BLOCK)
+            r, n = np.repeat(rays[j:j + _PAIRS_AT_ONCE], _BLOCK), at.reshape(-1)
+            inside = n < len(order)
+            r, tri = i0 + r[inside], order[n[inside]]
+            d, b, c = dirs[r], e1[tri], e2[tri]
+            p = np.cross(d, c)
+            det = np.einsum("nk,nk->n", p, b)
+            ok = np.abs(det) > 1e-14
+            inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+            s = origins[r] - A[tri]
+            u = np.einsum("nk,nk->n", s, p) * inv
+            q = np.cross(s, b)
+            v = np.einsum("nk,nk->n", d, q) * inv
+            t = np.einsum("nk,nk->n", c, q) * inv
+            hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > eps)
+            np.minimum.at(nearest, r[hit], t[hit])
+            np.add.at(count, r[hit], 1)
     return nearest, count
+
+
+#: ray_hits: triangles in a block, rays tested against the blocks at once, (ray, block) pairs looked into at once
+_BLOCK, _RAYS_AT_ONCE, _PAIRS_AT_ONCE = 16, 128, 20_000
+
+
+def _ray_blocks(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The triangles in an order that keeps near ones together (their centres along a Z-order curve), and the centre
+    and radius of a ball round each block of _BLOCK of them."""
+    mid = (A + B + C) / 3.0
+    lo = mid.min(axis=0)
+    cell = ((mid - lo) / (float((mid - lo).max()) or 1.0) * 1023).astype(np.int64)
+    code = np.zeros(len(mid), dtype=np.int64)
+    for bit in range(10):
+        for axis in range(3):
+            code |= ((cell[:, axis] >> bit) & 1) << (3 * bit + axis)
+    order = np.argsort(code, kind="stable")
+    starts = np.arange(0, len(order), _BLOCK)
+    low = np.minimum.reduceat(np.minimum(np.minimum(A, B), C)[order], starts, axis=0)
+    high = np.maximum.reduceat(np.maximum(np.maximum(A, B), C)[order], starts, axis=0)
+    return order, (low + high) / 2.0, np.linalg.norm(high - low, axis=1) / 2.0
 
 
 def _outward_and_thickness(X, T, part_tris: np.ndarray, samples: np.ndarray, eps: float):

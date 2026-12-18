@@ -544,6 +544,11 @@ class EngineSpec:
     #: on this flow - home_turf.first_pick_either_way): plain words that claim nothing that was not measured. Empty =
     #: a plain sentence built from the fact's own words.
     first_pick_unmeasured_words: str = ""
+    #: THE PURPOSES WHOSE REWORK NEEDS ITS BASE KEPT: on these the engine reworks an area inside the mesh it already
+    #: built, so that mesh must be there and every other command must be the one it was built with. The engineer session
+    #: refuses a rework that breaks this before a rebuild is spent (registry.engines_reworking_a_kept_base). Empty =
+    #: the session checks nothing first; the route itself says why a rework cannot run.
+    reworks_kept_base_for: tuple[str, ...] = ()
 
     def forms_for(self, flow: str) -> tuple[str, ...] | None:
         """The geometry forms this bundle consumes for `flow`, or None when it is not designed
@@ -1078,8 +1083,9 @@ class EngineSpec:
             return ("[GEOMETRY_UNSUITABLE] the input surface self-intersects"
                     + _crossing_words(analysis.get("self_intersection"))
                     + f": there its triangles pass through each other, so it encloses no single "
-                    f"volume and {_label(self.name)} cannot fill it. No mesh parameter changes "
-                    "that. Fix the surface where it crosses - in a mesh tool, delete the crossing "
+                    f"volume and {_label(self.name)} cannot fill it - no setting of it changes that. "
+                    "A mesher that wraps the surface does not need it to be clean. To mesh it on this "
+                    "one, fix the surface where it crosses - in a mesh tool, delete the crossing "
                     "triangles and close the gap (MeshLab's self-intersecting-face selection, "
                     "then Close Holes) - or export it again from the source model.")
         if ic.min_thickness_ratio <= 0:

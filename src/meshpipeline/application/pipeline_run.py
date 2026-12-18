@@ -914,6 +914,9 @@ async def _run_async(req: JobRequest) -> dict:
         # node_engine_select honours it rather than deriving a candidate from the purpose. Placed
         # BEFORE dispute seeding on purpose: a dispute rebuild must use the engine the delivered
         # mesh came from, so the parent's pin wins below.
+        from meshpipeline.engines.fea_review import FEA_PURPOSE
+        _engine_line_held: list[str] = []
+
         async def _announce_engine(name: str) -> None:
             # Execution-scoped: ownership is verified per event, and a refusal propagates - a
             # superseded worker must not keep orchestrating. The graph binding at the bottom of
@@ -921,7 +924,6 @@ async def _run_async(req: JobRequest) -> dict:
             from meshpipeline.application.execution_fence import execution_ownership as _own
             with _own(ownership, session_factory=AsyncSessionLocal):
                 _e = execution_publisher(job_id, "engine_select")
-                await _e.astage(op_id="pinned")
                 # WORD-tmp5: what the engine builds, as the engine row says it on every run
                 from meshpipeline.contracts.display_names import engine_builds as _label
                 try:
@@ -933,7 +935,15 @@ async def _run_async(req: JobRequest) -> dict:
                 # ...and why, in one plain clause (contracts/display_names.MESH_ENGINE_WHY): the engine row's second fact
                 from meshpipeline.contracts.display_names import MESH_ENGINE_WHY as _why_of
                 _why = _why_of.get(str(name or "").strip(), "")
-                await _e.anote(_engine_why or f"Mesh engine: {_shown}" + (f" - {_why}" if _why else ""), op_id="pinned")
+                _line = _engine_why or f"Mesh engine: {_shown}" + (f" - {_why}" if _why else "")
+                # an FEA run's line waits until its model is read: Opus picks a solid's engine as it designs, and
+                # nothing is named before it has (pipeline/engine_select.chosen_while_designing)
+                # (no stage opened either: its step's clock ran beside the repair's, 18 Dec - it opens when it begins)
+                if purpose == FEA_PURPOSE:
+                    _engine_line_held.append(_line)
+                else:
+                    await _e.astage(op_id="pinned")
+                    await _e.anote(_line, op_id="pinned")
 
         # ENG-asks: AN ENGINE THAT CAN SET WHAT THE NOTES ASK. The engine is picked for the user; when the notes the
         # card already read (NOTES-CFD-1: no model call here), or a wall treatment the user chose, ask what that engine
@@ -1086,17 +1096,6 @@ async def _run_async(req: JobRequest) -> dict:
                 with _own_e(ownership, session_factory=AsyncSessionLocal):
                     await execution_publisher(job_id, "engine_select").anote(_model_engine, op_id="pinned:model")
                 _engine_row_said = True
-            else:
-                # AN FEA SOLID IS THE AI MESH ENGINEER'S (engines/fea_driver.driver_for): it picks the mesher and every
-                # setting as it designs, so the engine row says that, never the old route's "Tetrahedral or shell mesh
-                # - it meshes any solid ..." (live run 3, 15 Dec: on a propeller's run box and every reopened view)
-                from meshpipeline.engines import fea_driver as _FD
-                from meshpipeline.engines import fea_engineer as _FE
-                if _FD.driver_for(initial_state) is _FE.drive:
-                    from meshpipeline.application.execution_fence import execution_ownership as _own_e
-                    with _own_e(ownership, session_factory=AsyncSessionLocal):
-                        await execution_publisher(job_id, "engine_select").anote(_FE.ENGINE_LINE, op_id="pinned:model")
-                    _engine_row_said = True
             if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
                 initial_state["fea_shell_elements"] = str(_spec["shell_elements"])
             from meshpipeline.engines import flow_left_out as _FL
@@ -1108,15 +1107,16 @@ async def _run_async(req: JobRequest) -> dict:
                     _materialized = _kept
                     initial_state["geometry"] = _kept.to_state()
 
-        if not _engine_row_said:
-            # ...and with no model read for this session too (live run 4, 16 Dec: "Tetrahedral or shell mesh" on the
-            # propeller's run box and every mesh's Details - the replacement was said only when a model was read)
-            from meshpipeline.engines import fea_driver as _FD2
-            from meshpipeline.engines import fea_engineer as _FE2
-            if _FD2.driver_for(initial_state) is _FE2.drive:
+        if _engine_line_held and not _engine_row_said:
+            # AN FEA SOLID'S ENGINE IS OPUS'S TO PICK as it designs: nothing is named until it has, when its first build
+            # starts (engines/fea_engineer.engine_chosen). Any other FEA run (a shell) has its engine now: said
+            from meshpipeline.pipeline.engine_select import chosen_while_designing
+            if not chosen_while_designing(initial_state):
                 from meshpipeline.application.execution_fence import execution_ownership as _own_e2
                 with _own_e2(ownership, session_factory=AsyncSessionLocal):
-                    await execution_publisher(job_id, "engine_select").anote(_FE2.ENGINE_LINE, op_id="pinned:model")
+                    _e2 = execution_publisher(job_id, "engine_select")
+                    await _e2.astage(op_id="pinned")
+                    await _e2.anote(_engine_line_held[-1], op_id="pinned")
 
         initial_state["repair_directives"] = list(req.repair_directives)
         # THE GOAL, EXACTLY AS `repair_directives` TRAVELS. Validated at the request; re-read by

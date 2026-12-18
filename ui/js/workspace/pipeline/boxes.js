@@ -3,7 +3,8 @@
 // Boundaries: pure. The table below only says WHERE a fact is drawn; it decides nothing about the mesh. A step or a
 //             setting the table does not know still lands somewhere: an unknown step gets a box of its own, an unknown
 //             setting goes to the box of the engine that used it (Volume & layers). The six house boxes are always
-//             there, in order; getting a machine ready is part of bringing the CAD in, not a box of its own.
+//             there, in order; getting a machine ready is part of bringing the CAD in, not a box of its own. A CAD repair
+//             the user chose is a box of its own between the part and its mesh; with none, no such box is there.
 
 export const BOXES = [
   { id: "cad", name: "CAD in" },
@@ -59,13 +60,14 @@ function settingKeys(build, fields) {
 /** The boxes for one build: [{id, name, steps:[{name, seconds, reused}], settings:[{key, value}], checks:[Check],
  *  outputs:[Output], seconds, reused, engine}] in pipeline order: the six house boxes, and a box for each step the
  *  table does not know. A build with nothing recorded has no boxes. */
-export function placeBuild(build, { fields = [], outputs = [] } = {}) {
+export function placeBuild(build, { fields = [], outputs = [], repair = null } = {}) {
   const byId = new Map(BOXES.map((b, i) => [b.id, { ...b, at: i, steps: [], settings: [], checks: [], outputs: [] }]));
   const extra = [];
   let lastAt = -1;
   for (const s of (build && Array.isArray(build.steps) ? build.steps : [])) {
     if (!s || !s.name) continue;
     const id = stepBox(s.name);
+    if (repair && /repair|heal/i.test(s.name)) continue;      // the repair's own box says it, from its own record
     if (id) {
       byId.get(id).steps.push(s);
       lastAt = Math.max(lastAt, byId.get(id).at);
@@ -83,8 +85,16 @@ export function placeBuild(build, { fields = [], outputs = [] } = {}) {
   if (build && build.engine) byId.get("volume").engine = build.engine;
 
   const all = [...byId.values(), ...extra].sort((a, b) => a.at - b.at);
-  if (!all.some((b) => b.steps.length || b.settings.length || b.checks.length || b.outputs.length)) return [];
-  return all.map((b) => {
+  const has = (b) => b.steps.length || b.settings.length || b.checks.length || b.outputs.length;
+  if (!all.some(has) && !repair) return [];
+  const placed = !repair ? all : all.flatMap((b) => {
+    // the repair is this build's check and clean-up of the CAD: the empty house box does not stand beside it, and a
+    // build that only repaired the CAD has no mesh boxes at all
+    if (b.id === "cad") return [b, { steps: [], settings: [], checks: [], outputs: [], ...repair }];
+    return has(b) || (!repair.only && b.id !== "clean") ? [b] : [];
+  });
+  return placed.map((b) => {
+    if (b.id === "repair") return b;
     const secs = b.steps.reduce((t, s) => t + (Number(s.seconds) || 0), 0);
     const reused = b.steps.length > 0 && b.steps.every((s) => s.reused);
     return { ...b, seconds: secs, reused };
@@ -125,4 +135,18 @@ export function meets(v, op, limit) {
     case "==": return v === limit;
     default: return true;
   }
+}
+
+/** The boxes of a run as it happens: the uploaded part, the repair when there is one, then the run box's own steps, in
+ *  its order, with its words and its times (live_run.js). `repair` is the repair's box (repair_box.js) or null. */
+export function liveBoxes(run, { repair = null, file = "" } = {}) {
+  const blank = { steps: [], settings: [], checks: [], outputs: [], live: true, kv: [], problems: [] };
+  // with no repair in this run, the time its part is made ready is the part's own
+  const prep = !repair && run.repair && run.repair.state !== "todo" ? run.repair : null;
+  const cad = { ...blank, id: "cad", name: "CAD in", file, state: prep && prep.state === "active" ? "active" : "done",
+                time: prep ? prep.time : "", doing: prep ? prep.doing : "", moving: !!(prep && prep.moving),
+                note: "Your uploaded part." };
+  return [cad, ...(repair ? [{ ...blank, ...repair }] : []),
+    ...run.steps.map((s) => ({ ...blank, id: `run:${s.key}`, name: s.title, state: s.state, time: s.time, doing: s.doing,
+                               moving: s.moving, pct: s.pct, facts: s.facts, sub: s.steps }))];
 }

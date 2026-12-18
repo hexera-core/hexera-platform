@@ -325,7 +325,12 @@ def start_scout(session_id: str, owner_id: str, *, source: dict, interpretation:
     so a worker that finishes first is never overwritten by a "pending" nothing would replace.
     A scout nobody will run is marked failed, never left pending. True when it was queued;
     never raises, because the upload (or the retry) stands whatever the queue does."""
+    from meshpipeline.application.engineer_part import queue_preread
     from meshpipeline.contracts.geometry_check import enqueue_scout
+
+    # THE ENGINEER'S READING STARTS NOW TOO, beside the check and for every file (Areen, 18 Dec): the chat answers
+    # without it until it lands (application/engineer_part)
+    queue_preread(session_id, owner_id, source, (interpretation or {}).get("scale_to_metres"))
 
     # THE SAME BYTES, CHECKED BEFORE BY THE SAME OWNER (application/geometry_reuse): the check is answered
     # at once from the earlier one and nothing is queued - a re-upload never waits behind other checks
@@ -337,6 +342,7 @@ def start_scout(session_id: str, owner_id: str, *, source: dict, interpretation:
             write_status(session_id, STATUS_SCOUTED, **reused)
             logger.info("geometry check answered from an earlier check of the same file (from the %s) - "
                         "session_id=%s", where, session_id)
+            queue_preread(session_id, owner_id, source)      # (no scout runs whose end would: the unit is known now)
             return True
     except Exception as exc:  # noqa: BLE001 - checked as usual
         logger.info("geometry check: no earlier check reused (%s) - session_id=%s", type(exc).__name__, session_id)
@@ -560,9 +566,9 @@ def _run_scout(session_id: str, owner_id: str, source: dict, interpretation: dic
         early = keep_early_face_map(session_id, stored, interpretation)
         remember_scout(session_id, owner_id, {**{k: v for k, v in stored.items() if k not in _STAMPED_KEYS},
                                               EARLY_FACES: early}, interpretation)
-    if stored.get("status") == STATUS_SCOUTED and not stored.get("preview"):
-        # THE ENGINEER READS THE PART NOW (17 Dec): queued before the look below, so a question asked once the check is
-        # shown is answered without the part's first reading (application/engineer_part.queue_preread; never fatal)
+    if not stored.get("preview"):
+        # THE ENGINEER'S READING began at the upload: whatever it waited on the check for (the unit of a file that states
+        # none, the check's own skin of a file it could not open) is there now (never fatal)
         from meshpipeline.application.engineer_part import queue_preread
 
         queue_preread(session_id, owner_id, source)
@@ -3293,6 +3299,18 @@ def fea_measurements(stored: dict, facts: dict, interpretation: dict | None, ear
     return record
 
 
+def walls_missing(session_id: str) -> bool:
+    """Whether the session's ready check has no FEA measurement (measure_if_missing would make it). Never raises."""
+    from meshpipeline.cad.fea_measure import FACT_KEY
+    try:
+        stored = read_check(session_id) or {}
+        facts = dict(stored.get("facts") or {})
+        return bool(stored.get("status") == STATUS_READY and stored.get("source") and FACT_KEY not in facts
+                    and not _is_thermal(facts))
+    except Exception:  # noqa: BLE001 - no check to read: nothing to add
+        return False
+
+
 def measure_if_missing(session_id: str, owner_id: str = "") -> bool:
     """THE FEA MEASUREMENT OF A CHECK NAMED BEFORE THE PART WAS FEA (live run 4, 16 Dec: a propeller uploaded before
     any words was checked and named with no purpose, so its walls were never measured and the FEA panel had no
@@ -3304,10 +3322,9 @@ def measure_if_missing(session_id: str, owner_id: str = "") -> bool:
     except Exception:  # noqa: BLE001 - no check to read: nothing to add
         return False
     try:
-        facts = dict((stored or {}).get("facts") or {})
-        if not stored or stored.get("status") != STATUS_READY or FACT_KEY in facts or _is_thermal(facts) \
-                or not stored.get("source"):
+        if not stored or not walls_missing(session_id):
             return False
+        facts = dict(stored.get("facts") or {})
         record = fea_measurements(stored, facts, _facts_interpretation(stored, facts), owner_id=owner_id)
         current = read_check(session_id)
         now = dict((current or {}).get("facts") or {})

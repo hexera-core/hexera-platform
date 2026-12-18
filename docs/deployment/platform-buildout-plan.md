@@ -268,10 +268,11 @@ recorded).
   concurrency setting. `CELERY_WORKER_CONCURRENCY=3` is a single number for both today.
   *Since 2026-09-28:* the geometry check - the scout that draws an upload and the naming that
   follows - has its own `geometry_checks` queue, drained on every worker from a slot the simulation
-  queue cannot take (`docker-compose.yml` `worker-geometry`, `deploy/gcp/worker/startup.sh`). The
+  queue cannot take (`docker-compose.yml` `worker-geometry`, `deploy/gcp/worker/startup.sh`). *Since 2026-12-18*
+  the engineer's chat turns have theirs, `engineer_talk`, the same way (128 at once an instance, and the next instance is asked for at half of them). The
   mesh/agent split above is still open.
 - **A queue-depth signal per queue**, which item 6 needs to scale on. The publisher writes one
-  series per queue under the `task_id` label (`simulation_jobs` and `geometry_checks`); the
+  series per queue under the `task_id` label (`simulation_jobs`, `geometry_checks` and `engineer_talk`); the
   autoscaler reads the simulation series alone.
 - **First real mesh job execution.** Everything about the Cloud Run job path is untested in
   the live project. Until one runs end to end, the architecture is a design, not a fact.

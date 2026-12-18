@@ -16,7 +16,7 @@ import pytest
 
 pytestmark = pytest.mark.ui
 
-SECTIONS = ["Choosing the engine", "Designing the mesh", "Creating the mesh", "Reviewing the mesh"]
+SECTIONS = ["Checking your CAD", "Choosing the engine", "Designing the mesh", "Creating the mesh", "Reviewing the mesh"]
 STEPS = ["Getting the machine ready", "Meshing the surface", "Filling the volume", "Boundary layers",
          "Improving the elements", "Improving the cells"]
 CAPTION = re.compile(r"^(?:[A-Z][^·]* · [\d.,]+[kM]? of (?:about )?[\d.,]+[kM]? [a-z ]+ · \d[\w ]*"
@@ -227,6 +227,7 @@ SETUP = """
     heads: txt('.proc .rr-try-h'), why: txt('.proc .rr-try-why'),
     engine: txt('.proc [data-row=engine] .rr-facts li:not(.rr-count)'),
     design: txt('.proc [data-row=design] .rr-facts li:not(.rr-count)'),
+    cad: txt('.proc [data-row=repair] .rr-said li:not(.rr-count), .proc [data-row=repair] .rr-said .rr-line'),
     review: txt('.proc [data-row=review] .rr-nums li'),
     noted: txt('.proc [data-row=review] .rr-rv li:not(.rr-count)'),
     notedBeforePics: (() => { const h = [...document.querySelectorAll('.proc [data-row=review] .rr-sub')]
@@ -300,7 +301,8 @@ def test_a_route_runs_in_the_one_format(live, route):
                                                       and has_layers), (route, end["steps"])
     # the same kinds of facts in every finished section
     assert 2 <= len(end["engine"]) <= 4 and end["engine"][0].startswith(("CAD-fitted", "Cube mesh", "Tetrahedral")), end
-    assert end["engine"][1].startswith("Why: ") and end["engine"][2].startswith("CAD check: "), end["engine"]
+    assert end["engine"][1].startswith("Why: ") and not any("CAD check" in t for t in end["engine"]), end["engine"]
+    assert end["cad"], route        # the CAD check's result, in its own row
     assert 2 <= len(end["design"]) <= 4, (route, end["design"])
     assert any(re.search(r"planned|up to", d) for d in end["design"]), (route, end["design"])
     assert end["verdict"] == ["Passed with notes" if ROUTES[route].get("outcome") else "Passed"], end["verdict"]

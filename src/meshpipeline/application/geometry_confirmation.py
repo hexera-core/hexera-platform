@@ -1057,10 +1057,11 @@ def said_flow_held(flow: str | None, openings, stored_check: dict | None, messag
 
 
 #: INS-7: an internal-flow part with no way through whose surface is open or in loose pieces is
-#: told it needs CAD repair, never offered flow around it (a broken surface is no part to flow
+#: told what is open and the way on (a closed version), never offered flow around it (a broken surface is no part to flow
 #: round either). The repair stage closes it; this stage only says what it found.
 CAD_REPAIR_MESSAGE = ("This part's surface is not closed in one piece ({what}), so the space the fluid "
-                      "fills cannot be found. It needs CAD repair first.")
+                      "fills cannot be found. To go on, upload a version with those gaps closed and the "
+                      "pieces joined: it is checked again as soon as it arrives.")
 
 
 def needs_cad_repair(surface: dict | None) -> str:

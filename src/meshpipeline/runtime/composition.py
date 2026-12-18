@@ -76,9 +76,18 @@ def _enqueue_part_words(**kwargs) -> None:
 
 def _enqueue_engineer_talk(**kwargs) -> None:
     from meshpipeline.adapters.pipeline_execution.celery import engineer_talk
+    from meshpipeline.adapters.pipeline_execution.talk_order import join, talk_task_id
+    session_id, key = str(kwargs.get("session_id") or ""), str(kwargs.get("key") or "")
+    # its place among this conversation's own messages, taken before a worker can see it (talk_order)
+    join(session_id, key)
     # one task per message (its key): the same message queued twice runs once
     engineer_talk.apply_async(kwargs=kwargs,
-                              task_id=f"engineer-talk-{kwargs.get('session_id', '')}-{kwargs.get('key', '')}")
+                              task_id=talk_task_id(session_id, key))
+
+
+def _enqueue_wall_measure(**kwargs) -> None:
+    from meshpipeline.adapters.pipeline_execution.celery import measure_walls
+    measure_walls.apply_async(kwargs=kwargs, task_id=f"measure-walls-{kwargs.get('session_id', '')}")
 
 
 def _enqueue_engineer_preread(**kwargs) -> None:
@@ -197,6 +206,7 @@ def install_adapters() -> None:
     geometry_check.set_shell_check_enqueuer(_enqueue_shell_check)
     geometry_check.set_engineer_talk_enqueuer(_enqueue_engineer_talk)
     geometry_check.set_engineer_preread_enqueuer(_enqueue_engineer_preread)
+    geometry_check.set_wall_measure_enqueuer(_enqueue_wall_measure)
     # TIME-21: a big FEA sizing on a VM of its own (the big-machine route), and the watch that brings it back
     from meshpipeline.adapters.mesh_execution.fea_sizing_vm import VmSizing
     from meshpipeline.contracts import fea_sizing_remote

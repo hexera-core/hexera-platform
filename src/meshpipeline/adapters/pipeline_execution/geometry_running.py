@@ -5,8 +5,9 @@
 # Redis error is swallowed), and it decides nothing about scaling: deploy/gcp/worker/queue_depth_publisher.py
 # counts the keys, and the autoscaler sizes the fleet on what it publishes.
 # Collaborates with: adapters/pipeline_execution/celery.py (wraps the two geometry tasks), the publisher
-# (RUNNING_CHECK_KEY_TEMPLATE is restated there; tests/unit/deploy/test_geometry_check_queue.py holds the two
-# together), application/geometry_check.queue_position (reads the same keys for the console's line).
+# (RUNNING_CHECK_KEY_TEMPLATE and RUNNING_TALK_KEY_TEMPLATE are restated there; tests/unit/deploy/
+# test_geometry_check_queue.py holds them together), application/geometry_check.queue_position (reads the same
+# keys for the console's line).
 """RUNNING GEOMETRY CHECKS.
 
 Shared dev, 1 Nov: two checks ran at a time on the one worker (two slots), and the autoscaler never heard
@@ -30,17 +31,20 @@ logger = logging.getLogger(__name__)
 
 #: `<REDIS_KEY_PREFIX>fleet:geometry-running:<task id>` - restated in the publisher, which may import nothing.
 RUNNING_CHECK_KEY_TEMPLATE = "fleet:geometry-running:{task_id}"
+#: The same mark for a running chat turn (worker.tasks.engineer_talk), counted apart: a turn takes a slot of the
+#: talk container, never one of the two check slots.
+RUNNING_TALK_KEY_TEMPLATE = "fleet:talk-running:{task_id}"
 RUNNING_TTL_S = 90
 RUNNING_REFRESH_S = 30.0
 
 
-def running_key(prefix: str, task_id: str) -> str:
-    return prefix + RUNNING_CHECK_KEY_TEMPLATE.format(task_id=task_id)
+def running_key(prefix: str, task_id: str, template: str = RUNNING_CHECK_KEY_TEMPLATE) -> str:
+    return prefix + template.format(task_id=task_id)
 
 
-def running_pattern(prefix: str) -> str:
+def running_pattern(prefix: str, template: str = RUNNING_CHECK_KEY_TEMPLATE) -> str:
     escaped = "".join("\\" + ch if ch in "*?[]\\" else ch for ch in prefix)
-    return escaped + RUNNING_CHECK_KEY_TEMPLATE.format(task_id="*")
+    return escaped + template.format(task_id="*")
 
 
 def _default_client() -> Any:
@@ -58,10 +62,11 @@ def _prefix() -> str:
 
 @contextlib.contextmanager
 def running(task_id: str, *, client_factory: Callable[[], Any] | None = None,
-            prefix: str | None = None) -> Iterator[None]:
-    """Mark `task_id` as a running geometry check for the duration of the block. Never raises."""
+            prefix: str | None = None, template: str = RUNNING_CHECK_KEY_TEMPLATE) -> Iterator[None]:
+    """Mark `task_id` as running for the duration of the block: a geometry check, or what `template` says. Never
+    raises."""
     stop = threading.Event()
-    key = running_key(_prefix() if prefix is None else prefix, str(task_id or "unnamed"))
+    key = running_key(_prefix() if prefix is None else prefix, str(task_id or "unnamed"), template)
     client = None
     try:
         client = (client_factory or _default_client)()
@@ -140,5 +145,5 @@ def waiting(*, client_factory: Callable[[], Any] | None = None, prefix: str | No
         return 0
 
 
-__all__ = ["QUEUE", "waiting", "RUNNING_CHECK_KEY_TEMPLATE", "queue_state", "RUNNING_REFRESH_S", "RUNNING_TTL_S", "count_running", "running",
+__all__ = ["QUEUE", "waiting", "RUNNING_CHECK_KEY_TEMPLATE", "RUNNING_TALK_KEY_TEMPLATE", "queue_state", "RUNNING_REFRESH_S", "RUNNING_TTL_S", "count_running", "running",
            "running_key", "running_pattern"]

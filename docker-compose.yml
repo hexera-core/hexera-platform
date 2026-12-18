@@ -312,6 +312,48 @@ services:
           memory: 8G
           pids: 2048
 
+  # Worker (the chat) - one turn of the engineer's chat per task, on the `engineer_talk` queue: the same image as the
+  # geometry worker, because the engineer reads and looks at the part. A queue and slots of its own, so a message
+  # never waits behind an upload's check; eight of them, because a turn mostly waits on the model.
+  worker-talk:
+    build:
+      context: .
+      target: pipeline
+      args: *app-build-args
+    entrypoint: ["/srv/worker_entrypoint.sh"]
+    command: >
+      celery -A meshpipeline.runtime.celery_worker worker
+      --queues engineer_talk
+      --pool threads --concurrency 128 --prefetch-multiplier 1
+      --loglevel info
+      --hostname talk@%h
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    env_file:
+      - .env
+    environment:
+      <<: *app_env
+      # Software rendering for the pictures it looks at, as the geometry worker.
+      NVIDIA_VISIBLE_DEVICES: none
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prom_multiproc
+    volumes:
+      - workspace_data:/srv/workspaces
+      - ./data:/srv/data
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 8G
+          pids: 4096
+
   # Celery Beat - periodic task scheduler (exactly one instance)
   # NEVER scale this service to >1 replica - duplicate Beat instances
   # would submit duplicate periodic tasks (double cleanup, double requeue).

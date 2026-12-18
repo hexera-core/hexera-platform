@@ -34,7 +34,8 @@
 # re-run once by the reaper.
 #
 # EVERY CONTAINER, AT ONCE. The geometry-check worker only ever holds seconds of work, so it gets a
-# shorter budget, and stopping it in parallel costs the simulation worker nothing. The study worker
+# shorter budget, and stopping it in parallel costs the simulation worker nothing. The chat worker gets
+# the same one: a turn cut short is not acknowledged, so the queue hands it to another VM. The study worker
 # gets the same short budget: a study turn is never handed back (the study reaps a lost one), so
 # waiting longer for it would buy nothing.
 #
@@ -59,5 +60,6 @@ GEOMETRY_STOP_TIMEOUT="$(md geometry-stop-timeout || true)"
 
 docker stop --time "${WORKER_STOP_TIMEOUT}" hexera-worker &
 docker stop --time "${GEOMETRY_STOP_TIMEOUT}" hexera-geometry-worker &
+docker stop --time "${GEOMETRY_STOP_TIMEOUT}" hexera-talk-worker &
 docker stop --time "${GEOMETRY_STOP_TIMEOUT}" hexera-study-worker &
 wait

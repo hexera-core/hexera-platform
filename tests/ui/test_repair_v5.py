@@ -149,7 +149,9 @@ def test_the_repair_lane_reads_in_plain_words_with_a_count(live):
       seen.cursor = cur;
       return seen;
     })()""", timeout=60)
-    assert out["checking"]["name"] == "Repairing your CAD" and out["checking"]["first"]
+    # the check and the repair are one row: it is called a repair once there is something to repair
+    assert out["checking"]["name"] == "Checking your CAD" and out["checking"]["first"]
+    assert out["found"]["name"] == "Repairing your CAD"
     # the one caption format under the one bar: "Still <doing> · <elapsed>", or "<doing> · n of total · <elapsed>"
     assert re.match(r"^Still checking your CAD · \d", out["checking"]["live"]), out["checking"]
     assert out["found"]["said"] == ["Found 12 problems to fix"]
@@ -287,7 +289,7 @@ def test_a_mesh_only_run_has_no_repair_lane_and_a_repair_only_run_has_only_it(li
               rows: [...shown.querySelectorAll('.tl-node')].filter(n => !n.hidden).map(n => n.querySelector('.nm').textContent),
               title: shown.querySelector('.proc-title').textContent, mark: lane().mark};
     })()""", timeout=60)
-    assert out["noLane"] and out["meshOnly"] == 4
+    assert out["noLane"] and out["meshOnly"] == 5        # (the CAD check is a row of every run)
     assert out["rows"] == ["Repairing your CAD"], out
     assert out["title"] == "Repair finished" and "done" in out["mark"]
 

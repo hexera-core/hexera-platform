@@ -22,14 +22,15 @@ def _env_line(name: str) -> str:
 
 def test_production_releases_enable_core_repair_and_review_by_default():
     assert (
-        f"CAD_REPAIR_ENABLED: ${{{{ ({PROD} || {SHARED_DEV} || inputs.cad_repair) && 'true' || '' }}}}"
+        f"CAD_REPAIR_ENABLED: ${{{{ ({PROD} || {SHARED_DEV} || inputs.cad_repair)"
+        " && 'true' || 'false' }}"
         in WORKFLOW
     )
     assert (
         "CAD_REPAIR_REVIEW_ENABLED: "
         f"${{{{ {PROD} && 'true' || "
         "inputs.cad_repair && (inputs.cad_repair_review && 'true' || 'false') || "
-        f"{SHARED_DEV} && 'true' || '' }}}}"
+        f"{SHARED_DEV} && 'true' || 'false' }}}}"
         in WORKFLOW
     )
 
