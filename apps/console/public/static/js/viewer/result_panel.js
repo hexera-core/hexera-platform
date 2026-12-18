@@ -298,6 +298,12 @@ export function meshLine(surf = {}) {
   return out.join(" · ");
 }
 
+/** A repair that changed nothing, said once as a fact under the mesh's numbers ("Repair: nothing needed"), in place of
+ *  a Repair tab with nothing in it (Areen, dev, 18 Dec). `text` is the whole line; "" says nothing. */
+export function repairNoteHtml(job, text) {
+  return text ? `<p class="rp-repair" id="rp-repair-${attr(job)}">${esc(text)}</p>` : "";
+}
+
 export function keyNumbersHtml(list) {
   if (!list.length) return "";
   return `<dl class="rp-keys">${list.map((x) => `<div${x.bad ? ' class="bad"' : ""}><dt>${esc(x.k)}</dt>`

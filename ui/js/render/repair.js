@@ -10,7 +10,7 @@ import { repairOf } from "../realtime/stream.js";
 import { esc, fmtBytes } from "../core/format.js";
 import { LEGEND, flagLines, headlineOf, repairFiles, repairKeyNumbers, reviewThresholdMm, reviewWords, summaryParagraph,
   traceRows, traceSentence } from "../core/repair_words.js";
-import { keyNumbersHtml, verdictHtml } from "../viewer/result_panel.js";
+import { keyNumbersHtml, repairNoteHtml, verdictHtml } from "../viewer/result_panel.js";
 import { bindFreshDownloads, downloadAttrs } from "./download.js";
 
 /* WHY THIS IS NOT PART OF THE VIEWER. The viewer is the mesh's surface, and it only opens on
@@ -197,9 +197,49 @@ async function surfacesFor(job, data) {
  * result and takes the stage the way a delivered mesh does; beside a mesh it sits in the conversation, under the
  * run. Idempotent in the job id. Returns the element.
  */
+/* THE REPAIR VIEW'S OWN LAYOUT (ws_repair.css), loaded once with the view: theme.css's .rr-* rules stay as they are */
+function repairCss() {
+  if (typeof document === "undefined") return;
+  const href = new URL("/static/css/ws_repair.css", document.baseURI).href;
+  if ([...document.querySelectorAll("link[rel=stylesheet]")].some((l) => l.href === href)) return;
+  const link = document.createElement("link");
+  link.rel = "stylesheet"; link.href = href;
+  document.head.appendChild(link);
+}
+
+/** What to say, beside a delivered mesh, for a repair that changed nothing - "" when it changed the part (or may yet:
+ *  one waiting for review, or not applied, still has a part to look at) or when it found problems it left, whose pins
+ *  are worth a look. Only the record's own words decide: the outcome and the choice. */
+export function nothingChangedWords(r) {
+  const res = r || {};
+  if (res.choice === "off") return "Repair: skipped";
+  if (res.outcome === "unchanged" && !(res.problems || []).length && !res.waiting_for_review) return "Repair: nothing needed";
+  return "";
+}
+
+/* the line goes under the mesh's numbers, in the panel's Mesh section, once that section is drawn */
+function sayNothingChanged(job, meshBox, text) {
+  const put = () => {
+    if (document.getElementById("rp-repair-" + job)) return true;
+    const sec = meshBox.querySelector(".rp-mesh");
+    if (!sec) return false;
+    sec.insertAdjacentHTML("beforeend", repairNoteHtml(job, text));
+    return true;
+  };
+  if (put()) return;
+  const mo = new MutationObserver(() => { if (put() || !meshBox.isConnected) mo.disconnect(); });
+  mo.observe(meshBox, { childList: true, subtree: true });
+  setTimeout(() => mo.disconnect(), 60000);
+}
+
 export function openRepairResult(job, anchorEl, data, { takeover = false, mount = null, tabWith = null, read = getJob } = {}) {
   const existing = document.getElementById("repair-" + job);
   if (existing) return existing;
+  repairCss();
+  // A REPAIR THAT CHANGED NOTHING IS NO TAB (Areen, dev, 18 Dec: a "Repair" tab whose view said "Nothing was changed,
+  // so there is no repaired part to show"): beside a mesh it is one plain line in the result panel instead
+  const nothing = tabWith && tabWith.parentNode ? nothingChangedWords(data && data.repair) : "";
+  if (nothing) { sayNothingChanged(job, tabWith, nothing); return null; }
   const box = document.createElement("div");
   box.className = "viewer rr-result";
   box.id = "repair-" + job;

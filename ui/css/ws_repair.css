@@ -1,0 +1,26 @@
+/* Responsibility: The Repair view beside a delivered mesh, laid out as the 3D view is: its controls kept in the open
+   gap between the chat and the result panel (--rf-l / --rf-r, css/refit.css), the switches in a row at the top, the
+   pin colours and the hint in one column at the foot - nothing on top of anything else - and the "Repair: nothing
+   needed" line in the result panel.
+   Boundaries: loaded by render/repair.js; every rule is scoped to the repair result (.viewer.rr-result) or that one
+   line. theme.css keeps its own .rr-* / .rpv-* look (glass, inks); only positions are set here. Theme tokens only. */
+
+/* the two switches, each with its reason under it: one row in the gap's top-left corner */
+.viewer.rr-result .rpv-ctl{left:calc(var(--rf-l,0px) + 12px);top:12px;
+  max-width:calc(100% - var(--rf-l,0px) - var(--rf-r,0px) - 24px)}
+
+/* the pin colours and the hint: a column at the gap's foot, the hint under the colours */
+.viewer.rr-result .rpv-foot{position:absolute;z-index:9;left:calc(var(--rf-l,0px) + 12px);bottom:12px;
+  max-width:calc(100% - var(--rf-l,0px) - var(--rf-r,0px) - 24px);display:flex;flex-direction:column;
+  align-items:flex-start;gap:8px;pointer-events:none}
+.viewer.rr-result .rpv-foot>.rpv-legend,
+.viewer.rr-result .rpv-foot>.v-hint.rpv-hint{position:static;inset:auto;max-width:100%;transform:none}
+.viewer.rr-result .rpv-foot>.rpv-legend{flex-wrap:wrap;row-gap:4px}
+.viewer.rr-result .rpv-foot>.rpv-legend[hidden]{display:none}
+
+/* the "how far faces moved" scale: beside the panel, under the switches' row, as the 3D view's legend sits */
+.viewer.rr-result .v-legend.rpv-dev{top:auto;right:calc(var(--rf-r,0px) + 12px);bottom:12px;left:auto;
+  max-height:calc(100% - 120px)}
+
+/* a repair that changed nothing: one plain line under the mesh's numbers */
+.v-bar .rp-repair{margin:8px 0 0;font:var(--fs-sm)/1.5 var(--sans);color:var(--text-muted)}
