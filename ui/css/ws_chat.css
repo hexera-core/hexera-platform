@@ -4,7 +4,7 @@
    150-200 ms ease-out, none under prefers-reduced-motion. */
 
 /* ------------------------------------------------------------------ the card */
-.im-card .wsx-card{max-width:min(460px,100%);border:1px solid var(--border);border-radius:var(--r-md);
+.im-card .wsx-card{width:min(420px,100%);box-sizing:border-box;border:1px solid var(--border);border-radius:var(--r-md);
   background:var(--surface-1);padding:10px 12px 8px;animation:wsx-in .18s ease-out both}
 .wsx-title{display:flex;align-items:baseline;gap:8px;min-width:0;margin-bottom:6px;
   font-family:var(--mono);font-size:var(--fs-xs);letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)}
@@ -70,10 +70,12 @@ button.wsx-more:hover{color:var(--text-muted)}
 .wsx-ctl-btn:hover:not(:disabled){background:var(--hover);border-color:var(--border-bright)}
 .wsx-ctl-btn:disabled{color:var(--text-faint);cursor:default}
 .wsx-ctl-btn svg{width:14px;height:14px;fill:currentColor}
-.wsx-queued{opacity:.5;position:relative}
+.wsx-queued{opacity:.5}
+.wsx-queued:hover,.wsx-queued:focus-within{opacity:.8}
 .wsx-queued .wsx-wait{font-weight:400;color:var(--text-faint)}
-.wsx-unqueue{position:absolute;top:0;right:0;width:22px;height:22px;border:0;background:none;color:var(--text-faint);
-  font-size:16px;line-height:1;cursor:pointer;border-radius:var(--radius-tight)}
+.wsx-unqueue{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;
+  margin-left:6px;padding:0;border:0;background:none;color:var(--text-faint);font-size:15px;line-height:1;cursor:pointer;
+  border-radius:var(--radius-tight)}
 .wsx-unqueue:hover{color:var(--text)}
 
 @keyframes wsx-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}

@@ -129,6 +129,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/chat/history/{session_id}"),
         ("POST", "/api/v1/chat/message"),
         ("GET", "/api/v1/chat/engineer/{session_id}/{key}"),  # the console polls the AI mesh engineer's reply
+        ("POST", "/api/v1/chat/engineer/{session_id}/stop"),  # the workspace chat's Stop
         ("POST", "/api/v1/chat/notes"),          # the console's notes box, kept word for word
         ("DELETE", "/api/v1/chat/notes/{session_id}/{note_id}"),  # PLAN-fea-46: Undo of an offer pressed
         ("POST", "/api/v1/chat/attachments"),    # a picture or text file attached in either box (NOTE-16)

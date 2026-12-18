@@ -47,9 +47,9 @@ export function mountControls(deps) {
     if (!col) return;
     const el = document.createElement("div");
     el.className = "im user wsx-queued";
-    el.innerHTML = `<div class="who">You <span class="wsx-wait">· sends when Opus finishes</span></div>`
-      + `<div class="bub">${esc(item.text)}</div>`
-      + `<button type="button" class="wsx-unqueue" aria-label="Don't send this">×</button>`;
+    el.innerHTML = `<div class="who">You <span class="wsx-wait">· sends when Opus finishes</span>`
+      + `<button type="button" class="wsx-unqueue" aria-label="Don't send this" title="Don't send this">×</button></div>`
+      + `<div class="bub">${esc(item.text)}</div>`;
     el.querySelector(".wsx-unqueue").addEventListener("click", () => {
       const i = queue.indexOf(item);
       if (i >= 0) queue.splice(i, 1);

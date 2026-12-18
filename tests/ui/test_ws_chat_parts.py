@@ -60,6 +60,8 @@ CHAT = """(() => {
   };
   const inp = document.getElementById('chat-input'); inp.disabled = false;
   document.getElementById('send-btn').disabled = false;
+  // (the page's own chat package mounted its controls on the real chat; these parts tests drive their own)
+  document.querySelectorAll('.wsx-ctl').forEach((e) => e.remove());
   window.__CHAT = c;
   window.__CTL = __X.ct.mountControls({chat: c, getContext: () => ({build: 6}), currentPart: () => ({sid: 's'}),
     stopStudy: () => Promise.resolve({ok: true}), input: () => inp, list: () => document.getElementById('cc')});
@@ -122,7 +124,7 @@ def test_three_steps_show_and_more_fold_into_one_line_that_opens(live):
       __X.sl.drawSteps(b, ['again']);   // once only
       const f = b.querySelector('details.wsx-fold');
       const before = f.open;
-      const shown = (el) => [...el.querySelectorAll('.wsx-step')].filter((s) => s.offsetParent !== null).length;
+      const shown = (el) => [...el.querySelectorAll('.wsx-step')].filter((s) => s.checkVisibility()).length;
       return {a: shown(a), aFold: !!a.querySelector('details'), summary: f.querySelector('summary').textContent,
               before, bShown: shown(b), stepsAboveWords: b.querySelector('.wsx-steps').nextElementSibling.className,
               count: b.querySelectorAll('.wsx-steps').length};
@@ -132,7 +134,7 @@ def test_three_steps_show_and_more_fold_into_one_line_that_opens(live):
     assert got["stepsAboveWords"] == "txt md" and got["count"] == 1
     live.evaluate("document.querySelectorAll('details.wsx-fold summary')[0].click()")
     assert live.evaluate("[...document.querySelectorAll('details.wsx-fold .wsx-step')]"
-                         ".filter((s) => s.offsetParent !== null).length") == 5
+                         ".filter((s) => s.checkVisibility()).length") == 5
 
 
 def test_the_answer_and_the_about_line_are_said_in_words(live):
