@@ -24,7 +24,7 @@ from meshpipeline.engineer import ws_registry as WR  # noqa: E402
 from meshpipeline.engineer.ws_tools import study_lead as T  # noqa: E402
 
 from .test_study_lead_fakes import says  # noqa: E402
-from .test_study_lead_proceed_route import SID, _row, _study, route  # noqa: E402,F401
+from .test_study_lead_proceed_route import JOB, SID, _row, _study, route  # noqa: E402,F401
 
 
 @pytest.fixture
@@ -87,10 +87,46 @@ async def test_a_clear_yes_in_words_starts_the_study_card_and_never_a_job(one):
     assert got.awaiting_confirmation is False
 
 
-async def test_a_clear_yes_in_words_starts_the_single_mesh_plan(one, monkeypatch):
+async def test_a_clear_yes_in_words_starts_the_single_mesh_plan_through_opus(one, monkeypatch):
+    # RULE 3 (clean-out, 18 Dec): the words go to Opus, never to plan_go; Opus judges them a yes and starts the plan
     _real_words(monkeypatch)
-    await one.send("looks good")
-    assert one.jobs == [SID] and one.asked == []
+    _opus_starts(one, monkeypatch)
+    got = await one.send("looks good")
+    assert one.jobs == [] and one.asked[-1]["text"] == "looks good"          # nothing started by a word rule
+    assert got.reply_later and got.engineer_reply == "key1"
+    polled = await chat.engineer_reply(SID, "key1", owner_id="alice", organization_id="")
+    assert one.started == [{"starting": True, "says": one.started[0]["says"]}]
+    assert one.jobs == [SID] and polled["job_id"] == str(JOB) and polled["done"] is True
+    # a second poll of the same reply starts nothing more (the start is taken once)
+    await chat.engineer_reply(SID, "key1", owner_id="alice", organization_id="")
+    assert one.jobs == [SID]
+
+
+def _opus_starts(one, monkeypatch, said=None):
+    """Opus's turn, scripted: it judged the message a clear yes and called start_plan with the words; then the reply's
+    poll finds the turn done (engineer_chat.collect, faked to the reply alone)."""
+    from meshpipeline.application import chat_extras as CX
+    one.lead.s.s = {"plan_to_build": True}
+    one.started = []
+
+    def opus(s, kw):
+        CX.begin_turn(str(SID), "key1")
+        try:
+            one.started.append(T.start_plan(s, {"said": kw["text"] if said is None else said}))
+        finally:
+            with CX._lock:
+                CX._turns.pop(str(SID), None)
+    one.opus = opus
+
+    async def collect(session_id, key, **kw):
+        return {"status": "done", "reply": "Starting the build now.", "plan": ""}
+    monkeypatch.setattr(EC, "collect", collect)
+    monkeypatch.setattr(EC, "owed", lambda sid: {"key": "key1", "status": "done", "since": time.time() - 5})
+    monkeypatch.setattr(EC, "followup", _no_followup)
+
+
+async def _no_followup(*a, **k):
+    return None
 
 
 async def test_an_unclear_hmm_ok_asks_and_starts_nothing(one, monkeypatch):

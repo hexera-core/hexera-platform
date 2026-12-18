@@ -227,12 +227,13 @@ def test_an_fea_solid_message_goes_to_the_engineer_never_the_old_replies(monkeyp
     from meshpipeline.persistence.repositories import session_repository
     monkeypatch.setattr(session_repository, "SessionRepository", _Repo)
     body = SimpleNamespace(session_id=held.id, content="make the holes finer", faces=None, attachments=None)
+    before = dict(held.intake_gate.get("approval") or {})
     got = asyncio.run(chat.chat_message(body, owner_id="u1", organization_id="o1", plan="free"))
     assert got.engineer_reply == "key1" and got.reply_later and got.awaiting_confirmation
     assert asked == [{"owner_id": "u1", "text": "make the holes finer", "faces": [], "images": [], "running": False}]
-    # the plan stays offered, answerable by the user's next message
-    from meshpipeline.agents.intake import approval as ap
-    assert ap.is_live(held.intake_gate["approval"])
+    # CLEAN-OUT F18 (18 Dec): the plan is NOT re-armed when the message is sent - only once Opus's reply leaves a plan
+    # to build (api/v1/chat._plan_put_up), so a Proceed builds what Opus last offered
+    assert dict(held.intake_gate.get("approval") or {}) == before
 
 
 def test_the_old_intake_reply_on_the_plan_turn_is_taken_back():

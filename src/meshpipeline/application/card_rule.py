@@ -46,31 +46,36 @@ def title(kind: str, rest: str = "") -> str:
 
 
 # ------------------------------------------------------------------------------------------------------ the record
-def _key(session_id: str) -> str:
+def _key(session_id: str, name: str = FRONT) -> str:
     from meshpipeline.artifact_keys import engineer_chat_key
-    return engineer_chat_key(str(session_id), FRONT)
+    return engineer_chat_key(str(session_id), name)
+
+
+def _read(session_id: str, name: str) -> dict[str, Any] | None:
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
+        got = json.loads(get_object_store().get_bytes(object_key=_key(session_id, name)))
+    except Exception:  # noqa: BLE001 - no record: the old behaviour stands
+        return None
+    return got if isinstance(got, dict) else None
 
 
 def front(session_id: str) -> dict[str, Any] | None:
     """The part's front card, None when none is recorded or the record cannot be read."""
-    try:
-        from meshpipeline.contracts.object_storage import get_object_store
-        got = json.loads(get_object_store().get_bytes(object_key=_key(session_id)))
-    except Exception:  # noqa: BLE001 - no record: the old behaviour stands
-        return None
-    return got if isinstance(got, dict) and got.get("kind") else None
+    got = _read(session_id, FRONT)
+    return got if got and got.get("kind") else None
 
 
-def _write(session_id: str, row: dict[str, Any]) -> bool:
+def _write(session_id: str, row: dict[str, Any], name: str = FRONT) -> bool:
     try:
         import tempfile
         from pathlib import Path
 
         from meshpipeline.contracts.object_storage import get_object_store
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / FRONT
+            p = Path(tmp) / name
             p.write_text(json.dumps(row), encoding="utf-8")
-            get_object_store().upload_file(local_path=p, object_key=_key(session_id),
+            get_object_store().upload_file(local_path=p, object_key=_key(session_id, name),
                                            content_type="application/json")
         return True
     except Exception:  # noqa: BLE001 - said in the log; the card itself is already in the chat
@@ -226,5 +231,28 @@ def approved(session: Any, kind: str, ref: Any, said: Any = None) -> str:
     return ""
 
 
-__all__ = ["APPROVED", "CONTEXT_KEY", "FRONT", "KIND_WORDS", "NOT_TYPED", "WAITING", "approved", "front",
-           "holds_plan", "plan_after_turn", "plan_replaced", "put_up", "started", "title"]
+# ------------------------------------------------------------------------------------- the plan started on words
+#: the object Opus's "start the plan" waits in until the API starts it, after the turn's record is saved
+PLAN_GO = "plan_go.json"
+
+
+def ask_plan_go(session_id: str, key: str, said: str) -> bool:
+    """OPUS JUDGED THIS MESSAGE A CLEAR YES TO THE SINGLE MESH PLAN (its start_plan, once approved() passed): kept for
+    the turn `key`. The API starts the plan through the approval authority when it collects that turn's reply, and
+    never for a later message's turn."""
+    return _write(session_id, {"key": str(key), "said": str(said), "at": time.time()}, PLAN_GO)
+
+
+def take_plan_go(session_id: str, key: str) -> str:
+    """The words Opus judged a yes in turn `key`, taken once (the record is cleared). "" when that turn asked for no
+    start."""
+    row = _read(session_id, PLAN_GO)
+    if not row or not row.get("key") or str(row.get("key")) != str(key):
+        return ""
+    _write(session_id, {"key": "", "taken": str(key), "at": time.time()}, PLAN_GO)
+    return str(row.get("said") or "")
+
+
+__all__ = ["APPROVED", "CONTEXT_KEY", "FRONT", "KIND_WORDS", "NOT_TYPED", "PLAN_GO", "WAITING", "approved",
+           "ask_plan_go", "front", "holds_plan", "plan_after_turn", "plan_replaced", "put_up", "started",
+           "take_plan_go", "title"]
