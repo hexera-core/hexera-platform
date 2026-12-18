@@ -8,9 +8,9 @@
 import {
   chat, css, currentPart, emitPush, getContext, onChoice, onHistoryMessage, onPush, openWindow, registerCard,
 } from "../registry.js";
-import { stopStudy } from "../../api/workspace.js";
+import * as workspaceApi from "../../api/workspace.js";
 import { renderFactCard } from "./fact_card.js";
-import { renderViewCard } from "./view_card.js";
+import { plotFacts, renderViewCard } from "./view_card.js";
 import { aboutHtml, answeredHtml, drawSteps } from "./step_lines.js";
 import { mountControls } from "./controls.js";
 
@@ -53,6 +53,12 @@ function viewEl(show) {
   const c = document.createElement("div");
   c.className = "im assistant im-card wsx-view-card";
   renderViewCard(c, show);
+  // a plot: its limit and best point, once the part's series is read (the card is drawn at once without them)
+  if (show && show.window === "plot") {
+    plotFacts(show, { sid: currentPart().sid, api: workspaceApi })
+      .then((facts) => { if (facts) renderViewCard(c, show, facts); })
+      .catch(() => {});
+  }
   c.addEventListener("click", (ev) => {
     const b = ev.target && ev.target.closest && ev.target.closest('[data-button="show_again"]');
     if (!b) return;
@@ -186,7 +192,7 @@ let _names = false;
 function mount() {
   if (!_names) _names = watchNames();
   const ctl = mountControls({
-    chat, getContext, currentPart, stopStudy, labelNext,
+    chat, getContext, currentPart, stopStudy: workspaceApi.stopStudy, labelNext,
     input: () => document.getElementById("chat-input"),
     list: () => document.getElementById("cc"),
   });

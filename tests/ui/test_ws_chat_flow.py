@@ -234,3 +234,46 @@ def test_a_card_that_lands_while_words_sit_in_the_box_is_in_view(page, base_url)
         assert got["out"] == 0, f"{w} px: {got}"
     page._send("Emulation.clearDeviceMetricsOverride", {})
 
+
+def test_plot_cards_on_the_demo_part_say_what_is_plotted_with_its_limit_and_best_point(page, base_url):
+    """The three plots 09's starters make, shown through view pushes on the demo part: each card names what is plotted
+    and, from the part's own series, its limit and best point (no builds listed: "All builds", as the Plot's header
+    says it)."""
+    _open(page, base_url)
+    # a plot shown opens the Plot window, and the frame keeps the open windows per part (localStorage): the page is
+    # left as it was found, so the tests after this one open on the viewer as before
+    kept = page.evaluate("JSON.stringify(Object.fromEntries(Object.entries(localStorage)))")
+    try:
+        _plot_cards(page)
+    finally:
+        page.evaluate(f"""(() => {{ localStorage.clear();
+          for (const [k, v] of Object.entries({kept})) localStorage.setItem(k, v); }})()""")
+
+
+def _plot_cards(page):
+    shows = [{"window": "plot", "plot": {"kind": "scatter", "x": "base_size_mm", "y": "worst_shape", "colour_by": "growth",
+                                         "checks": True}},
+             {"window": "plot", "plot": {"kind": "line", "x": "base_size_mm", "y": "cells", "checks": True}},
+             {"window": "plot", "plot": {"kind": "histogram", "builds": [14, 18], "checks": True}}]
+    got = page.evaluate(f"""(async () => {{
+      const reg = await import('/static/js/workspace/registry.js');
+      for (const show of {json.dumps(shows)}) reg.emitPush({{status: 'view', show}});
+      const cards = () => [...document.querySelectorAll('#cc .wsx-view-card')].slice(-3);
+      const done = () => cards().length === 3 && cards().slice(0, 2).every((c) => /Best/.test(c.textContent))
+        && /Limit/.test(cards()[2].textContent);
+      for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 50));
+      return cards().map((c) => [c.querySelector('.wsx-head').textContent,
+        [...c.querySelectorAll('.wsx-kv-row')].map((r) => [r.querySelector('dt').textContent, r.querySelector('dd').textContent])]);
+    }})()""")
+    assert [g[0] for g in got] == ["Worst shape against base size · in the Plot", "Cells against base size · in the Plot",
+                                   "Element shape histogram · in the Plot"]
+    import re
+    sc, ln, hi = (dict(g[1]) for g in got)
+    assert sc["Builds"] == "All builds" and sc["Colour by"] == "Growth"
+    assert sc["Limit"].startswith("≥ ") and re.fullmatch(r"#\d+ · \S+ at \S+ mm", sc["Best"]), sc
+    assert ln["Builds"] == "All builds" and ln["Limit"].startswith("≤ ") and ln["Best"].startswith("#"), ln
+    assert hi["Builds"] == "#14 and #18" and hi.get("Limit"), hi
+    assert_clean(page, "plot cards on the demo part")
+    if FEATURE_SHOTS:
+        _shots(page, "flow_plot")
+

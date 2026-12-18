@@ -160,6 +160,19 @@ def test_the_answer_and_the_about_line_are_said_in_words(live):
 VIEW = {"window": "viewer", "builds": [14], "colour_by": "y_plus_est", "range": [0, 1.5], "parts": ["Wing"]}
 PLOT = {"window": "plot", "builds": [5, 6, 7, 8], "plot": {"kind": "scatter", "x": "base_size_mm", "y": "worst_shape",
                                                           "colour_by": "growth", "builds": [5, 6, 7, 8], "checks": True}}
+FIELDS = [{"key": "base_size_mm", "label": "Base size", "unit": "mm", "kind": "setting"},
+          {"key": "growth", "label": "Growth", "unit": "", "kind": "setting"},
+          {"key": "worst_shape", "label": "Worst shape", "unit": "", "kind": "measure", "better": "high"},
+          {"key": "cells", "label": "Cells", "unit": "", "kind": "measure", "better": "low"}]
+# the series as the server sends it: #8 has the highest worst shape but fails a check, so #6 is the best point
+SERIES = {"points": [{"build": 5, "x": 2, "y": 0.08, "fails": ["Worst shape"]}, {"build": 6, "x": 3, "y": 0.23, "fails": []},
+                     {"build": 7, "x": 4, "y": 0.21, "fails": []}, {"build": 8, "x": 8, "y": 0.31, "fails": ["Cells"]}],
+          "limits": [{"field": "worst_shape", "op": ">=", "value": 0.1, "label": "limit 0.10"}]}
+LINE = {"window": "plot", "plot": {"kind": "line", "x": "base_size_mm", "y": "cells", "checks": True}}
+LINE_SERIES = {"points": [{"build": 1, "x": 2, "y": 12800000, "fails": []}, {"build": 2, "x": 4, "y": 3400000, "fails": []},
+                          {"build": 3, "x": 8, "y": 900000, "fails": ["Worst shape"]}],
+               "limits": [{"field": "cells", "op": "<=", "value": 20000000, "label": "limit 20 M"}]}
+HIST = {"window": "plot", "plot": {"kind": "histogram", "builds": [14, 18], "checks": True}}
 
 
 def test_the_viewer_card_says_what_opus_showed_and_shows_it_again(live):
@@ -168,8 +181,8 @@ def test_the_viewer_card_says_what_opus_showed_and_shows_it_again(live):
       __X.vc.viewTitle({json.dumps(PLOT)}), __X.vc.viewRows({json.dumps(PLOT)})])()""")
     assert got[0] == "Build #14 in the Viewer"
     assert got[1] == [["Colour by", "y+ estimate"], ["Range", "0 to 1.5"], ["Parts", "Wing"]]
-    assert got[2] == "#5, #6, #7 and #8 in the Plot"
-    assert got[3] == [["Builds", "#5, #6, #7 and #8"], ["Plot", "Worst shape against Base size"], ["Colour by", "Growth"]]
+    assert got[2] == "Worst shape against base size · in the Plot"
+    assert got[3] == [["Builds", "#5, #6, #7 and #8"], ["Colour by", "Growth"]]
     # live: a view push draws one card where the conversation is; its button sends the same view again to the windows
     got = live.evaluate(f"""(() => {{
       const seen = []; __X.reg.onPush('view', (m) => seen.push(m.show));
@@ -194,7 +207,48 @@ def test_the_viewer_card_says_what_opus_showed_and_shows_it_again(live):
       const n = a.nextElementSibling;
       return [n && n.classList.contains('wsx-view-card'), n && n.querySelector('.wsx-head').textContent,
               cc.querySelectorAll('.wsx-view-card').length]; }})()""")
-    assert got == [True, "#5, #6, #7 and #8 in the Plot", 1]
+    assert got == [True, "Worst shape against base size · in the Plot", 1]
+
+
+def test_a_plot_card_says_what_is_plotted_its_limit_and_its_best_point(live):
+    """09's starter plots came into the chat as "The part in the Plot", one with no rows. A plot card says what is
+    plotted, and once the part's series is read: the builds, the limit and the best passing point, as the Plot writes
+    them."""
+    _load(live)
+    got = live.evaluate(f"""(() => {{
+      const F = {{fields: {json.dumps(FIELDS)}, series: {json.dumps(SERIES)}}};
+      const L = {{fields: {json.dumps(FIELDS)}, series: {json.dumps(LINE_SERIES)}}};
+      const H = {{fields: [], hists: [{{measure: 'scaled_jacobian', limit: 0.1, n: 1200, bins: []}}]}};
+      return [__X.vc.viewTitle({json.dumps(PLOT)}, F), __X.vc.viewRows({json.dumps(PLOT)}, F),
+              __X.vc.viewTitle({json.dumps(LINE)}, L), __X.vc.viewRows({json.dumps(LINE)}, L),
+              __X.vc.viewTitle({json.dumps(LINE)}), __X.vc.viewRows({json.dumps(LINE)}),
+              __X.vc.viewTitle({json.dumps(HIST)}, H), __X.vc.viewRows({json.dumps(HIST)}, H)]; }})()""")
+    assert got[0] == "Worst shape against base size · in the Plot"
+    assert got[1] == [["Builds", "#5, #6, #7 and #8"], ["Colour by", "Growth"], ["Limit", "≥ 0.10"],
+                      ["Best", "#6 · 0.23 at 3 mm"]]
+    assert got[2] == "Cells against base size · in the Plot"
+    assert got[3] == [["Builds", "All builds"], ["Limit", "≤ 20 M"], ["Best", "#2 · 3.4 M at 4 mm"]]
+    # before the series is read: the title and the builds already, never "The part" and never an empty card
+    assert got[4] == "Cells against base size · in the Plot" and got[5] == [["Builds", "All builds"]]
+    assert got[6] == "Element shape histogram · in the Plot"
+    assert got[7] == [["Builds", "#14 and #18"], ["Limit", "0.10"]]
+    # the facts are read as the Plot reads them: the fields, then the series for the command's own axes and builds
+    got = live.evaluate(f"""(async () => {{
+      const calls = [];
+      const api = {{ fields: async (sid) => (calls.push(['fields', sid]), {{fields: {json.dumps(FIELDS)}}}),
+                     series: async (sid, spec) => (calls.push(['series', sid, spec]), {json.dumps(SERIES)}),
+                     histogram: async (sid, n, m) => (calls.push(['histogram', sid, n, m]), {{limit: 0.1, bins: []}}) }};
+      const a = await __X.vc.plotFacts({json.dumps(PLOT)}, {{sid: 's1', api}});
+      const h = await __X.vc.plotFacts({json.dumps(HIST)}, {{sid: 's1', api}});
+      const none = await __X.vc.plotFacts({json.dumps(PLOT)}, {{sid: null, api}});
+      const bad = await __X.vc.plotFacts({json.dumps(PLOT)}, {{sid: 's1', api: {{series: async () => {{ throw new Error('down'); }} }}}});
+      return {{calls, rows: __X.vc.viewRows({json.dumps(PLOT)}, a).length, hists: h.hists.length, none, bad}}; }})()""")
+    assert got["calls"][0] == ["fields", "s1"]
+    assert got["calls"][1] == ["series", "s1", {"kind": "scatter", "x": "base_size_mm", "y": "worst_shape",
+                                                "colour_by": "growth", "lines_by": None, "builds": [5, 6, 7, 8],
+                                                "checks": True}]
+    assert ["histogram", "s1", 14, "scaled_jacobian"] in got["calls"] and got["hists"] == 2
+    assert got["rows"] == 4 and got["none"] is None and got["bad"] == {"fields": []}
 
 
 def test_plain_names_are_hidden_and_a_name_that_says_something_stays(live):
