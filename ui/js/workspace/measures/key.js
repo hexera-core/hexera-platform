@@ -78,7 +78,7 @@ export function mountKey(host, opts = {}) {
     const inside = Number.isFinite(st.limit) && span > 0 && st.limit >= st.lo && st.limit <= st.hi;
     lim.hidden = !inside; tl.hidden = !Number.isFinite(st.limit);
     if (Number.isFinite(st.limit)) {
-      tl.textContent = `limit ${fmtValue(D(st.limit), "", opts.integer)}`;
+      tl.textContent = `limit ${fmtValue(D(st.limit), u, opts.integer)}`;   // with its unit: "limit 70°", "limit 0.05 mm"
       const f = inside ? (st.limit - st.lo) / span : (st.limit > st.hi ? 1 : 0);
       const at = `${(f * 100).toFixed(2)}%`;
       // the tick sits exactly on the value; its words keep clear of the two end values
