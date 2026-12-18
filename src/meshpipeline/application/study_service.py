@@ -125,6 +125,7 @@ def _run_hook(name: str, *args: Any) -> None:
             _ports.hooks(name, *args)
             return
         from meshpipeline.engineer import ws_registry
+        ws_registry.load_all()          # (a Celery worker has not loaded the packages' hooks yet; it loads once)
         ws_registry.run_hooks(name, *args)
     except Exception:  # noqa: BLE001 - one bad hook never ends a run
         logger.warning("study: hook %s failed - args=%s", name, args, exc_info=True)

@@ -11,6 +11,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
+from meshpipeline.api.security import owner_dep
 from meshpipeline.api.v1.workspace.deps import Part, part_session
 
 router = APIRouter(tags=["workspace"])
@@ -49,7 +50,8 @@ async def get_study(study_id: str, part: Part = Depends(part_session)) -> dict:
 
 
 @router.post("/parts/{sid}/studies/{study_id}/stop")
-async def stop_study(study_id: str, part: Part = Depends(part_session)) -> dict:
+async def stop_study(study_id: str, part: Part = Depends(part_session),
+                     _owner: str = Depends(owner_dep)) -> dict:
     """{"ok": true}: no new build starts; builds already going finish or end at their next Opus call. Stopping a study
     that has already ended is also ok."""
     from meshpipeline.application import study_service as SS

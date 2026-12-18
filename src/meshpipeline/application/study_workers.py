@@ -96,9 +96,11 @@ def run_worker(study_id: str, build: int) -> dict:
         summary = f"Not delivered: {reason}" + (f" {summary}" if summary else "")
     elif not summary:
         summary = summary_of(status, out.get("facts") or {})
-    fields: dict[str, Any] = {"status": status, "facts": dict(out.get("facts") or {}), "summary": summary,
-                              "started_at": started, "ended_at": SS.now_iso(),
-                              "seconds": round(time.monotonic() - t0, 1)}
+    facts = dict(out.get("facts") or {})
+    if status != "not_delivered":
+        facts.setdefault("seconds", round(time.monotonic() - t0, 1))   # (a fact: the ledger has no seconds field)
+    fields: dict[str, Any] = {"status": status, "facts": facts, "summary": summary,
+                              "started_at": started, "ended_at": SS.now_iso()}
     for k in ("steps", "tries", "pictures", "engine"):
         if out.get(k):
             fields[k] = out[k]
@@ -151,26 +153,194 @@ def worker_dir(session_id: str, study_id: str, build: int) -> Path:
     return Path(rtcfg.JOBS_DIR) / str(session_id) / "study" / str(study_id) / f"w{int(build)}"
 
 
-def as_worker_record(here: Path, brief: Mapping[str, Any], purpose: str = "fea") -> None:
+def as_worker_record(here: Path, brief: Mapping[str, Any], purpose: str = "fea",
+                     base: tuple[Path, str] | None = None) -> None:
     """The part's record turned into this worker's own: the part's scene and named faces kept, the conversation,
     builds and commands cleared, and the brief's commands set as its commands - so it starts from them alone. A part
-    with no record yet (never talked about) gets a fresh one, on the engine its purpose starts on."""
+    with no record yet (never talked about) gets a fresh one, on the engine its purpose starts on.
+
+    A REWORK (brief.rework_of = n, spec 6.8: a region trial or the joining build): `base` is (the engineer folder that
+    holds build #n, its id there). That build is copied in as the worker's own, with its files, and its commands come
+    first, so the reworks go on its mesh through the engineer's own rework path; every "#n" in a rework's base is its
+    id here."""
     from meshpipeline.engineer import catalog as CAT
     path = here / "session.json"
     s = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     keep = {"purpose": purpose, "engine": CAT.default_engine(str(s.get("purpose") or purpose))}
     keep.update({k: s[k] for k in ("purpose", "engine", "scene_from", "unit", "named", "groups") if k in s})
     commands = [dict(c) for c in brief.get("commands") or [] if isinstance(c, Mapping) and c.get("op") != "engine"]
+    builds: dict[str, Any] = {}
+    next_build = 1
+    if base is not None:
+        folder, bid = base
+        n = rework_base(brief)
+        entry, base_commands = _take_base(Path(folder), str(bid), here)
+        builds[str(bid)] = entry
+        next_build = _after(str(bid))
+        for c in commands:
+            if c.get("op") == "rework" and str(c.get("base") or "").lstrip("#") == str(n):
+                c["base"] = str(bid)
+        commands = base_commands + commands
+        if entry.get("engine"):
+            keep["engine"] = str(entry["engine"])
     for i, c in enumerate(commands, 1):
         c["id"] = f"C{i}"
     s = {**{"engine_as_asked": False, "messages": [], "said": [], "looks": {}, "builds": {}, "turns": [],
             "delivered": None, "proposed_engine": None, "chat": [], "card_plan": "", "plan_to_build": False},
-         **keep, "controls": commands, "next_control": len(commands) + 1, "next_build": 1}
+         **keep, "builds": builds, "controls": commands, "next_control": len(commands) + 1,
+         "next_build": next_build}
     if brief.get("engine"):
         s["engine"] = str(brief["engine"])
         s["engine_as_asked"] = True
     here.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    path.write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
+
+
+# ================================================================================================== the base build
+#: what a worker keeps of its delivered build, so a later trial or joining build can rework it (spec 6.8)
+BASE_FILE = "base.tar.gz"
+#: the base's own record beside its files, in that archive
+BASE_RECORD = "base.json"
+
+
+class BaseMissing(Exception):
+    """Build #n cannot be had here; the message says why in plain words."""
+
+
+def rework_base(brief: Mapping[str, Any]) -> int | None:
+    """The ledger number of the build this brief reworks: brief.rework_of, else the one "#n" its reworks name."""
+    n = brief.get("rework_of")
+    if isinstance(n, int) and not isinstance(n, bool):
+        return n
+    if isinstance(n, str) and n.lstrip("#").isdigit():
+        return int(n.lstrip("#"))
+    named = {str(c.get("base") or "") for c in brief.get("commands") or []
+             if isinstance(c, Mapping) and c.get("op") == "rework"}
+    nums = {int(b.lstrip("#")) for b in named if b.startswith("#") and b[1:].isdigit()}
+    return nums.pop() if len(nums) == 1 else None
+
+
+def _after(bid: str) -> int:
+    """The worker's next build number after the base's id ("b7" -> 8), so the base keeps its own id."""
+    digits = "".join(ch for ch in bid if ch.isdigit())
+    return int(digits) + 1 if digits else 1
+
+
+def _repoint(value: Any, here: Path) -> Any:
+    """A path written on another machine pointed at this folder (from builds/ or scene/ on), when that file is here."""
+    if not isinstance(value, str):
+        return value
+    v = value.replace("\\", "/")
+    for part in ("/builds/", "/scene/"):
+        at = v.rfind(part)
+        if at >= 0:
+            moved = here / v[at + 1:]
+            return str(moved) if moved.exists() else value
+    return value
+
+
+def _take_base(folder: Path, bid: str, here: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Build `bid` of the engineer folder copied into this worker's folder: its record entry (paths pointed here) and
+    the commands that made it from the CAD (its reworks left out), so "other commands changed since the base" is false
+    and the route takes the reworks on its mesh."""
+    rec_path = folder / "session.json"
+    if not rec_path.exists():
+        rec_path = folder / BASE_RECORD
+    src = json.loads(rec_path.read_text(encoding="utf-8"))
+    entry = dict((src.get("builds") or {}).get(bid) or {})
+    if not entry:
+        raise BaseMissing(f"its record has no build {bid}")
+    dest = here / "builds" / bid
+    if (folder / "builds" / bid).is_dir():
+        shutil.copytree(folder / "builds" / bid, dest, dirs_exist_ok=True)
+    if not dest.is_dir():
+        raise BaseMissing(f"its build {bid} left no files")
+    for k in ("mesh_path", "facts_path", "arrays_path"):
+        if entry.get(k):
+            entry[k] = _repoint(entry[k], here)
+    job_path = dest / "job.json"
+    job: dict[str, Any] = {}
+    if job_path.exists():
+        job = json.loads(job_path.read_text(encoding="utf-8"))
+        job = {k: _repoint(v, here) for k, v in job.items()}
+        if job.get("scene") and not Path(str(job["scene"])).exists() and (here / "scene" / "scene.json").exists():
+            job["scene"] = str(here / "scene" / "scene.json")
+        job_path.write_text(json.dumps(job, indent=1, default=str), encoding="utf-8")
+    made = job.get("controls") if isinstance(job.get("controls"), list) else entry.get("controls") or []
+    base_commands = [{k: v for k, v in dict(c).items() if k != "id"} for c in made
+                     if isinstance(c, Mapping) and c.get("op") not in ("rework", "engine")]
+    return entry, base_commands
+
+
+_base_fetch: Callable[[str, int, Path], tuple[Path, str]] | None = None
+
+
+def use_base_fetch(fetch: Callable[[str, int, Path], tuple[Path, str]] | None) -> Callable | None:
+    """Install how a worker gets build #n's folder (tests: a fake; None: the ledger, the store and the job's
+    workspace). Returns the one it replaces."""
+    global _base_fetch
+    old, _base_fetch = _base_fetch, fetch
+    return old
+
+
+def base_folder(session_id: str, n: int, dest: Path) -> tuple[Path, str]:
+    """(an engineer folder holding build #n of the part, the build's id there). A study build comes from what its
+    worker kept (BASE_FILE); a build of the chat from its job's engineer folder (that job's workspace on this machine,
+    else its review seed). Raises BaseMissing with the reason."""
+    if _base_fetch is not None:
+        return _base_fetch(str(session_id), int(n), dest)
+    row = SS._ledger().get_build(str(session_id), int(n))
+    if row is None:
+        raise BaseMissing(f"the part has no build #{int(n)}")
+    if row.study_id:
+        import tarfile
+        dest.mkdir(parents=True, exist_ok=True)
+        tgz = dest / BASE_FILE
+        try:
+            _store().download_file(object_key=study_key(row.study_id, int(n), BASE_FILE), destination=tgz)
+        except Exception as exc:  # noqa: BLE001 - said as the reason
+            raise BaseMissing(f"build #{int(n)} kept no mesh to rework ({type(exc).__name__})") from exc
+        with tarfile.open(tgz, "r:gz") as tar:
+            tar.extractall(dest, filter="data")
+        tgz.unlink(missing_ok=True)
+        meta = json.loads((dest / BASE_RECORD).read_text(encoding="utf-8"))
+        return dest, str(meta.get("delivered") or "")
+    if row.job_id:
+        from meshpipeline.engines import fea_engineer as FE
+        folder = FE._parent_folder(str(row.job_id))
+        if folder is None:
+            raise BaseMissing(f"the files of build #{int(n)} are not on this machine or in its seed")
+        got = json.loads((folder / "session.json").read_text(encoding="utf-8"))
+        bid = str(got.get("delivered") or "")
+        if not bid:
+            raise BaseMissing(f"build #{int(n)} delivered no mesh")
+        return folder, bid
+    raise BaseMissing(f"build #{int(n)} has no mesh yet")
+
+
+def keep_base(here: Path, bid: str, study: Mapping[str, Any], build: int) -> str:
+    """The delivered build's whole folder and its record entry kept under the study, so a later trial or joining build
+    can rework it. '' when not kept (that later worker then says the base could not be read)."""
+    import tarfile
+    import tempfile
+    s = json.loads((here / "session.json").read_text(encoding="utf-8"))
+    entry = (s.get("builds") or {}).get(bid)
+    if not entry or not (here / "builds" / bid).is_dir():
+        return ""
+    key = study_key(study["id"], build, BASE_FILE)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = Path(tmp) / BASE_RECORD
+            meta.write_text(json.dumps({"delivered": bid, "builds": {bid: entry}}, default=str), encoding="utf-8")
+            tgz = Path(tmp) / BASE_FILE
+            with tarfile.open(tgz, "w:gz") as tar:
+                tar.add(meta, arcname=BASE_RECORD)
+                tar.add(here / "builds" / bid, arcname=f"builds/{bid}")
+            _store().upload_file(local_path=tgz, object_key=key, content_type="application/gzip")
+        return key
+    except Exception:  # noqa: BLE001 - the build stands; only a rework of it would miss its files
+        logger.warning("study worker: build #%s was not kept for a rework", build, exc_info=True)
+        return ""
 
 
 def brief_words(study: Mapping[str, Any], brief: Mapping[str, Any], build: int, round_n: int) -> str:
@@ -185,6 +355,10 @@ def brief_words(study: Mapping[str, Any], brief: Mapping[str, Any], build: int, 
         lines.append("The study's aim: " + json.dumps(study["aim"]))
     if study.get("limits"):
         lines.append("Its limits: " + json.dumps(study["limits"]))
+    if brief.get("base_id"):
+        lines.append(f"You rework build #{rework_base(brief)} (its id here: {brief['base_id']}): its commands and mesh "
+                     "are yours, and the rework commands are set on it. Every element outside the areas stays as it "
+                     "was.")
     if brief.get("held"):
         lines.append("Held by the cap: " + "; ".join(brief["held"]) + ".")
     if brief.get("note"):
@@ -233,16 +407,26 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
         doing("Reading the part", step=1, of=STEPS)
         source, purpose = _session_info(sid)
         REC.restore(sid, here)
-        as_worker_record(here, brief, purpose)
+        n = rework_base(brief)
+        base = None
+        if n is not None:
+            doing(f"Reading build #{n}", step=1, of=STEPS)
+            try:
+                base = base_folder(sid, n, here / "_base")
+            except BaseMissing as why:
+                return {"status": "not_delivered", "facts": {}, "summary": "",
+                        "reason": f"Its base, build #{n}, could not be read here: {why}."}
+            brief = {**brief, "base_id": base[1]}
+        as_worker_record(here, brief, purpose, base)
+        shutil.rmtree(here / "_base", ignore_errors=True)
         part = talk_part(here, sid, source, purpose, lambda w: doing(w, step=1, of=STEPS))
         caps = Caps(rebuilds=0) if brief.get("mode") == "as_set" else Caps()
+        # (the seam's handler fields: a worker's tools and hooks know it is a worker of this study, on this part)
         session = EngineerSession(here, purpose=purpose, routes={part.name: part.route},
                                   engineer=router_engineer(key, owner), checker=router_checker(key, owner),
-                                  final_check=part.check, caps=caps)
-        # (the seam's handler fields: a worker's tools and hooks know it is a worker of this study)
-        session.role = "worker"
-        session.brief = {**brief, "study_id": study["id"], "build": int(build), "round": int(round_n),
-                         "session_id": sid}
+                                  final_check=part.check, caps=caps, session_id=sid, role="worker",
+                                  brief={**brief, "study_id": study["id"], "build": int(build),
+                                         "round": int(round_n), "session_id": sid})
         seen = {"step": 1}
 
         def on_tool(words: str) -> None:
@@ -265,6 +449,7 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
         result["pictures"] = keep_pictures(here, study, build)
         if out.mesh_path and Path(out.mesh_path).exists():
             keep_mesh(Path(out.mesh_path), study, build)
+            keep_base(here, str(out.delivered or ""), study, build)
             misses = list(rec.get("final_check") or [])
             result["status"] = "notes" if misses else "passed"
         else:

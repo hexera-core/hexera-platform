@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import ast
 import json
-import sys
-import types
 from pathlib import Path
 from typing import Any, get_args
 
@@ -129,36 +127,12 @@ def test_the_cell_cap_says_the_count():
 
 # ------------------------------------------------------------------------------------------------------------ tool
 @pytest.fixture
-def registry(monkeypatch):
-    """The seam's registry, or a stand-in that records what the module registers (before A1's lands)."""
-    try:
-        import meshpipeline.engineer.ws_registry  # noqa: F401
-        real = True
-    except ImportError:
-        real = False
-    seen: dict[str, Any] = {"tools": [], "prompts": [], "hooks": {}}
-    if not real:
-        fake = types.ModuleType("meshpipeline.engineer.ws_registry")
-
-        def tool(spec, *, lists=("talk",), roles=("lead",)):
-            def wrap(fn):
-                seen["tools"].append((spec, lists, roles, fn))
-                return fn
-            return wrap
-        fake.tool = tool
-        fake.prompt = lambda text, *, roles=("lead",): seen["prompts"].append((text, roles))
-
-        def hook(name):
-            def wrap(fn):
-                seen["hooks"][name] = fn
-                return fn
-            return wrap
-        fake.hook = hook
-        monkeypatch.setitem(sys.modules, "meshpipeline.engineer.ws_registry", fake)
-    sys.modules.pop("meshpipeline.engineer.ws_tools.worker", None)
+def registry(registry_snapshot):
+    """The seam's registry with this package's worker module loaded; what it registers is undone after the test."""
+    R = registry_snapshot
+    R.load_all()
     import meshpipeline.engineer.ws_tools.worker as W
-    yield W, seen, real
-    sys.modules.pop("meshpipeline.engineer.ws_tools.worker", None)
+    yield W, R
 
 
 class _Sess:
@@ -167,11 +141,12 @@ class _Sess:
 
 
 def test_report_to_lead_is_a_worker_tool_and_keeps_the_report(registry, monkeypatch):
-    W, seen, real = registry
-    if not real:
-        (spec, lists, roles, _fn), = seen["tools"]
-        assert spec["function"]["name"] == "report_to_lead" and roles == ("worker",)
-        assert seen["prompts"][0][1] == ("worker",) and "between_calls" in seen["hooks"]
+    W, R = registry
+    entry = R.registered("report_to_lead")
+    assert entry is not None and entry.roles == frozenset({"worker"}) and "act" in entry.lists
+    assert "report_to_lead" in [t["function"]["name"] for t in R.tools("worker")]
+    assert "report_to_lead" not in [t["function"]["name"] for t in R.tools("lead")]
+    assert "STUDY WORKER" in R.prompt_text("worker") and "STUDY WORKER" not in R.prompt_text("lead")
     from meshpipeline.application import study_service as SS
     kept = []
     monkeypatch.setattr(SS, "worker_report", lambda *a: kept.append(a))
@@ -186,7 +161,7 @@ def test_report_to_lead_is_a_worker_tool_and_keeps_the_report(registry, monkeypa
 
 
 def test_a_worker_of_a_stopped_study_ends_its_turn(registry, monkeypatch):
-    W, _seen, _real = registry
+    W, _R = registry
     from meshpipeline.application import study_service as SS
     monkeypatch.setattr(SS, "stopping", lambda sid: sid == "st_stop")
     assert W.stop_when_study_stops(_Sess(brief={"study_id": "st_stop", "build": 1})) is True
