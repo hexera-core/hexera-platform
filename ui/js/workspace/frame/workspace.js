@@ -18,7 +18,7 @@ import { openViewer } from "../../viewer/viewer.js";
 import { renderBuildHeader } from "../builds/header.js";
 import { renderBuilds } from "../builds/list.js";
 import { openOutputs, renderOutputs } from "../builds/outputs.js";
-import { mountCrumbs, partName } from "./crumbs.js";
+import { mountCrumbs, partName, setCrumbFile } from "./crumbs.js";
 import { emptyAsksHtml } from "./empty_state.js";
 import { iconWindows, mountWindows } from "./windows.js";
 
@@ -232,6 +232,11 @@ function frame() {
                                                                onChange: applyWindows });
       // a window asked for before the row was here wins over the one kept from last time
       if (ws.asked) { const id = ws.asked; ws.asked = null; if (!ws.wins.state().show.includes(id)) ws.wins.set({ show: [id] }); }
+      // the file's name, last in the crumbs, as the file bar has it (it changes with a new upload)
+      const crumbsHost = top.querySelector(".ws-crumbs-host"), label = $("file-label");
+      const putFile = () => setCrumbFile(crumbsHost, label ? label.textContent : "");
+      putFile();
+      if (label) new MutationObserver(putFile).observe(label, { childList: true, characterData: true, subtree: true });
     }
     // the shown build follows the viewer on screen (a run's own result opened by the page)
     const v = visibleViewer();

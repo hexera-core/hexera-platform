@@ -20,7 +20,7 @@
 #stage>.scroll>.chat-col:not(:has(> #empty)){margin-top:auto;width:100%}
 
 /* ---------------------------------------------------------------- the box */
-#app #input-bar{background:transparent;border-top:0;padding:4px 20px 14px}
+#app #input-bar{background:transparent;border-top:0;padding:4px calc(20px + var(--cc-gutter, 0px)) 14px 20px}
 #input-bar>#input-inner,
 #input-bar>.box-chips[data-box="chat"],#input-bar>.box-msg,#input-bar>.rerun,#input-bar>.box-about,
 #app.wb #input-bar>#input-inner,
@@ -33,9 +33,10 @@
 #app #input-inner{position:relative;display:grid;grid-template-columns:minmax(0,1fr) repeat(4,auto);
   grid-template-rows:auto auto auto;align-items:center;column-gap:0;row-gap:0;
   padding:0!important;border-radius:0;background:none;box-shadow:none}
-#app #input-inner::before{content:"";grid-area:1/1/3/-1;align-self:stretch;border:1px solid var(--border-strong);
+#app #input-inner::before{content:"";grid-area:1/1/3/-1;align-self:stretch;border:1px solid var(--border);
   border-radius:10px;background:var(--surface-1);transition:border-color .12s ease}
-#app #input-inner:focus-within::before{border-color:var(--focus-edge,var(--text-muted))}
+/* round 2: a faint rim, a little brighter only while typing */
+#app #input-inner:focus-within::before{border-color:var(--border-strong)}
 #app #input-inner>#chat-input{grid-area:1/1/2/-1;z-index:1;min-height:34px;padding:11px 14px 0!important;
   font:400 13.5px/1.5 var(--sans)}
 #app #input-inner>#chat-input::placeholder{color:var(--text-faint)}
@@ -70,3 +71,60 @@
 #input-bar>.box-about[hidden]{display:none}
 #app .box-chip-about{height:22px;padding:0 2px 0 8px;font:500 11.5px/22px var(--sans);letter-spacing:0;
   color:var(--text-muted);border-radius:6px;background:var(--hover)}
+
+/* ================================================================ round 2 (Areen, 18 Dec): cleaner, no gradient
+   chat_look_vertical.md "Round 2". The workspace page only (#app.ws-app, set by the frame); the intake is as before. */
+
+/* the box lines up with the column: the conversation's scrollbar takes room on its right (--cc-gutter, measured by
+   frame/chat_scroll.js), so the box keeps the same room (above, on #input-bar) */
+
+/* the scrollbar: thin, and shown only while the conversation is being scrolled */
+#stage>.scroll{scrollbar-width:thin;scrollbar-color:transparent transparent;transition:scrollbar-color .3s ease}
+#stage>.scroll.cl-scrolling{scrollbar-color:var(--border-strong) transparent}
+
+/* "↓ Latest": scrolled up while the conversation goes on, a quiet way back down */
+#stage{position:relative}
+#stage>.cl-latest{position:absolute;z-index:3;left:50%;bottom:10px;transform:translateX(-50%);height:24px;padding:0 10px;
+  border:1px solid var(--border);border-radius:12px;background:var(--background);color:var(--text-muted);
+  font:500 11.5px/22px var(--sans);cursor:pointer}
+#stage>.cl-latest:hover{color:var(--text);border-color:var(--border-strong)}
+#stage>.cl-latest[hidden]{display:none}
+
+/* flat: the chat pane is the page's own near-black, no sheen and no glass */
+@media(min-width:901px){
+  #app.wb.ws-app:not(.wb-collapsed):not(.intake)>#stage,
+  #app.wb.ws-app:not(.wb-collapsed):not(.intake)>#input-bar{background:var(--background)!important;background-image:none!important;
+    backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset -1px 0 0 var(--border)}
+  /* the top row is the work area's own (the crumbs run across it from the left): the bar lets it through */
+  #app.wb.ws-app:not(.intake)>#upload-bar{background:transparent!important;background-image:none!important;
+    backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none;border-right:0}
+}
+
+/* nothing above the messages: the file name is in the top row's crumbs, the bar keeps only the fold, quiet, at the
+   top left; the crumbs follow it */
+#app.wb.ws-app>#upload-bar{border-bottom:0;pointer-events:none}
+#app.wb.ws-app>#upload-bar>#file-label,#app.wb.ws-app>#upload-bar>#upload-btn{display:none!important}
+#app.wb.ws-app>#upload-bar>#wb-toggle{order:-1;margin:0 0 0 -4px;pointer-events:auto;color:var(--text-faint);
+  background:transparent}
+#app.wb.ws-app>#upload-bar>#wb-toggle:hover{color:var(--text);background:var(--hover)}
+@media(min-width:901px){
+  #app.wb.ws-app #workbench>.ws-top,#app.wb.ws-app.wb-collapsed #workbench>.ws-top{left:52px}
+  #app.wb.ws-app #workbench>.ws-top>.ws-crumbs-host{pointer-events:none}
+  #app.wb.ws-app #workbench>.ws-top>.ws-crumbs-host>*{pointer-events:auto}
+}
+.ws-cr-file{text-transform:none;letter-spacing:0;color:var(--text-faint);max-width:30ch;overflow:hidden;text-overflow:ellipsis}
+
+/* the status: said only when the link is down, small, in the top row at the chat column's right; "cannot tell" is
+   not said here */
+#app.ws-app>header .chip-status[data-state="unknown"]{display:none!important}
+@media(min-width:901px){
+  #app.wb.ws-app:not(.wb-collapsed):has(>header .chip-status:is([data-state="down"],[data-state="unknown"])){
+    grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:"notice notice" "upload wb" "stage wb" "input wb"}
+  #app.wb.ws-app:not(.wb-collapsed)>header:has(.chip-status:is([data-state="down"],[data-state="unknown"])){
+    position:absolute;inset:0;height:auto;padding:10px 12px;border:0;background:transparent;grid-area:auto}
+  #app.wb.ws-app>header .chip-status[data-state="down"],
+  #app.wb.ws-app.wb-collapsed:has(>#workbench.ws-on)>header .chip-status[data-state="down"]{
+    position:absolute;z-index:3;top:12px;right:calc(100% - var(--chat-w) + 14px);max-width:200px;height:20px;
+    padding:0 7px;font-size:10px!important;overflow:hidden}
+  #app.wb.ws-app.wb-collapsed>#upload-bar::after{content:none!important}
+}

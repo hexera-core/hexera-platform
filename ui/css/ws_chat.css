@@ -1,63 +1,76 @@
 /* Responsibility: Package 02's chat pieces (spec F2), in the shape of the reference chat (status/chat_look_vertical.md):
    plain messages (the user's words in a soft filled pill, Opus's words as plain text, no name above either), activity
-   lines, build and step cards, the viewer card, the question card, the queued message, Stop / Send now. */
+   lines, build and step cards, the viewer card, the question card, the queued message, Stop / Send now. Round 2 (18 Dec):
+   denser and calmer, like the reference: body 13 px and card rows 12 px at line height 1.45, hairline cards a shade
+   off the page, quiet outlined buttons, ~8 px from the step lines to a card and ~10 px between cards (the column's own
+   gap is 16 px: workbench.css). */
 /* Boundaries: theme tokens only (tokens.css); no new colours. Status colour only on a failed check. Motion 150-200 ms
    ease-out, none under prefers-reduced-motion. The column, the composer and the About chip are the frame's (01). */
 
 /* ------------------------------------------------------------------ plain messages */
 #cc .im > .who:not(.wsx-name-keep){display:none}
 #cc .im.wsx-queued > .who{display:flex}
-#cc .im.user .bub{background:var(--surface-raised)!important;box-shadow:none!important;border:0;border-radius:10px;
-  padding:7px 12px;font-size:var(--fs-md);line-height:1.5;color:var(--text-bright)}
-#cc .im.assistant > .txt{font-size:13.5px;line-height:1.6}
+#cc .im.user .bub{background:var(--surface-raised)!important;box-shadow:none!important;border:0;border-radius:8px;
+  padding:4px 10px;font-size:var(--fs-md);line-height:1.45;color:var(--text-bright)}
+#cc .im.assistant > .txt{font-size:var(--fs-md);line-height:1.45}
+#cc .im.assistant > .txt.md>p{margin:0 0 8px}
 #cc .im.assistant > .txt.wsx-said-in-card{display:none}
 #cc .im.assistant.wsx-emptied{display:none}
 
 /* ------------------------------------------------------------------ the card (build, step, viewer, question) */
-#cc .im-card:has(> .wsx-card),#cc .wsx-view-card{width:100%;max-width:none;box-sizing:border-box;padding:10px 12px;
-  border-radius:var(--r-md);background:var(--surface-1);box-shadow:inset 0 0 0 1px var(--border);animation:wsx-in .18s ease-out both}
-#cc > .im-card + .im-card{margin-top:-8px}
+#cc .im-card:has(> .wsx-card),#cc .wsx-view-card{width:100%;max-width:none;box-sizing:border-box;padding:8px 10px;
+  border-radius:var(--r-md);background:var(--surface-1);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 70%,transparent);animation:wsx-in .18s ease-out both}
+/* the rhythm: a card ~10 px under a card, ~8 px under the step lines above it, the step lines ~12 px under the user */
+#cc > .im-card + .im-card,#cc > .im-card + .wsx-view-card,#cc > .wsx-view-card + .im-card,
+#cc > .wsx-view-card + .wsx-view-card{margin-top:-6px}
+#cc > .im.assistant:has(> .wsx-steps:last-child) + .im-card,
+#cc > .im.assistant:has(> .wsx-steps:last-child) + .wsx-view-card{margin-top:-8px}
+#cc > .im.user + .im.assistant:has(> .wsx-steps){margin-top:-4px}
 .wsx-card{width:100%;box-sizing:border-box}
-.wsx-title{display:flex;align-items:center;gap:7px;min-width:0;margin-bottom:6px;font-size:var(--fs-md);font-weight:600;
-  line-height:1.4;color:var(--text-bright)}
+.wsx-title{display:flex;align-items:center;gap:6px;min-width:0;margin-bottom:4px;font-size:12.5px;font-weight:600;
+  line-height:1.45;color:var(--text-bright)}
 .wsx-head{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .wsx-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-weight:400;color:var(--text-faint)}
-.wsx-status::before{content:"·";margin-right:7px}
-.wsx-ico{flex:none;width:12px;height:12px;fill:none;stroke:var(--text-muted);stroke-width:1.3;stroke-linecap:round;
+.wsx-status::before{content:"·";margin-right:6px}
+.wsx-ico{flex:none;width:11px;height:11px;fill:none;stroke:var(--text-muted);stroke-width:1.3;stroke-linecap:round;
   stroke-linejoin:round}
 .wsx-ico-fail{stroke:var(--danger)}
 .wsx-rows{display:flex;flex-direction:column;margin:0}
-.wsx-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:baseline;padding:1px 0;
-  font-size:12.5px;line-height:1.55}
+.wsx-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:baseline;padding:0;
+  font-size:var(--fs-sm);line-height:1.45}
 .wsx-row dt{color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.wsx-row dd{margin:0;color:var(--text-bright);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;
+.wsx-row dd{margin:0;color:var(--text);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis;max-width:320px}
 .wsx-fail{color:var(--danger);margin-left:6px}
 .wsx-kv{display:flex;flex-direction:column;margin:0}
-.wsx-kv-row{display:grid;grid-template-columns:76px minmax(0,1fr);gap:12px;align-items:baseline;font-size:var(--fs-sm);
-  line-height:1.6}
+.wsx-kv-row{display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;align-items:baseline;font-size:11.5px;
+  line-height:1.45}
 .wsx-kv-row dt{color:var(--text-faint)}
 .wsx-kv-row dd{margin:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.wsx-foot{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
-.wsx-more{font:inherit;font-size:11.5px;color:var(--text-faint);background:none;border:0;padding:0;cursor:default}
+.wsx-foot{display:flex;align-items:center;gap:8px;margin-top:5px;flex-wrap:wrap}
+.wsx-more{font:inherit;font-size:11px;color:var(--text-faint);background:none;border:0;padding:0;cursor:default}
 button.wsx-more{cursor:pointer}
 button.wsx-more:hover{color:var(--text-muted)}
 .wsx-btns{display:flex;gap:6px;margin-left:auto}
-.wsx-btn{font:inherit;font-size:11.5px;font-weight:500;color:var(--text);background:var(--surface-raised);border:0;
-  border-radius:var(--radius);padding:4px 9px;cursor:pointer;transition:background-color .15s ease-out}
-.wsx-btn:hover{background:var(--hover);box-shadow:inset 0 0 0 1px var(--border-strong)}
+/* quiet: a faint outline, no fill; a wash and a firmer outline under the pointer */
+.wsx-btn{font:inherit;font-size:11px;font-weight:500;line-height:1.4;color:var(--text-muted);background:transparent;border:0;
+  box-shadow:inset 0 0 0 1px var(--border);border-radius:var(--radius);padding:2px 8px;cursor:pointer;
+  transition:background-color .15s ease-out,color .15s ease-out,box-shadow .15s ease-out}
+.wsx-btn:hover{color:var(--text);background:var(--hover);box-shadow:inset 0 0 0 1px var(--border-strong)}
 .wsx-btn:focus-visible,button.wsx-more:focus-visible,.wsx-ctl-btn:focus-visible,.wsx-unqueue:focus-visible,
 .wsx-fold>summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
 /* ------------------------------------------------------------------ activity lines */
-.wsx-steps{margin:0 0 8px;font-size:var(--fs-sm);color:var(--text-faint)}
-.wsx-steps:not(.wsx-fold){display:flex;flex-direction:column;gap:4px}
-.wsx-step{display:flex;align-items:center;gap:7px;line-height:1.45;min-width:0}
+.wsx-steps{margin:0 0 8px;font-size:11.5px;color:var(--text-faint)}
+.wsx-steps:last-child{margin-bottom:0}
+.wsx-steps:not(.wsx-fold){display:flex;flex-direction:column;gap:2px}
+.wsx-step{display:flex;align-items:center;gap:6px;line-height:1.45;min-width:0}
 .wsx-step>span{min-width:0;overflow-wrap:anywhere}
-.wsx-mark{flex:none;width:13px;height:13px;fill:none;stroke:var(--stone-muted);stroke-width:1.1;stroke-linecap:round;
+.wsx-mark{flex:none;width:12px;height:12px;fill:none;stroke:var(--stone-muted);stroke-width:1.1;stroke-linecap:round;
   stroke-linejoin:round}
 .wsx-fold>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:7px;max-width:100%;
-  box-sizing:border-box;padding:6px 10px;border-radius:var(--r-md);background:var(--surface-1);user-select:none;
+  box-sizing:border-box;padding:4px 8px;border-radius:var(--r-md);background:var(--surface-1);user-select:none;
   transition:background-color .15s ease-out}
 .wsx-fold>summary::-webkit-details-marker{display:none}
 .wsx-fold>summary::before{content:"";flex:none;width:5px;height:5px;margin:0 3px 0 1px;border-right:1px solid currentColor;
@@ -66,17 +79,17 @@ button.wsx-more:hover{color:var(--text-muted)}
 .wsx-fold>summary:hover{background:var(--hover);color:var(--text-muted)}
 .wsx-first{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;color:var(--text-muted)}
 .wsx-count{white-space:nowrap;color:var(--text-faint)}
-.wsx-lines{display:flex;flex-direction:column;gap:4px;margin-top:6px;padding-left:10px}
+.wsx-lines{display:flex;flex-direction:column;gap:2px;margin-top:4px;padding-left:8px}
 .wsx-fold[open]>.wsx-lines{animation:wsx-in .16s ease-out both}
 
 /* ------------------------------------------------------------------ the question card, the "About" line */
-.wsx-asked{align-self:stretch;margin-top:8px;padding:10px 12px;border-radius:var(--r-md);background:var(--surface-1);
-  box-shadow:inset 0 0 0 1px var(--border);animation:wsx-in .16s ease-out both}
+.wsx-asked{align-self:stretch;margin-top:6px;padding:8px 10px;border-radius:var(--r-md);background:var(--surface-1);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 70%,transparent);animation:wsx-in .16s ease-out both}
 .qc.wsx-picked{padding-top:0}
 .qc.wsx-picked > .wsx-asked{margin-top:0}
-.wsx-q{font-size:var(--fs-md);font-weight:600;line-height:1.5;color:var(--text-bright)}
-.wsx-answered{font-size:var(--fs-sm);line-height:1.5;color:var(--text-faint)}
-.wsx-q + .wsx-answered{margin-top:4px}
+.wsx-q{font-size:12.5px;font-weight:600;line-height:1.45;color:var(--text-bright)}
+.wsx-answered{font-size:11.5px;line-height:1.45;color:var(--text-faint)}
+.wsx-q + .wsx-answered{margin-top:2px}
 .wsx-answer{color:var(--text-faint)}
 .wsx-about{font-size:11.5px;color:var(--text-faint);margin:0 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   max-width:100%}

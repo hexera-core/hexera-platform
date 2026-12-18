@@ -11,6 +11,15 @@ export function partName(file) {
   return base.charAt(0).toUpperCase() + base.slice(1);
 }
 
+/** the file the part was read from, last in the crumbs (the bar above the chat no longer shows it) */
+export function setCrumbFile(host, file) {
+  const f = host && host.querySelector(".ws-cr-file"), sep = host && host.querySelector(".ws-cr-file-sep");
+  if (!f) return;
+  const name = String(file || "").trim();
+  if (f.textContent !== name) { f.textContent = name; f.title = name; }
+  f.hidden = sep.hidden = !name;
+}
+
 export function mountCrumbs(host, { part, projectsHref = "", onAsk, onNewPart } = {}) {
   const name = part || "This part";
   host.innerHTML = `<nav class="ws-crumbs" aria-label="Where you are">`
@@ -20,7 +29,8 @@ export function mountCrumbs(host, { part, projectsHref = "", onAsk, onNewPart } 
     + `<div class="ws-cr-menu" role="menu" hidden>`
     + `<button type="button" role="menuitem" data-a="rename">Rename</button>`
     + `<button type="button" role="menuitem" data-a="revisions">CAD revisions</button>`
-    + `<button type="button" role="menuitem" data-a="new">New part</button></div></nav>`;
+    + `<button type="button" role="menuitem" data-a="new">New part</button></div>`
+    + `<span class="ws-cr-sep ws-cr-file-sep" aria-hidden="true" hidden>/</span><span class="ws-cr ws-cr-file" hidden></span></nav>`;
   const btn = host.querySelector(".ws-cr-part"), menu = host.querySelector(".ws-cr-menu");
   const close = () => { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); };
   btn.addEventListener("click", (e) => {

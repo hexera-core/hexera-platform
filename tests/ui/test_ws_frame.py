@@ -301,3 +301,226 @@ def test_the_empty_page_shows_what_to_say_under_the_drop_zone(page, base_url):
     })()""")
     assert got == {"title": "Mesh your part", "asks": 3, "under": True, "buttons": 0}
     assert_clean(page, "the empty page")
+
+
+# ---------------------------------------------------------------- the status chip, chat folded
+
+_CHIP_CLEAR = """(() => {
+  const r = (el) => el.getBoundingClientRect();
+  const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const chip = document.getElementById('api-status'), c = r(chip), bar = r(document.getElementById('upload-bar'));
+  const pane = document.querySelector('#workbench > .ws-pane:not([hidden])');
+  const covered = pane ? [...pane.querySelectorAll('*')].filter((e) => !e.children.length && e.textContent.trim()
+    && r(e).width > 0 && hit(c, r(e))).map((e) => e.textContent.trim().slice(0, 40)) : ['no window shown'];
+  const near = ['file-label', 'wb-toggle'].filter((id) => { const e = document.getElementById(id);
+    return e && r(e).width > 0 && hit(c, r(e)); });
+  const gear = document.querySelector('header .h-settings');
+  return { shown: c.width > 0 && c.height > 0, inBar: c.top >= bar.top && c.bottom <= bar.bottom && c.left >= bar.left
+           && c.right <= bar.right, covered, near, gear: !!gear && r(gear).width > 0 && hit(c, r(gear)) };
+})()"""
+
+
+@pytest.mark.parametrize("w,h", [(1920, 1000), (1280, 800), (800, 900)])
+def test_the_status_chip_sits_in_the_top_row_and_never_covers_a_window(page, base_url, w, h):
+    page._send("Emulation.setDeviceMetricsOverride", {"width": w, "height": h, "deviceScaleFactor": 1, "mobile": False})
+    try:
+        _demo(page, base_url)
+        page.evaluate("document.getElementById('wb-toggle').click(); true")
+        page.wait_for("document.getElementById('app').classList.contains('wb-collapsed')", what="the chat to fold")
+        # a window whose title row starts at the work area's top left (09's Plot, or a stand-in where it is not in)
+        page.evaluate("""(async () => {
+          const r = await import('/static/js/workspace/registry.js');
+          if (!r.windowSpec('plot')) r.registerWindow({ id: 'plot', label: 'Plot', order: 40,
+            icon: '<svg viewBox="0 0 24 24"><path d="M4 20h16"/></svg>',
+            mount(el) { el.innerHTML = '<h2 class="t-plot">Plot · 1 build ticked</h2>'; } });
+          r.openWindow('plot', {});
+        })()""")
+        page.wait_for("!!document.querySelector('#workbench > .ws-pane[data-w=\"plot\"]:not([hidden])')", what="Plot")
+        # round 2: "cannot tell" is not said at all; down is said, small, in the top row
+        for state, label in (("unknown", "Status unknown"), ("down", "Some services are down"), ("down", "Reconnecting…")):
+            page.evaluate(f"(() => {{ const c = document.getElementById('api-status'); c.dataset.state = '{state}';"
+                          f" document.getElementById('api-lbl').textContent = '{label}'; return true; }})()")
+            page.settle(0.3)
+            got = page.evaluate(_CHIP_CLEAR)
+            if state == "unknown":
+                assert not got["shown"], (w, state, got)
+                continue
+            assert got == {"shown": True, "inBar": True, "covered": [], "near": [], "gear": False}, (w, state, got)
+    finally:
+        page._send("Emulation.clearDeviceMetricsOverride", {})
+
+
+# ---------------------------------------------------------------- round 2 of the chat look (cleaner, no gradient)
+
+def _sized(page, w, h):
+    page._send("Emulation.setDeviceMetricsOverride", {"width": w, "height": h, "deviceScaleFactor": 1, "mobile": False})
+
+
+def _unsized(page):
+    page._send("Emulation.clearDeviceMetricsOverride", {})
+
+
+@pytest.mark.parametrize("w,h", [(1440, 900), (1920, 1080)])
+def test_round2_a_flat_pane_with_nothing_above_the_messages(page, base_url, w, h):
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        got = page.evaluate("""(() => {
+          const cs = (e) => getComputedStyle(e), r = (e) => e.getBoundingClientRect();
+          const stage = document.getElementById('stage'), bar = document.getElementById('upload-bar');
+          const shownInBar = [...bar.children].filter((e) => r(e).width > 0 && cs(e).display !== 'none'
+            && cs(e).visibility !== 'hidden').map((e) => e.id || e.className);
+          const file = document.querySelector('.ws-top .ws-cr-file');
+          const onTop = (e) => { const b = r(e); const t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            return !!t && (t === e || e.contains(t)); };
+          const crumbsOnTop = [...document.querySelectorAll('.ws-top .ws-cr:not([hidden])')].every(onTop);
+          const toggleOnTop = onTop(document.getElementById('wb-toggle'));
+          const first = document.querySelector('#cc > *');
+          const chip = document.getElementById('api-status');
+          return { bg: cs(stage).backgroundColor, img: cs(stage).backgroundImage, page: cs(document.getElementById('app')).backgroundColor,
+                   blur: cs(stage).backdropFilter, shownInBar, file: file && !file.hidden ? file.textContent : null,
+                   barTop: r(bar).top, barBottom: r(bar).bottom, firstTop: first ? r(first).top : null,
+                   chipState: chip.dataset.state, chipShown: r(chip).width > 0, crumbsOnTop, toggleOnTop };
+        })()""")
+        assert got["img"] == "none" and got["blur"] in ("none", ""), got
+        assert got["bg"] == got["page"], got   # the page: #app's own near-black
+        assert got["shownInBar"] == ["wb-toggle"], got
+        assert got["file"] == "wing_v3.step" and got["crumbsOnTop"] and got["toggleOnTop"], got
+        assert got["chipState"] == "ok" or not got["chipShown"], "the badge shows when the link is not down"
+        # the link down: a small badge in the top row, over no message
+        page.evaluate("(() => { const c = document.getElementById('api-status'); c.dataset.state = 'down';"
+                      " document.getElementById('api-lbl').textContent = 'Reconnecting…'; return true; })()")
+        page.settle(0.3)
+        down = page.evaluate("""(() => { const c = document.getElementById('api-status').getBoundingClientRect();
+          const s = document.querySelector('#stage > .scroll').getBoundingClientRect();
+          return { top: c.top, bottom: c.bottom, h: c.height, right: c.right, stageTop: s.top }; })()""")
+        assert down["h"] > 0 and down["h"] <= 22 and down["bottom"] <= 44 and down["bottom"] <= down["stageTop"], down
+    finally:
+        _unsized(page)
+
+
+@pytest.mark.parametrize("w,h", [(1280, 800), (1440, 900), (1920, 1080), (2560, 1440)])
+def test_round2_the_box_lines_up_with_the_column_and_its_rim_is_faint(page, base_url, w, h):
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        got = page.evaluate("""(() => {
+          const cc = document.getElementById('cc'), box = document.getElementById('input-inner');
+          const c = cc.getBoundingClientRect(), b = box.getBoundingClientRect(), cs = getComputedStyle(cc);
+          const s = getComputedStyle(document.querySelector('#stage > .scroll'));
+          const tok = getComputedStyle(document.documentElement).getPropertyValue('--border').trim();
+          return { left: c.left + parseFloat(cs.paddingLeft), right: c.right - parseFloat(cs.paddingRight),
+                   boxLeft: b.left, boxRight: b.right, sbw: s.scrollbarWidth, sbc: s.scrollbarColor, tok };
+        })()""")
+        rim = "getComputedStyle(document.getElementById('input-inner'), '::before').borderTopColor"
+        page.evaluate("document.activeElement && document.activeElement.blur(); true")
+        page.settle(0.4)
+        got["before"] = page.evaluate(rim)
+        page.evaluate("document.getElementById('chat-input').focus(); true")
+        page.settle(0.4)
+        got["focused"] = page.evaluate(rim)
+        page.settle(1.2)   # the scrollbar fades out a moment after the last scroll (the demo's own)
+        got["sbc"] = page.evaluate("getComputedStyle(document.querySelector('#stage > .scroll')).scrollbarColor")
+        assert abs(got["left"] - got["boxLeft"]) <= 1 and abs(got["right"] - got["boxRight"]) <= 1, (w, got)
+        assert got["before"].endswith(".14)") and got["focused"].endswith(".28)"), got
+        assert got["sbw"] == "thin" and got["sbc"].count("rgba(0, 0, 0, 0)") == 2, got
+    finally:
+        _unsized(page)
+
+
+_FILL = """(() => { const S = window.__S; for (let i = 0; i < 24; i++)
+  S.chat(i % 2 ? 'assistant' : 'user', 'A line of the conversation, number ' + i + ', long enough to wrap a little.');
+  return true; })()"""
+_WHERE = """(() => { const s = document.querySelector('#stage > .scroll'); const l = document.querySelector('#stage > .cl-latest');
+  return { gap: Math.round(s.scrollHeight - s.scrollTop - s.clientHeight), top: Math.round(s.scrollTop),
+           latest: !!l && !l.hidden && l.getBoundingClientRect().height > 0 }; })()"""
+
+
+def _long_chat(page, base_url):
+    _sized(page, 1440, 700)
+    _demo(page, base_url)
+    page.evaluate("(async () => { window.__S = (await import('/static/js/render/stage.js')).Stage; })()")
+    page.evaluate(_FILL)
+    page.settle(0.3)
+
+
+_ALIGN = """(() => { const cc = document.getElementById('cc'), cs = getComputedStyle(cc), c = cc.getBoundingClientRect();
+  const b = document.getElementById('input-inner').getBoundingClientRect(), s = document.querySelector('#stage > .scroll');
+  return { left: Math.round(c.left + parseFloat(cs.paddingLeft) - b.left), right: Math.round(c.right - parseFloat(cs.paddingRight) - b.right),
+           gutter: s.offsetWidth - s.clientWidth }; })()"""
+
+
+def test_round2_new_lines_and_streamed_words_keep_the_bottom_in_view(page, base_url):
+    try:
+        _long_chat(page, base_url)
+        # a long conversation has a scrollbar: the box still lines up with the column
+        al = page.evaluate(_ALIGN)
+        assert abs(al["left"]) <= 1 and abs(al["right"]) <= 1, al
+        assert page.evaluate(_WHERE)["gap"] <= 2
+        page.evaluate("window.__S.chat('assistant', 'One more.'); true")
+        page.settle(0.2)
+        assert page.evaluate(_WHERE)["gap"] <= 2, "a new message left the bottom"
+        # a reply streamed word by word into its message
+        page.evaluate("""(async () => { const g = window.__S.chat('assistant', 'Streaming');
+          const t = (g && g.querySelector('.txt, .bubble, p')) || g || document.querySelector('#cc > :last-child');
+          for (let i = 0; i < 40; i++) { t.append(' word' + i + (i % 8 === 7 ? '\\n' : '')); await new Promise((r) => setTimeout(r, 10)); }
+        })()""")
+        page.settle(0.3)
+        got = page.evaluate(_WHERE)
+        assert got["gap"] <= 2 and not got["latest"], got
+    finally:
+        _unsized(page)
+
+
+def test_round2_scrolled_up_is_not_pulled_down_and_latest_takes_them_back(page, base_url):
+    try:
+        _long_chat(page, base_url)
+        page.evaluate("document.querySelector('#stage > .scroll').scrollTop = 0; true")
+        page.settle(0.3)
+        page.evaluate("window.__S.chat('assistant', 'Something new while they read.'); true")
+        page.settle(0.4)
+        got = page.evaluate(_WHERE)
+        assert got["top"] == 0 and got["latest"], got
+        page.evaluate("document.querySelector('#stage > .cl-latest').click(); true")
+        page.settle(0.3)
+        got = page.evaluate(_WHERE)
+        assert got["gap"] <= 2 and not got["latest"], got
+        # and following again: the next line keeps the bottom
+        page.evaluate("window.__S.chat('assistant', 'And again.'); true")
+        page.settle(0.2)
+        assert page.evaluate(_WHERE)["gap"] <= 2
+    finally:
+        _unsized(page)
+
+
+def test_round2_sending_jumps_to_the_bottom(page, base_url):
+    try:
+        _long_chat(page, base_url)
+        page.evaluate("document.querySelector('#stage > .scroll').scrollTop = 0; true")
+        page.settle(0.3)
+        page.evaluate("""(() => { const i = document.getElementById('chat-input'); i.disabled = false; i.focus();
+          i.value = 'what is the worst cell on #14?'; i.dispatchEvent(new Event('input', {bubbles: true}));
+          const s = document.getElementById('send-btn'); s.disabled = false; s.click(); return true; })()""")
+        page.settle(0.6)
+        got = page.evaluate(_WHERE)
+        assert got["gap"] <= 2 and not got["latest"], got
+    finally:
+        _unsized(page)
+
+
+def test_round2_a_saved_chat_opens_at_the_bottom_and_a_short_one_sits_on_the_box(page, base_url):
+    try:
+        _sized(page, 1440, 520)
+        _demo(page, base_url)
+        page.settle(1.0)
+        got = page.evaluate(_WHERE)
+        assert got["gap"] <= 2, got
+        _sized(page, 1440, 1400)
+        page.settle(0.5)
+        sit = page.evaluate("""(() => { const r = (e) => e.getBoundingClientRect();
+          const items = [...document.querySelectorAll('#cc > *')].filter((e) => r(e).height > 0);
+          const s = r(document.querySelector('#stage > .scroll')), box = r(document.getElementById('input-inner'));
+          return { above: r(items[0]).top - s.top, below: box.top - r(items.at(-1)).bottom }; })()""")
+        assert sit["above"] > 150 and sit["below"] < 60, sit
+    finally:
+        _unsized(page)

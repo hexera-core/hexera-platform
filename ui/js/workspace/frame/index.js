@@ -4,6 +4,7 @@
 // Boundaries: it binds the registry's working parts (registry._bind*) and nothing else reaches into it.
 import * as reg from "../registry.js";
 import "./workspace.js";
+import "./chat_scroll.js";   // the conversation reads bottom-up; the scrollbar only while scrolling
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 

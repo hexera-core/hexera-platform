@@ -207,3 +207,74 @@ def test_empty_and_error_states(live):
     words = live.evaluate("document.querySelector('#t-host .wpl-empty').textContent")
     assert words == "Build #14 could not be read just now.Try again", words
     assert_clean(live, "the empty and error states")
+
+
+def _pipeline_css(live):
+    live.evaluate("""new Promise((ok) => {
+      if (document.querySelector('link[href="/static/css/ws_pipeline.css"]')) return ok(true);
+      const l = document.createElement('link');
+      l.rel = 'stylesheet'; l.href = '/static/css/ws_pipeline.css';
+      l.onload = () => ok(true); l.onerror = () => ok(false);
+      document.head.appendChild(l);
+    })""")
+
+
+# each wire's two ports sit on the edges of the two cards it joins; no card overlaps another or leaves the window
+FLOW = """(async () => {
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const host = document.getElementById('t-host').getBoundingClientRect();
+  const flow = document.querySelector('#t-host .wpl-flow');
+  const cards = [...flow.querySelectorAll(':scope > .wpl-box')].map((c) => c.getBoundingClientRect());
+  const off = (p, r) => {
+    const dx = Math.max(r.left - p.x, 0, p.x - r.right), dy = Math.max(r.top - p.y, 0, p.y - r.bottom);
+    if (dx || dy) return Math.hypot(dx, dy);
+    return Math.min(p.x - r.left, r.right - p.x, p.y - r.top, r.bottom - p.y);
+  };
+  const mid = (c) => { const b = c.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; };
+  const wires = [...flow.querySelectorAll('.wpl-wire')].map((g) => {
+    const out = mid(g.querySelector('.wpl-port.is-out')), inn = mid(g.querySelector('.wpl-port.is-in'));
+    return { from: +g.dataset.from, to: +g.dataset.to,
+             outOff: off(out, cards[+g.dataset.from]), inOff: off(inn, cards[+g.dataset.to]),
+             failed: g.querySelector('.wpl-port.is-out').classList.contains('is-failed') };
+  });
+  let overlaps = 0;
+  cards.forEach((a, i) => cards.forEach((b, j) => {
+    if (j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) overlaps += 1;
+  }));
+  const outside = cards.filter((r) => r.left < host.left - 1 || r.right > host.right + 1).length;
+  const pane = document.getElementById('t-host');
+  return { shape: flow.dataset.shape, cards: cards.length, wires, overlaps, outside,
+           sideways: pane.scrollWidth - pane.clientWidth,
+           pulses: flow.querySelectorAll('.wpl-pulse').length };
+})()"""
+
+
+def test_the_flow_takes_the_shape_the_window_has_room_for_and_its_wires_join_the_cards(live):
+    setup(live)
+    _pipeline_css(live)
+    for width, shape in ((1400, "row"), (800, "zig"), (460, "col")):
+        live.evaluate(f"document.getElementById('t-host').style.width = '{width}px'")
+        live.wait_for(f"document.querySelector('#t-host .wpl-flow').dataset.shape === '{shape}'",
+                      what=f"the {shape} shape at {width} px")
+        got = live.evaluate(FLOW)
+        assert got["cards"] == 5 and got["overlaps"] == 0 and got["outside"] == 0 and got["sideways"] <= 1, (width, got)
+        assert [(w["from"], w["to"]) for w in got["wires"]] == [(0, 1), (1, 2), (2, 3), (3, 4)], (width, got)
+        assert all(w["outOff"] <= 2.5 and w["inOff"] <= 2.5 for w in got["wires"]), (width, got["wires"])
+        assert got["pulses"] == 4, (width, got)
+        # the failing step (Quality: Layer cover failed) has a red out port; no other port is red
+        assert [w["failed"] for w in got["wires"]] == [False, False, False, True], (width, got["wires"])
+
+    # the pointer on a card lights the wires into and out of it
+    live.evaluate("document.getElementById('t-host').style.width = '1400px'")
+    live.wait_for("document.querySelector('#t-host .wpl-flow').dataset.shape === 'row'", what="the row again")
+    live.evaluate(FLOW)
+    x, y = live.evaluate("""(() => { const r = document.querySelectorAll('#t-host .wpl-box')[2].getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + 12]; })()""")
+    live._send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+    live.wait_for("document.querySelectorAll('#t-host .wpl-wire.is-lit').length === 2", what="two lit wires")
+    lit = live.evaluate("[...document.querySelectorAll('#t-host .wpl-wire.is-lit')].map(g => +g.dataset.from)")
+    assert lit == [1, 2], lit
+    live._send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 2, "y": 2})
+    live.wait_for("document.querySelectorAll('#t-host .wpl-wire.is-lit').length === 0", what="the wires to go quiet")
+    live.evaluate("document.getElementById('t-host').style.width = '800px'")
+    assert_clean(live, "the flow's shapes")

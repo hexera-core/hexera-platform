@@ -206,3 +206,27 @@ def test_the_plot_card_opens_the_plot_window(live):
     assert out["rows"] == ["Worst shape against base size6 builds", "Shape spread of #5 and #7"], out
     assert out["calls"] == [["plot", {"plot": SPEC}], ["plot", {}]], out
     assert_clean(live, "the plot card")
+
+
+def test_a_plot_alone_on_the_last_row_fills_it(live):
+    setup(live)
+    live.evaluate("document.getElementById('t-host').style.width = '1400px'")
+    specs = [SPEC, {**SPEC, "kind": "line"}, {**SPEC, "kind": "bar"}]
+    live.evaluate(f"window.__win.show({{plots: {json.dumps(specs)}}})")
+    live.wait_for("document.querySelectorAll('#t-host .wsp-plot').length === 3", what="three plots")
+    live.settle(0.3)
+    rects = """[...document.querySelectorAll('#t-host .wsp-plot')].map(p => { const r = p.getBoundingClientRect();
+      return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; })"""
+    list_w = live.evaluate("Math.round(document.querySelector('#t-host .wsp-list').getBoundingClientRect().width)")
+    got = live.evaluate(rects)
+    # two side by side, then the third across the whole row: no hole
+    assert got[0][1] == got[1][1] and got[0][0] < got[1][0], got
+    assert got[2][1] > got[0][1] and abs(got[2][2] - list_w) <= 1, (got, list_w)
+    # one closed: two side by side, neither stretched
+    live.evaluate("document.querySelectorAll('#t-host .wsp-close')[2].click()")
+    live.wait_for("document.querySelectorAll('#t-host .wsp-plot').length === 2", what="two plots")
+    live.settle(0.3)
+    got = live.evaluate(rects)
+    assert got[0][1] == got[1][1] and abs(got[0][2] - got[1][2]) <= 1, got
+    live.evaluate("document.getElementById('t-host').style.width = '800px'")
+    assert_clean(live, "a plot alone on the last row")

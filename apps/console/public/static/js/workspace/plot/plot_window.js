@@ -130,7 +130,10 @@ export function createPlotWindow(deps) {
     if (typeof ResizeObserver === "function") {
       S.ro = new ResizeObserver(() => {
         cancelAnimationFrame(S.raf);
-        S.raf = requestAnimationFrame(() => S.plots.forEach((p) => { if (p.data && p.chart && p.chart.clientWidth !== p.drawnW) draw(p); }));
+        S.raf = requestAnimationFrame(() => {
+          fillRows();
+          S.plots.forEach((p) => { if (p.data && p.chart && p.chart.clientWidth !== p.drawnW) draw(p); });
+        });
       });
       S.ro.observe(S.list);
     }
@@ -238,6 +241,29 @@ export function createPlotWindow(deps) {
         setTimeout(() => p.el && p.el.classList.remove("is-new"), 400);
       }
     });
+    fillRows();
+  }
+
+  /* A plot left alone at the end of a row stretches over the row's empty places, so the grid never shows a hole:
+     three plots in two columns are two side by side and one across. */
+  function fillRows() {
+    if (!S.list) return;
+    const cols = Math.max(1, getComputedStyle(S.list).gridTemplateColumns.split(" ").filter(Boolean).length);
+    let pos = 0, last = null;
+    const close = () => {
+      if (last && pos) last.el.style.gridColumn = `span ${cols - pos + 1}`;
+      pos = 0;
+      last = null;
+    };
+    S.plots.forEach((p) => {
+      if (!p.el) return;
+      p.el.style.gridColumn = "";
+      if (p.wide) { close(); return; }
+      pos += 1;
+      last = p;
+      if (pos === cols) { pos = 0; last = null; }
+    });
+    close();
   }
 
   function addPlot() {
@@ -265,6 +291,7 @@ export function createPlotWindow(deps) {
 
   function sizeChart(p) {
     p.el.classList.toggle("is-wide", !!p.wide);
+    fillRows();
     p.chart.style.height = `${chartHeight(p.chart.clientWidth || p.el.clientWidth, p.wide)}px`;
   }
 
