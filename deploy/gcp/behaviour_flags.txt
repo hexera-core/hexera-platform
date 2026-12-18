@@ -1,0 +1,9 @@
+# NODE-5: the behaviour flags every deploy must state (deploy/gcp/scripts/check-behaviour-flags.sh).
+# One name per line; each is a key of the provision job's env in .github/workflows/deploy.yml.
+# A personal environment that leaves one empty fails its deploy; shared dev and prod get a warning.
+CAD_REPAIR_ENABLED          # CAD repair at all (settings/cad_repair.py)
+CAD_REPAIR_REVIEW_ENABLED   # repairs park for a person's review
+MESH_PROGRESSIVE_SNAPSHOT_ENABLED  # the in-progress mesh frame
+FEA_LOCAL_REWORK            # an FEA mark changes only the marked region (engines/fea_local_rework.py)
+SHELL_LOCAL_REWORK          # a shell mark changes only the marked region (engines/shell_mark.py)
+SHELL_AI_FIX                # the shell AI fix loop (engines/shell_ai_settings.py)
