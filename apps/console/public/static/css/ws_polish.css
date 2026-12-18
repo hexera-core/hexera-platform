@@ -1,0 +1,5 @@
+/* Responsibility: Package 10's cross-screen polish: the small fixes that keep every workspace screen to one look
+   (status/pkg_10_consistency_checklist.md). Loaded last, by ui/js/workspace/polish/index.js.
+   Boundaries: values from tokens.css only; no new colour, size or font. A fix that belongs to one package's own screen
+   goes to that package, not here. */
+
