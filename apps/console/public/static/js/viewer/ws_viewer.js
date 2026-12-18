@@ -11,7 +11,8 @@ import { b64f32 } from "./scene/vtk_load.js";
 import { shield } from "./view_controls.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const DIM = 0.45;
+/* how far the faces not chosen sink toward the backdrop: more when the chosen ones have a colour of their own */
+const DIM = 0.45, DIM_LIT = 0.62;
 
 /** Wire one viewer. `o`: {job, surf, host, entries, rw, cam, colourBox, opts: {sid, build}, metrics() (the built-in
  *  measures' keys), activeMetric(), setMetric(m) (toggles, as the canvas line does), sceneBg(), setCamera(c),
@@ -19,7 +20,7 @@ const DIM = 0.45;
 export function attachWorkspace(o) {
   const { job, surf, host, entries, rw, cam } = o;
   const faceCount = entries.reduce((s, en) => s + en.nCells, 0);
-  let extRgb = null, selMask = null, active = null, shownSig = null;
+  let extRgb = null, selMask = null, selRgb = null, active = null, shownSig = null;
 
   /* ---------------------------------------------------------------- the face colours */
   function setScalars(en, rgb) {
@@ -42,7 +43,10 @@ export function attachWorkspace(o) {
         const j = (at + i) * 3;
         if (extRgb) { rgb[i * 3] = extRgb[j]; rgb[i * 3 + 1] = extRgb[j + 1]; rgb[i * 3 + 2] = extRgb[j + 2]; }
         else { rgb[i * 3] = pc[0] * 255; rgb[i * 3 + 1] = pc[1] * 255; rgb[i * 3 + 2] = pc[2] * 255; }
-        if (selMask && !selMask[at + i]) for (let k = 0; k < 3; k++) rgb[i * 3 + k] = rgb[i * 3 + k] * (1 - DIM) + bg[k] * DIM;
+        if (!selMask) continue;
+        const d = selRgb ? DIM_LIT : DIM;
+        if (!selMask[at + i]) for (let k = 0; k < 3; k++) rgb[i * 3 + k] = rgb[i * 3 + k] * (1 - d) + bg[k] * d;
+        else if (selRgb) for (let k = 0; k < 3; k++) rgb[i * 3 + k] = selRgb[k];
       }
       setScalars(en, rgb);
       at += n;
@@ -99,8 +103,10 @@ export function attachWorkspace(o) {
       extRgb = rgb && rgb.length >= faceCount * 3 ? rgb : null;
       paint(); rw.render();
     },
-    /** indices: drawn faces to stand out (the rest sink toward the backdrop), or null for none. */
-    selectFaces(indices) {
+    /** indices: drawn faces to stand out (the rest sink toward the backdrop), or null for none. `rgb` ([r, g, b], 0 to
+     *  255): the colour they stand out in; left out, they keep their own. */
+    selectFaces(indices, rgb = null) {
+      selRgb = indices && Array.isArray(rgb) && rgb.length === 3 ? rgb : null;
       if (!indices) selMask = null;
       else { selMask = new Uint8Array(faceCount); for (const i of indices) if (i >= 0 && i < faceCount) selMask[i] = 1; }
       paint(); rw.render();
