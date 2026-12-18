@@ -171,15 +171,41 @@ def specs_for(session_id: str, engine: str | None) -> list[dict]:
     return own if own else defaults_for(engine)
 
 
+#: the name a study's own limit carries as a check (application/study_workers.check_study_build, package 04)
+STUDY_LIMIT = " (study limit)"
+
+
+def _study_specs(build: Any, rows: list[dict]) -> list[dict]:
+    """The build's study-limit checks as specs, so a re-check judges them again on the build's facts instead of
+    dropping them (the part's list does not hold them). One the part's list now checks the same way is not repeated."""
+    have = {(r.get("field"), r.get("op"), float(r["limit"])) for r in rows
+            if isinstance(r.get("limit"), (int, float)) and not isinstance(r.get("limit"), bool)}
+    out: list[dict] = []
+    for c in _get(build, "checks") or []:
+        name, field, op, limit = (_get(c, k) for k in ("name", "field", "op", "limit"))
+        if not (str(name or "").endswith(STUDY_LIMIT) and field and op in OPS
+                and isinstance(limit, (int, float)) and not isinstance(limit, bool)):
+            continue
+        if (field, op, float(limit)) in have:
+            continue
+        have.add((field, op, float(limit)))
+        out.append({"name": str(name), "field": str(field), "op": str(op), "limit": limit,
+                    "measure": _get(c, "measure")})
+    return out
+
+
 def check_build(session_id: str, number: int) -> list[dict] | None:
-    """Work out build `number`'s check list from its facts and write it into the ledger. None when the build is not
-    there. Never raises (a check list is never worth a build): failures are logged and None comes back."""
+    """Work out build `number`'s check list from its facts and write it into the ledger: the part's list, then the
+    build's own study-limit checks judged again. None when the build is not there. Never raises (a check list is never
+    worth a build): failures are logged and None comes back."""
     from meshpipeline.application import build_ledger as L
     try:
         b = L.get_build(session_id, int(number))
         if b is None:
             return None
-        rows = evaluate(specs_for(session_id, _get(b, "engine")), _get(b, "facts") or {})
+        facts = _get(b, "facts") or {}
+        rows = evaluate(specs_for(session_id, _get(b, "engine")), facts)
+        rows += evaluate(_study_specs(b, rows), facts)
         L.set_checks(session_id, int(number), _as_checks(rows))
         return rows
     except Exception:  # noqa: BLE001
@@ -202,5 +228,5 @@ def recheck_part(session_id: str) -> int:
     return n
 
 
-__all__ = ["DEFAULT_LIMITS", "FIELDS", "OPS", "check_build", "clean_specs", "default_facts", "defaults_for",
+__all__ = ["DEFAULT_LIMITS", "FIELDS", "OPS", "STUDY_LIMIT", "check_build", "clean_specs", "default_facts", "defaults_for",
            "evaluate", "fails", "recheck_part", "route_of", "specs_for"]

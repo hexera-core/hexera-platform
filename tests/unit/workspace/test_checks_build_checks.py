@@ -140,3 +140,25 @@ def test_a_broken_ledger_never_raises(ledger, monkeypatch):
         raise RuntimeError("db down")
     monkeypatch.setattr(ledger.l, "get_build", boom)
     assert BC.check_build("s1", 1) is None
+
+
+def test_a_study_builds_own_limits_survive_a_change_of_the_parts_list_and_are_judged_again(ledger):
+    """04's study limits are checks on the study's builds ("... (study limit)"), not on the part's list: when Opus or the
+    user changes the part's list, a re-check keeps them and judges them again on the build's facts."""
+    ledger.builds[3] = {"number": 3, "engine": "hexcore", "status": "passed", "study_id": "st1",
+                        "facts": {"cells": 1_500_000, "worst_shape": 0.25}}
+    study = {"name": "Worst shape (study limit)", "field": "worst_shape", "op": ">=", "limit": 0.3, "value": 0.25,
+             "result": "failed", "measure": None}
+    ledger.l.set_checks("s1", 3, [{"name": "Cells", "field": "cells", "op": "<=", "limit": 20_000_000,
+                                   "value": 1_500_000, "result": "passed", "measure": None}, study])
+    ledger.part = [{"name": "Cells", "field": "cells", "op": "<=", "limit": 1_000_000}]
+    assert BC.recheck_part("s1") == 1
+    rows = {r["name"]: r for r in ledger.written[3]}
+    assert rows["Cells"]["limit"] == 1_000_000 and rows["Cells"]["result"] == "failed"
+    assert rows["Worst shape (study limit)"]["result"] == "failed" and rows["Worst shape (study limit)"]["limit"] == 0.3
+    ledger.l.add_facts("s1", 3, {"worst_shape": 0.35})                      # judged again, never copied
+    BC.recheck_part("s1")
+    assert {r["name"]: r["result"] for r in ledger.written[3]}["Worst shape (study limit)"] == "passed"
+    ledger.part = [{"name": "Worst shape", "field": "worst_shape", "op": ">=", "limit": 0.3}]
+    BC.recheck_part("s1")                                                   # the part's list checks it now: said once
+    assert [r["field"] for r in ledger.written[3]] == ["worst_shape"]
