@@ -4,7 +4,8 @@
 # Owns: the tools' specs and handlers (role "lead", the user's chat), the hook registrations (turn_context,
 #   turn_end, study_round_done, study_ended) and the prompt text.
 # Boundaries: a handler uses only session.session_id, session.role, session.t and session.brief (start_plan also reads
-#   session.s's plan_to_build, the flag the plan card's Proceed follows). Every choice is Opus's;
+#   session.s's plan_to_build, the flag the plan card's Proceed follows; reopen_part_check asks geometry_hold whether
+#   the part check can open again - the API opens it, through the message authority). Every choice is Opus's;
 #   the handlers carry out and cap through application/study_lead.py and answer a refusal in plain words.
 # Collaborates with: engineer/ws_registry.py (tool, hook, prompt: loaded by load_all), application/study_lead.py.
 from __future__ import annotations
@@ -180,6 +181,9 @@ def start_plan(session, args: dict[str, Any]) -> dict[str, Any]:
     from meshpipeline.application import card_rule as CR
     from meshpipeline.application import chat_extras as CX
     sid = str(session.session_id)
+    turn = CX.current(sid)
+    if turn is not None and CR.part_again(sid, turn.key) is not None:
+        return {"refused": "this turn opens the part check again, so the old plan is withdrawn: a new one comes after it"}
     front = CR.front(sid)
     if front is not None and front.get("kind") != "plan":
         return {"refused": f"the card in front is {front.get('title') or front.get('kind')}, not your plan: only the "
@@ -191,11 +195,61 @@ def start_plan(session, args: dict[str, Any]) -> dict[str, Any]:
     refused = CR.approved(session, "plan", None, said)
     if refused:
         return {"refused": refused}
-    turn = CX.current(sid)
     if turn is None or not CR.ask_plan_go(sid, turn.key, said):
         return {"refused": "the start could not be kept just now: ask the user to press Proceed"}
     return {"starting": True, "says": "the build starts once your reply is out; say so in one short line and change "
                                       "nothing else this turn"}
+
+
+#: said to Opus when no part check can show the part again: the reason and the user's way on
+_NO_CHECK = ("the part check of this file can't be shown again here (it is off, or it never read the part), so nothing "
+             "changed. Tell the user so, and the way on: upload the part again and {what} there; the upload box is "
+             "below the chat")
+
+
+@REG.tool(_tool(
+    "reopen_part_check",
+    "Open the part check again on this part. The ONLY way to change what the mesh is for (FEA to CFD, CFD to FEA, flow "
+    "through it or around it) and the only way to mark its openings again ('actually it is CFD, air flowing through "
+    "it', 'I marked the wrong face as the inlet'). You decide from the user's words that they want it changed; a "
+    "question that only mentions the other analysis is answered, never this. The old plan and any waiting card are "
+    "withdrawn, the part check opens on the new analysis beside the chat once your reply is out, and the plan for it "
+    "comes after. Reply in one short line that it opens again and what for.",
+    {"said": {"type": "string", "description": "the user's own words from this message that ask for the change"},
+     "why": {"type": "string", "description": "what changes, in a few plain words"},
+     "analysis": {"type": "string", "enum": ["fea", "external_cfd", "internal_cfd", "cfd"],
+                  "description": "what the mesh is for now: fea, external_cfd (flow around it), internal_cfd (flow "
+                                 "through it), cfd (a flow, through or around not said). Leave it out when the "
+                                 "analysis stays and only the openings are marked again"}},
+    ["said", "why"]))
+def reopen_part_check(session, args: dict[str, Any]) -> dict[str, Any]:
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.application import chat_extras as CX
+    from meshpipeline.application import geometry_hold as GH
+    from meshpipeline.application.purpose_map import SET_ANALYSES
+    sid = str(session.session_id)
+    said, why = str(args.get("said") or "").strip(), str(args.get("why") or "").strip()
+    analysis = str(args.get("analysis") or "").strip()
+    if analysis and analysis not in SET_ANALYSES:
+        return {"refused": f"'{analysis}' is not an analysis the part check knows: {', '.join(SET_ANALYSES)}"}
+    refused = CR.quoted(session, said)
+    if refused:
+        return {"refused": refused}
+    if bool((getattr(session, "t", None) or {}).get("running")):
+        return {"refused": "a run of this part is going, so the part check can't open now. Tell the user: press Stop on "
+                           "the run or wait for it to end, then say it again"}
+    going = LEAD.running_study(sid)
+    if going:
+        return {"refused": f"the study '{going}' is still building on the part as it is. Tell the user: stop it or let "
+                           "it end, then say it again"}
+    if not GH.stage_can_reopen(sid):
+        return {"refused": _NO_CHECK.format(what="say what the mesh is for" if analysis else "mark its openings")}
+    turn = CX.current(sid)
+    if turn is None or not CR.ask_part_again(sid, turn.key, said=said, why=why, analysis=analysis):
+        return {"refused": "it could not be kept just now, so nothing changed: ask the user to send the message again"}
+    CR.take_plan_go(sid, turn.key)          # (a start asked earlier in this turn was for the old plan)
+    return {"opens": True, "says": "the part check opens again once your reply is out: say so in one short line, give "
+                                   "no plan and change nothing else this turn"}
 
 
 # ---------------------------------------------------------------------------------------------------- hooks
@@ -254,12 +308,16 @@ family, where the solver's result decides (convergence); (b) a study that picks 
 shape, cells). For FEA stress, lead with (a) and put its card up.
 Approval is the Proceed button OR words. You judge the words. A clear yes ("looks good", "go", "yep do it") starts
 the card in front: pass their words as `said` to start_plan (your Single mesh plan), study_round, start_family or
-make_version. Every typed message comes to you: a unit, the other analysis named, "ok" to the conditions, "yes" after
-a run - nothing is read for you.
+make_version. Every typed message comes to you and nothing is read for you. What carries each out:
+- a unit: set_unit;
+- the other analysis (FEA to CFD or back, flow through or around), or openings marked wrong: reopen_part_check;
+- a fluid, a speed or a y+: look_y_plus (air or water, or the fluid's nu_m2_s), then set_layers with the height it
+  gives; the flow's direction: set_flow. Put the new numbers in your plan;
+- "ok" to what you proposed keeps it as it is; "yes" after a run answers your own question.
 Anything unclear ("hmm ok", "maybe", "I guess") gets one short question. Never guess.
 If they type changes instead, answer and put up a NEW card with the changes. Code marks the older card Replaced. Only
 one card waits at a time, and only the newest can start.
 Questions and general talk get a plain answer and no card. Nothing builds without the user's approval.""")
 
 
-__all__ = ["end_study", "look_sample_points", "look_study", "propose_study", "start_plan", "study_round"]
+__all__ = ["end_study", "look_sample_points", "look_study", "propose_study", "reopen_part_check", "start_plan", "study_round"]

@@ -293,6 +293,19 @@ def card_waits(session_id: str) -> str | None:
     return str(open_[-1].get("id")) if open_ else None
 
 
+def running_study(session_id: str) -> str:
+    """The name of a study of this part that is building now; "" when none is (one that only waits for its Proceed is
+    a card, not work going)."""
+    sid = card_waits(session_id)
+    if not sid:
+        return ""
+    try:
+        st = get_study(sid)
+    except Refused:
+        return ""
+    return "" if st.get("status") == "waiting_proceed" else str(st.get("name") or sid)
+
+
 def get_study(study_id: str) -> dict[str, Any]:
     try:
         got = engine().get_study(str(study_id))

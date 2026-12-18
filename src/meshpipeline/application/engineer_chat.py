@@ -37,8 +37,10 @@ def applies(session) -> bool:
     CFD session on a CAD body at the same steps (engines/cfd_engineer)."""
     if not (solid_path(session) or cfd_path(session)):
         return False
-    gate = getattr(session, "intake_gate", None) or {}
-    return bool((gate.get("approval") or {}).get("payload"))     # no plan yet: the intake's questions still run
+    approval = (getattr(session, "intake_gate", None) or {}).get("approval") or {}
+    # no plan yet: the intake's questions still run. The same once the part check was opened again after the plan (the
+    # analysis or the openings changed): the old plan's route is over, and the part check speaks until the new plan
+    return bool(approval.get("payload")) and not approval.get("part_reopened")
 
 
 def solid_path(session) -> bool:

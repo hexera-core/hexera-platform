@@ -253,6 +253,57 @@ def take_plan_go(session_id: str, key: str) -> str:
     return str(row.get("said") or "")
 
 
+# --------------------------------------------------------------------------------------- the part check opened again
+#: the object Opus's "open the part check again" waits in until the API does it, after the turn's record is saved
+PART_AGAIN = "part_again.json"
+ASKED, DONE, FAILED = "asked", "done", "failed"
+
+
+def quoted(session: Any, said: Any) -> str:
+    """"" WHEN `said` IS IN THE USER'S OWN MESSAGE OF THIS TURN, else the refusal in words for Opus."""
+    from meshpipeline.application import study_lead as LEAD
+    text, _ctx = LEAD.turn_words(session)
+    if NOT_TYPED in str(text) or not _norm(text):
+        return "this turn was not typed by the user"
+    s = _norm(said)
+    if not s or s not in _norm(text):
+        return "`said` must be the user's own words from this message"
+    return ""
+
+
+def ask_part_again(session_id: str, key: str, *, said: str, why: str, analysis: str) -> bool:
+    """OPUS READ THAT THE PART CHECK MUST OPEN AGAIN (its reopen_part_check, once quoted() passed): kept for the turn
+    `key`; the API opens it through the message authority when it collects that turn's reply."""
+    return _write(session_id, {"key": str(key), "said": str(said), "why": str(why), "analysis": str(analysis),
+                               "state": ASKED, "at": time.time()}, PART_AGAIN)
+
+
+def part_again(session_id: str, key: str | None = None) -> dict[str, Any] | None:
+    """The part's last "open the part check again" (of turn `key` when given), None when there is none."""
+    row = _read(session_id, PART_AGAIN)
+    if not row or not row.get("key") or (key is not None and str(row.get("key")) != str(key)):
+        return None
+    return row
+
+
+def part_again_settled(session_id: str, row: dict[str, Any], state: str, reply: str = "") -> None:
+    _write(session_id, {**row, "state": state, "reply": reply, "settled_at": time.time()}, PART_AGAIN)
+
+
+def part_reopened(session_id: str, key: str) -> bool:
+    """Whether the part check was opened again by turn `key`."""
+    return (part_again(session_id, key) or {}).get("state") == DONE
+
+
+def withdraw(session_id: str) -> None:
+    """THE PART CHECK OPENED AGAIN: every card up so far is for the part as it was. Each waiting one shows Replaced and
+    can never start (the plan's too); the next plan is the card in front."""
+    given = _plan_given(session_id) and not plan_replaced(session_id)
+    put_up(session_id, "plan", None, title("plan"))
+    if given:
+        _push_replaced(session_id, {"kind": "plan", "ref": None, "title": title("plan")})
+
+
 __all__ = ["APPROVED", "CONTEXT_KEY", "FRONT", "KIND_WORDS", "NOT_TYPED", "PLAN_GO", "WAITING", "approved",
-           "ask_plan_go", "front", "holds_plan", "plan_after_turn", "plan_replaced", "put_up", "started",
-           "take_plan_go", "title"]
+           "ask_part_again", "ask_plan_go", "front", "holds_plan", "part_again", "part_again_settled", "part_reopened",
+           "plan_after_turn", "plan_replaced", "put_up", "quoted", "started", "take_plan_go", "title", "withdraw"]

@@ -388,6 +388,10 @@ function engineerLater(sessionId, key, waiting) {
         }
         if (got.brief) deps.brief(got.brief);
       }
+      // WHAT THE REPLY SET GOING, in our own line under it (the part check's, or why it could not open)
+      if (got.then && got.then.reply) deps.chat("assistant", got.then.reply);
+      // OPUS OPENED THE PART CHECK AGAIN (the analysis changed, or the openings are marked again): its stage opens
+      if (got.restage) { end(); reopenStage(sessionId); return; }
       if (got.done && got.job_id) openStartedRun(got.job_id);
       const f = got.followup;
       if (f === "waiting") { again(FOLLOW_UP_POLL_MS); return; }
@@ -515,6 +519,13 @@ function followCheckAfterWords(sessionId) {
   getGeometryCheck(sessionId).then((c) => {
     if (c && stage === _stage && getState.sessionId() === sessionId) safeUpdate(stage, c);
   }).catch(() => { /* the next message tries again */ });
+}
+
+/** THE STAGE OPENS AGAIN (the analysis changed after it, or the openings are marked again): the part is checked on the
+ *  new route's stage. Also after a reload of a finished run's page (chat history's `restage`). */
+export function reopenStage(sessionId) {
+  _checkState = null; _stageOpen = false; holdForDrawing();
+  return watchGeometryCheck(sessionId);
 }
 
 /** Exported for the ui tier only (it drives the watch over a stood-in network); the upload starts it. */
@@ -905,8 +916,7 @@ async function sendTurn(txt, sessionId, extra, carries, again) {
       return;
     }
     if (d.restage) {
-      // THE STAGE OPENS AGAIN (the analysis changed after it): the part is checked on the new route's stage
-      _checkState = null; _stageOpen = false; holdForDrawing(); watchGeometryCheck(sessionId);
+      reopenStage(sessionId);
       return;
     }
     // (a message answered while ITS run goes names that run: its box is drawn already - never a second one; the box
