@@ -95,7 +95,7 @@ def test_a_study_runs_on_the_real_engine_from_card_to_best(real):
         {"commands": [{"op": "size", "where": "all", "size_mm": m}], "note": f"size {m}"} for m in (2, 4, 8)]})["builds"]
     assert SS.get_study(sid).status == "running"
     assert [x["round"] for x in real.cards if x.get("round")] == [1]
-    real.outcome.update({a: _ok(25_000_000, 0.40, "Too many cells: 25 M."),
+    real.outcome.update({a: _ok(4_000_000, 0.05, "Slivers at the flap root: worst shape 0.05."),
                          b: _ok(3_400_000, 0.23, "Passed at 3.4 M cells; slivers gone at the flap root."),
                          c: {"status": "not_delivered", "reason": "Layers collapsed at the trailing edge."}})
     real.woken.clear()
@@ -109,6 +109,9 @@ def test_a_study_runs_on_the_real_engine_from_card_to_best(real):
     assert f"#{c} Not delivered" in ctx and "Layers collapsed" in ctx
     assert f"Best so far by worst shape, among builds that pass every check: #{b} 0.23." in ctx
     assert "Budget: 3 of 6 builds used." in ctx
+    assert f"#{a} Passed · cells 4.0 M" in ctx or f"#{a} Passed · cells 4 M" in ctx
+    assert "misses the study's limit Worst shape ≥ 0.1" in ctx
+    assert "Read the numbers and the pictures, then" in ctx
     # the end goes through the engine's Best contract
     says(s, "study round")
     assert "does not pass every check" in T.end_study(s, {"best": a, "why": "x"})["refused"]
@@ -171,3 +174,16 @@ def test_the_users_typed_cell_count_reaches_04s_cell_ceiling(real):
     assert SS.study_record(plain)["user_cells"] is None
     assert SS.study_record(typed)["user_cells"] == 45_000_000
     assert SS.cell_ceiling(SS.study_record(typed)) >= 45_000_000 > SS.cell_ceiling(SS.study_record(plain))
+
+
+def test_the_samplers_vary_hints_and_a_bad_shape_never_crash_the_card(real):
+    vary = [{"field": "base_size_mm", "from": 2, "to": 9, "step": 0.5}, {"field": "growth", "from": 1.1, "to": 1.4,
+                                                                         "log": True}]
+    assert len(T.look_sample_points(real.s, {"n": 4, "vary": vary})["points"]) == 4
+    args = {"name": "Map", "aim": {**AIM, "why": "x"}, "limits": [{**LIMITS[0], "name": "Cells"}], "vary": vary,
+            "worker_mode": "as_set", "plan": "a map of 4", "budget": 4, "card_numbers": ["cells"]}
+    sid = T.propose_study(real.s, args)["study"]                 # the same vary list the sampler took
+    assert [v.model_dump(by_alias=True) for v in SS.get_study(sid).vary] == [
+        {"field": "base_size_mm", "from": 2, "to": 9}, {"field": "growth", "from": 1.1, "to": 1.4}]
+    bad = T.propose_study(real.s, {**args, "limits": [{"field": "cells", "op": "about", "value": 5}]})
+    assert "refused" in bad and "Traceback" not in bad["refused"]
