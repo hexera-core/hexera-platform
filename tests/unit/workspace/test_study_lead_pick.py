@@ -67,3 +67,20 @@ def test_no_builds_gives_empty_facts():
     got = best_by_aim([], AIM_HIGH, LIMITS)
     assert got == {"ranked": [], "near_best": [], "closest": None, "aim_not_measured": [], "not_delivered": [],
                    "building": []}
+
+
+def test_equal_aim_values_go_fewer_cells_first_then_the_newer_build():
+    # (the lab study's three builds at worst shape 0.137, plus a newer twin of #5 and one with no cell count)
+    builds = [b(2, cells=5921, layer_cover_pct=97, worst_shape=0.137),
+              b(5, cells=5901, layer_cover_pct=97, worst_shape=0.137),
+              b(6, cells=9910, layer_cover_pct=97, worst_shape=0.137),
+              b(8, cells=5901, layer_cover_pct=97, worst_shape=0.137),
+              b(9, layer_cover_pct=97, worst_shape=0.137),
+              b(4, cells=7578, layer_cover_pct=97, worst_shape=0.167)]
+    limits = [{"field": "layer_cover_pct", "op": ">=", "value": 95}]
+    got = best_by_aim(builds, AIM_HIGH, limits, ["cells", "worst_shape"])
+    assert [r["build"] for r in got["ranked"]] == [4, 8, 5, 2, 6, 9]
+    assert all(set(r) <= {"build", "value", "numbers"} for r in got["ranked"])
+    # aim low: the same rule on a tie
+    low = best_by_aim([b(1, cells=3e6, layer_cover_pct=97), b(3, cells=3e6, layer_cover_pct=97)], AIM_LOW, LIMITS)
+    assert [r["build"] for r in low["ranked"]] == [3, 1]
