@@ -318,6 +318,8 @@ class Card(_Shape):
     buttons: list[str] = PField(default_factory=list)
     # a compare card shows two same-camera pictures; other cards leave it empty
     pictures: list[Picture] = PField(default_factory=list)
+    # the study round a swarm card belongs to, so a reload puts the cards back in time order (None outside a study)
+    round: int | None = None
 
 
 class ViewShow(_Shape):

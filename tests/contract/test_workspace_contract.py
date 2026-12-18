@@ -31,6 +31,7 @@ SHAPES = {
     "push_view_plot.json": W.PushView,
     "push_card.json": W.PushCard,
     "push_card_compare.json": W.PushCard,
+    "push_card_round.json": W.PushCard,
     "push_study.json": W.PushStudy,
     "push_worker.json": W.PushWorker,
     "history_message.json": W.HistoryAdditions,
@@ -84,6 +85,12 @@ def test_every_contract_name_exists():
                  "Round", "Worker", "Version", "VersionDiff", "Card", "ViewShow"):
         assert isinstance(getattr(W, name), type), name
     assert W.VERSION == "workspace-v1"
+
+
+def test_a_card_without_a_round_leaves_it_out():
+    card = W.Card.model_validate(_load("push_card.json")["card"])
+    assert card.round is None
+    assert "round" not in card.model_dump(by_alias=True, mode="json", exclude_unset=True)
 
 
 def test_status_words_are_closed():
