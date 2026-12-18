@@ -1,6 +1,6 @@
 #!/bin/bash
-# Responsibility: Bring one worker instance up - the pipeline container, the geometry-check container beside it, and nothing else.
-# Owns: docker install, registry auth, and both containers' run arguments.
+# Responsibility: Bring one worker instance up - the pipeline container, the geometry-check and study containers beside it, and nothing else.
+# Owns: docker install, registry auth, and the three containers' run arguments.
 # Boundaries: it runs what it is told to run; the image digest and every endpoint arrive as instance metadata.
 #
 # This is the MIG instance startup script. It is deliberately free of configuration: the image
@@ -11,7 +11,9 @@
 # The simulation container runs the celery worker at concurrency 1 - the fleet's capacity is its
 # instance count, so a job's cost is attributable to a whole instance and one stuck job cannot
 # occupy a slot another job would need. The geometry-check container beside it is the slot the
-# simulation queue cannot take: an upload is drawn while a job runs, not after it.
+# simulation queue cannot take: an upload is drawn while a job runs, not after it. The study
+# container is a third set of slots, for a study's worker engineers, so a study never takes a slot a
+# chat turn or a part check needs.
 set -euxo pipefail
 
 md() { curl -sf -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/attributes/$1"; }
@@ -218,10 +220,11 @@ WORKER_UID="$(docker run --rm --entrypoint id "${WORKER_IMAGE}" -u 2>/dev/null |
 mkdir -p /var/lib/hexera/workspaces /var/lib/hexera/data
 chown "${WORKER_UID}:${WORKER_UID}" /var/lib/hexera/workspaces /var/lib/hexera/data
 
-# BOTH CONTAINERS CARRY THE VM'S HOSTNAME, so their celery node names are celery@<vm> and
-# geometry@<vm> rather than two unrelated container ids. An idle simulation worker about to remove
-# its own VM (src/meshpipeline/runtime/idle_retire.py) asks geometry@<its own hostname> whether it
-# is running a check first - which only works if that name is predictable from inside the container.
+# EVERY CONTAINER CARRIES THE VM'S HOSTNAME, so their celery node names are celery@<vm>,
+# geometry@<vm> and study@<vm> rather than unrelated container ids. An idle simulation worker about
+# to remove its own VM (src/meshpipeline/runtime/idle_retire.py) asks geometry@ and study@<its own
+# hostname> whether they are running anything first - which only works if those names are
+# predictable from inside the container.
 WORKER_HOSTNAME="$(hostname)"
 
 # A LIVE PROCESS IS NOT A WORKING WORKER. Shared dev, 2026-10-16: the geometry worker's broker
@@ -279,6 +282,29 @@ docker run -d --name hexera-geometry-worker --restart always --stop-timeout "${G
   celery -A meshpipeline.runtime.celery_worker worker \
     --queues geometry_checks --concurrency 2 --loglevel info --hostname geometry@%h
 
+# THE STUDY QUEUE (workspace package 04), IN A CONTAINER OF ITS OWN. A study's worker Opus engineers
+# each run as one `worker.tasks.study_worker_turn` on `study_workers` (celery_app.py task_routes),
+# apart from the geometry queue, so a study of sixteen builds never sits in front of another user's
+# chat turn or part check. Same image, same settings, same mounts, same healthcheck. Its slots come
+# from the template (`study-worker-slots`, create-worker-fleet.sh), default 4: one slot holds one
+# build. The study engine itself holds the pool to STUDY_POOL (settings/study.py) across every
+# process, so extra slots stay idle and fewer make workers wait their turn in the queue. Prefetch 1:
+# a turn is acknowledged on receipt, so a worker should not reserve turns it cannot start yet. The
+# stop budget is the geometry container's: a turn is never handed back (the study reaps a lost one),
+# so a longer one would buy nothing. NOT COUNTED by the autoscaler: an idle simulation worker keeps
+# its VM while this container holds a turn (runtime/celery_worker.py CeleryTap.neighbour_holding).
+STUDY_WORKER_SLOTS="$(md study-worker-slots || true)"
+[[ "${STUDY_WORKER_SLOTS}" =~ ^[1-9][0-9]*$ ]] || STUDY_WORKER_SLOTS=4
+docker rm -f hexera-study-worker >/dev/null 2>&1 || true
+docker run -d --name hexera-study-worker --restart always --stop-timeout "${GEOMETRY_STOP_TIMEOUT}" --hostname "${WORKER_HOSTNAME}" \
+  "${HEALTH_FLAGS[@]}" \
+  --env-file /etc/hexera/worker.env \
+  -v /var/lib/hexera/workspaces:/srv/workspaces \
+  -v /var/lib/hexera/data:/srv/data \
+  "${WORKER_IMAGE}" \
+  celery -A meshpipeline.runtime.celery_worker worker \
+    --queues study_workers --concurrency "${STUDY_WORKER_SLOTS}" --prefetch-multiplier 1 --loglevel info --hostname study@%h
+
 # THE WATCHDOG (watchdog.sh, delivered as the `watchdog-script` metadata key): restarts a container
 # docker has marked unhealthy, and publishes the `hexera/*` guest attributes - each container's image
 # reference and health - that create-worker-fleet.sh reads to prove a rolled VM runs the new digest.
@@ -315,7 +341,7 @@ systemctl restart hexera-worker-watchdog
 # NO BEAT HERE EITHER. celery_app.py's schedule - the stalled-job reaper, the upload purge, the
 # orphan reconcile - runs for a hosted deployment as the maintenance sweep, a scheduled Cloud Run
 # job (deploy/gcp/scripts/create-maintenance-sweep.sh). A beat beside every worker would run the
-# schedule once per instance, and the two workers here consume only the simulation and
-# geometry-check queues, so a beat's cleanup tasks would have no consumer anyway. Until that job existed nothing hosted ran the
+# schedule once per instance, and the workers here consume only the simulation, geometry-check and
+# study queues, so a beat's cleanup tasks would have no consumer anyway. Until that job existed nothing hosted ran the
 # reaper, and a job whose instance the autoscaler replaced stayed `running` for good.
 # tests/unit/deploy/test_fleet_schedule_contract.py holds both facts.

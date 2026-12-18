@@ -33,8 +33,10 @@
 # `docker stop` gives up with SIGKILL at the end of its timeout, and a job still unreleased then is
 # re-run once by the reaper.
 #
-# BOTH CONTAINERS, AT ONCE. The geometry-check worker only ever holds seconds of work, so it gets a
-# shorter budget, and stopping it in parallel costs the simulation worker nothing.
+# EVERY CONTAINER, AT ONCE. The geometry-check worker only ever holds seconds of work, so it gets a
+# shorter budget, and stopping it in parallel costs the simulation worker nothing. The study worker
+# gets the same short budget: a study turn is never handed back (the study reaps a lost one), so
+# waiting longer for it would buy nothing.
 #
 # The same stop timeouts are set on the containers themselves (startup.sh), because docker's own
 # shutdown on a stopping VM may reach the containers before this script does - either way the job
@@ -57,4 +59,5 @@ GEOMETRY_STOP_TIMEOUT="$(md geometry-stop-timeout || true)"
 
 docker stop --time "${WORKER_STOP_TIMEOUT}" hexera-worker &
 docker stop --time "${GEOMETRY_STOP_TIMEOUT}" hexera-geometry-worker &
+docker stop --time "${GEOMETRY_STOP_TIMEOUT}" hexera-study-worker &
 wait

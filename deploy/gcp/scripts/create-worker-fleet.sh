@@ -141,6 +141,14 @@ if [ "${WORKER_PROVISIONING_MODEL}" = SPOT ] && [ "${WORKER_STOP_TIMEOUT}" -gt 2
    WORKER_PROVISIONING_MODEL=STANDARD."
 fi
 
+# THE STUDY SLOTS ON ONE INSTANCE (workspace package 04): the --concurrency of the study container
+# (worker/startup.sh), which drains `study_workers`. One slot holds one study worker's build. The
+# study engine holds the pool to STUDY_POOL (settings/study.py, 16) by itself, so this only says how
+# many of those run at once on each instance; four instances at the default give the whole pool.
+STUDY_WORKER_SLOTS="${STUDY_WORKER_SLOTS:-4}"
+[[ "${STUDY_WORKER_SLOTS}" =~ ^[0-9]+$ ]] && [ "${STUDY_WORKER_SLOTS}" -gt 0 ] \
+  || die "STUDY_WORKER_SLOTS must be a positive whole number, got '${STUDY_WORKER_SLOTS}'"
+
 # scaling - the same knobs create-queue-depth-publisher.sh reads, so the two writers of this policy
 # cannot disagree about it
 WORKER_MIG_MIN_REPLICAS="${WORKER_MIG_MIN_REPLICAS:-0}"
@@ -719,6 +727,8 @@ WORKER_METADATA=(
   # (a reclaimed Spot VM has ~30 s, a deleted on-demand VM ~90 s) and the scripts are static files.
   "worker-stop-timeout=${WORKER_STOP_TIMEOUT}"
   "geometry-stop-timeout=${GEOMETRY_STOP_TIMEOUT}"
+  # The study container's slots (STUDY_WORKER_SLOTS above), read by startup.sh as its --concurrency.
+  "study-worker-slots=${STUDY_WORKER_SLOTS}"
   # THE OBJECT STORE AND THE DEPLOYMENT'S OWN NAMES, from the same variables create-api-service.sh
   # gives the API. The env object above is published once, from .env.example, the first time a
   # personal environment's fleet is created and never again - so without these a dev-<slug> worker

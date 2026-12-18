@@ -12,6 +12,7 @@ from celery.signals import (
 
 from meshpipeline.adapters.pipeline_execution.celery_app import celery_app  # noqa: F401  (celery -A target)
 from meshpipeline.runtime.observability.sentry import setup_sentry
+from meshpipeline.settings import study as study_cfg
 
 
 class ConsumerHeartbeat(bootsteps.StartStopStep):
@@ -145,49 +146,54 @@ class CeleryTap:
         self._consumer.call_soon(self._consumer.add_task_queue, self._queue)
 
     def neighbour_holding(self, timeout: float = 3.0) -> int | None:
-        """How many checks the geometry worker on this VM is running - it goes down with the VM too.
+        """How many tasks the geometry and study workers on this VM hold - they go down with the VM too.
 
-        Asked of `geometry@<this hostname>` over celery's own inspect channel: deploy/gcp/worker/
-        startup.sh gives both containers the VM's hostname so that name is known here. None when
-        nobody answers - on a VM with no geometry worker, or one too broken to answer, which then has
-        nothing running it could finish."""
-        node = _geometry_node()
+        Asked of `geometry@<this hostname>` and `study@<this hostname>` over celery's own inspect channel:
+        deploy/gcp/worker/startup.sh gives every container the VM's hostname so those names are known here.
+        A study worker's build runs for many minutes with no simulation job on the VM, and the VM must not
+        be removed under it. None when nobody answers - on a VM with neither worker, or with both too
+        broken to answer, which then have nothing running they could finish."""
+        nodes = [node for _, node in _neighbours()]
         try:
-            inspect = celery_app.control.inspect(destination=[node], timeout=timeout)
+            inspect = celery_app.control.inspect(destination=nodes, timeout=timeout)
             replies = inspect.active() or {}
-            # a check it has received and not started yet goes down with the VM too
+            # a task received and not started yet goes down with the VM too
             reserved = inspect.reserved() or {}
         except Exception:  # noqa: BLE001 - an unanswerable question is "nobody answered"
             return None
-        if node not in replies:
+        answered = [node for node in nodes if node in replies]
+        if not answered:
             return None
-        return len(replies[node] or []) + len(reserved.get(node) or [])
+        return sum(len(replies[node] or []) + len(reserved.get(node) or []) for node in answered)
 
     def neighbour_stop_taking(self, timeout: float = 3.0) -> None:
-        """The geometry worker on this VM takes no new check (it keeps the ones it holds). Never raises: a
-        worker that does not answer is asked what it holds next, and staying is always safe."""
-        try:
-            celery_app.control.cancel_consumer(GEOMETRY_QUEUE, destination=[_geometry_node()], reply=True,
-                                               timeout=timeout)
-        except Exception:  # noqa: BLE001 - see above
-            pass
+        """The geometry and study workers on this VM take no new task (they keep the ones they hold). Never
+        raises: a worker that does not answer is asked what it holds next, and staying is always safe."""
+        for queue, node in _neighbours():
+            try:
+                celery_app.control.cancel_consumer(queue, destination=[node], reply=True, timeout=timeout)
+            except Exception:  # noqa: BLE001 - see above
+                pass
 
     def neighbour_resume_taking(self, timeout: float = 3.0) -> None:
-        try:
-            celery_app.control.add_consumer(GEOMETRY_QUEUE, destination=[_geometry_node()], reply=True,
-                                            timeout=timeout)
-        except Exception:  # noqa: BLE001 - the geometry worker's liveness check restarts a stuck one
-            pass
+        for queue, node in _neighbours():
+            try:
+                celery_app.control.add_consumer(queue, destination=[node], reply=True, timeout=timeout)
+            except Exception:  # noqa: BLE001 - each worker's liveness check restarts a stuck one
+                pass
 
 
 #: The queue the geometry-check container consumes (celery_app task_routes; deploy/gcp/worker/startup.sh).
 GEOMETRY_QUEUE = "geometry_checks"
+#: The queue the study container consumes (settings/study.STUDY_QUEUE; deploy/gcp/worker/startup.sh).
+STUDY_QUEUE = study_cfg.STUDY_QUEUE
 
 
-def _geometry_node() -> str:
-    """The geometry worker beside this one: deploy/gcp/worker/startup.sh gives both containers the VM's hostname."""
+def _neighbours() -> list[tuple[str, str]]:
+    """(queue, celery node) of every worker beside this one on the VM, the geometry worker first."""
     import socket
-    return f"geometry@{socket.gethostname()}"
+    host = socket.gethostname()
+    return [(GEOMETRY_QUEUE, f"geometry@{host}"), (STUDY_QUEUE, f"study@{host}")]
 
 
 @worker_ready.connect

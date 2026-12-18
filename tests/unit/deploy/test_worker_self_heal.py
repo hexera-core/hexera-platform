@@ -28,8 +28,8 @@ def _run_block(name: str) -> str:
     return STARTUP[start:STARTUP.find("\n\n", start)]
 
 
-@pytest.mark.parametrize("name", ["hexera-worker", "hexera-geometry-worker"])
-def test_both_containers_carry_the_liveness_healthcheck(name):
+@pytest.mark.parametrize("name", ["hexera-worker", "hexera-geometry-worker", "hexera-study-worker"])
+def test_every_container_carries_the_liveness_healthcheck(name):
     assert '"${HEALTH_FLAGS[@]}"' in _run_block(name)
     flags = STARTUP[STARTUP.index("HEALTH_FLAGS=("):]
     flags = flags[: flags.index(")\n")]
@@ -74,7 +74,11 @@ case "$1" in
     fmt="$3"; name="$4"
     case "${fmt}" in
       *State.Running*)
-        if [ "${name}" = hexera-worker ]; then echo "${FAKE_WORKER_STATE:-true healthy}"; else echo "${FAKE_GEOMETRY_STATE:-true healthy}"; fi ;;
+        case "${name}" in
+          hexera-worker) echo "${FAKE_WORKER_STATE:-true healthy}" ;;
+          hexera-study-worker) echo "${FAKE_STUDY_STATE:-true healthy}" ;;
+          *) echo "${FAKE_GEOMETRY_STATE:-true healthy}" ;;
+        esac ;;
       *Config.Image*) echo "${FAKE_IMAGE:-app@sha256:c0ffee}" ;;
       *Health.Log*) echo "the consumer last beat 300s ago" ;;
     esac ;;
@@ -128,7 +132,14 @@ def test_a_healthy_fleet_is_left_alone_and_reported(watchdog):
     assert "restart" not in docker
     assert ga["worker-image"] == ga["geometry-image"] == "app@sha256:c0ffee"
     assert ga["worker-health"] == ga["geometry-health"] == "healthy"
+    assert ga["study-image"] == "app@sha256:c0ffee" and ga["study-health"] == "healthy"
     assert ga["heartbeat"].isdigit()
+
+
+def test_an_unhealthy_study_container_is_restarted_with_the_geometry_budget(watchdog):
+    done, docker, _, _ = watchdog(FAKE_STUDY_STATE="true unhealthy")
+    assert done.returncode == 0, done.stderr
+    assert [ln for ln in docker.splitlines() if ln.startswith("restart")] == ["restart -t 30 hexera-study-worker"]
 
 
 def test_a_container_being_shut_down_is_never_restarted(watchdog, tmp_path):

@@ -70,10 +70,29 @@ def test_the_worker_task_runs_on_the_study_queue():
     assert cfg.STUDY_POOL == 16
 
 
-def test_the_deploy_note_names_the_queue_and_is_not_applied():
-    note = (REPO / "deploy" / "gcp" / "worker" / "study_workers.md").read_text()
-    assert "--queues study_workers" in note and "not applied" in note
-    assert "study_workers" not in (REPO / "deploy" / "gcp" / "worker" / "startup.sh").read_text()
+def test_the_fleet_runs_a_study_container_on_the_study_queue_alone():
+    worker = REPO / "deploy" / "gcp" / "worker"
+    note = (worker / "study_workers.md").read_text()
+    assert "--queues study_workers" in note and "applied in startup.sh" in note
+    startup = (worker / "startup.sh").read_text()
+    start = startup.index("docker run -d --name hexera-study-worker ")
+    block = startup[start:startup.index("\n\n", start)]
+    assert f"--queues {cfg.STUDY_QUEUE} " in block and "geometry_checks" not in block
+    assert '--concurrency "${STUDY_WORKER_SLOTS}"' in block and "--prefetch-multiplier 1" in block
+    assert "--hostname study@%h" in block
+    # the same image, settings, mounts, healthcheck and restart policy as the geometry container beside it
+    for needle in ('"${WORKER_IMAGE}"', "--env-file /etc/hexera/worker.env", '"${HEALTH_FLAGS[@]}"',
+                   "-v /var/lib/hexera/workspaces:/srv/workspaces", "-v /var/lib/hexera/data:/srv/data",
+                   "--restart always", '--stop-timeout "${GEOMETRY_STOP_TIMEOUT}"'):
+        assert needle in block, needle
+    # the slots come from the template, default 4, and the template carries them
+    assert "md study-worker-slots" in startup and "STUDY_WORKER_SLOTS=4" in startup
+    fleet = (REPO / "deploy" / "gcp" / "scripts" / "create-worker-fleet.sh").read_text()
+    assert '"study-worker-slots=${STUDY_WORKER_SLOTS}"' in fleet
+    assert 'STUDY_WORKER_SLOTS="${STUDY_WORKER_SLOTS:-4}"' in fleet
+    # stopped with the VM, and watched like the other two
+    assert "hexera-study-worker" in (worker / "shutdown.sh").read_text()
+    assert "hexera-study-worker:study:" in (worker / "watchdog.sh").read_text()
 
 
 # ------------------------------------------------------------------------------------------------------------ worker
