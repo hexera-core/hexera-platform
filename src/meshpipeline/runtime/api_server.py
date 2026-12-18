@@ -89,4 +89,11 @@ from meshpipeline.runtime.observability.otel import setup_tracing  # noqa: E402
 
 setup_tracing(app)
 
+# The model's SDK loads now, beside the first requests, not in somebody's first message (providers.load_sdks).
+import threading  # noqa: E402
+
+from meshpipeline.adapters.model_inference.providers import load_sdks  # noqa: E402
+
+threading.Thread(target=load_sdks, name="model-sdk", daemon=True).start()
+
 __all__ = ["app"]

@@ -573,7 +573,7 @@ def test_the_celery_tap_asks_the_geometry_worker_on_its_own_vm(monkeypatch):
     tap = _tap({"simulation_jobs"})
     monkeypatch.setattr(celery_worker, "celery_app", _app({"geometry@dev-workers-w95h": [{}, {}]}))
     assert tap.neighbour_holding() == 2
-    assert asked[-1] == ["geometry@dev-workers-w95h", "study@dev-workers-w95h"]
+    assert asked[-1] == ["geometry@dev-workers-w95h", "talk@dev-workers-w95h", "study@dev-workers-w95h"]
     monkeypatch.setattr(celery_worker, "celery_app", _app({}))
     assert tap.neighbour_holding() is None
     monkeypatch.setattr(celery_worker, "celery_app", _app(boom=True))
@@ -603,11 +603,30 @@ def test_every_container_carries_the_vms_hostname_so_its_neighbours_can_be_asked
     from pathlib import Path
     startup = (Path(ir.__file__).parents[3] / "deploy" / "gcp" / "worker" / "startup.sh").read_text(
         encoding="utf-8")
-    for name in ("hexera-worker", "hexera-geometry-worker", "hexera-study-worker"):
+    for name in ("hexera-worker", "hexera-geometry-worker", "hexera-talk-worker", "hexera-study-worker"):
         line = next(ln for ln in startup.splitlines() if ln.startswith(f"docker run -d --name {name} "))
         assert '--hostname "${WORKER_HOSTNAME}"' in line, name
     assert "--hostname geometry@%h" in startup
     assert "--hostname study@%h" in startup
+    assert "--hostname talk@%h" in startup
+
+
+def test_a_vm_with_a_chat_turn_running_is_never_idle(monkeypatch):
+    """18 Dec: the chat's turns left the geometry worker for talk@<vm>; the simulation worker asks it too, or a VM
+    would retire in the middle of an answer."""
+    import socket
+    import types
+
+    from meshpipeline.runtime import celery_worker
+    talk = "talk@dev-workers-w95h"
+
+    def inspect(destination, timeout):
+        held = {talk: [{}]} if talk in destination else {}
+        return types.SimpleNamespace(active=lambda: held, reserved=lambda: {})
+    monkeypatch.setattr(socket, "gethostname", lambda: "dev-workers-w95h")
+    monkeypatch.setattr(celery_worker, "celery_app",
+                        types.SimpleNamespace(control=types.SimpleNamespace(inspect=inspect)))
+    assert _tap({"simulation_jobs"}).neighbour_holding() == 1
 
 
 def test_the_worker_starts_it_when_ready():
@@ -640,8 +659,10 @@ def test_the_celery_tap_stops_and_resumes_the_geometry_worker_on_its_own_vm(monk
     tap.neighbour_stop_taking()
     tap.neighbour_resume_taking()
     assert calls == [("cancel", "geometry_checks", ["geometry@dev-workers-w95h"]),
+                     ("cancel", "engineer_talk", ["talk@dev-workers-w95h"]),
                      ("cancel", "study_workers", ["study@dev-workers-w95h"]),
                      ("add", "geometry_checks", ["geometry@dev-workers-w95h"]),
+                     ("add", "engineer_talk", ["talk@dev-workers-w95h"]),
                      ("add", "study_workers", ["study@dev-workers-w95h"])]
     monkeypatch.setattr(celery_worker, "celery_app", _control(boom=True))
     tap.neighbour_stop_taking()          # never raises: staying is always safe

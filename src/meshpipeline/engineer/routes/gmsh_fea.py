@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,11 +27,21 @@ class GmshFea:
     #: how the part was read (engineer/part_input.PartInput.job: the reading, the check's box to compare with), told
     #: to the scene child; None = the file as it is
     part: dict[str, Any] | None = None
+    #: gives the file to open, asked for once and only when something opens the part (engineer/part_input._again)
+    open_part: Callable[[], str] | None = None
 
     def __init__(self, cad_path: str | Path, unit_to_mm: float = 1.0, threads: int = 2):
-        self.cad = str(cad_path)
+        self._cad = str(cad_path)
         self.k = float(unit_to_mm)
         self.threads = int(threads)
+
+    @property
+    def cad(self) -> str:
+        """The file a child imports."""
+        if self.open_part is not None:
+            get, self.open_part = self.open_part, None
+            self._cad = str(get())
+        return self._cad
 
     @staticmethod
     def floor_lines() -> list[dict[str, Any]]:

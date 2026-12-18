@@ -32,6 +32,21 @@ READINGS = {
     FACTS: ("I couldn't open this file's geometry, so these sizes come from the geometry check's measurements; I "
             "can't look at single faces or edges of it."),
 }
+#: A PART STILL BEING READ (18 Dec, Areen: "until its read, the agent answers whatever it can"): the reading line of a
+#: scene made of the facts there are so far (facts_scene), and what Opus is told of it at each turn
+#: (engineer/session._reading_said): while it runs, once it could not be read, and when it has landed since they spoke
+STILL_READING = ("This part is still being read in the background. Only what is written here is known so far: its faces, "
+                 "edges, holes, fillets and wall thicknesses are not known yet.")
+READING_SAID = {
+    "running": ("\nTHE PART IS STILL BEING READ, in the background. Known so far: {known}. Answer now, from that and from "
+                "what the user said; never wait for it and never guess a face, hole, fillet, wall or size that is not "
+                "there. If their message is about the part, end your reply with one short plain line saying the part is "
+                "still being read. A plan that needs the part's own faces waits: you are given the part by yourself the "
+                "moment it is read, with no new message from them, and make or update the plan then."),
+    "failed": ("\nTHE PART COULD NOT BE READ ({why}). Say so once, in plain words with no error text, and go on from "
+               "what is known: {known}."),
+    "landed": "\nTHE PART HAS BEEN READ since you last spoke; this replaces what you were told of it. The part: {known}.",
+}
 #: the check's box and the engineer's must agree within this (per cent of the box's largest side)
 AGREE_PCT = 0.5
 #: the CAD part's own triangle surface: OpenCascade's chords at this share of the part's real diagonal
@@ -337,9 +352,11 @@ def skin_of(part: PartInput, work: Path) -> PartInput:
     return replace(part, path=str(out), read_as=SKIN)
 
 
-def facts_scene(here: Path, facts: Mapping | None, why: str, *, understanding: Mapping | None = None) -> Path:
+def facts_scene(here: Path, facts: Mapping | None, why: str, *, understanding: Mapping | None = None,
+                file: Mapping | None = None, still_reading: bool = False) -> Path:
     """THE LAST READING: a scene of no faces made from the check's own facts - its measured box and what it found -
-    so the conversation goes on and Opus answers from the check's numbers, saying it could not look closer."""
+    so the conversation goes on and Opus answers from the check's numbers, saying it could not look closer. The same
+    while the part is `still_reading`, with what the upload itself says of the `file` (its name, size, unit)."""
     f = dict(facts or {})
     sdir = Path(here) / "scene"
     shutil.rmtree(sdir, ignore_errors=True)
@@ -349,7 +366,12 @@ def facts_scene(here: Path, facts: Mapping | None, why: str, *, understanding: M
     loaded: dict[str, Any] = {"volumes": 0, "bonded": False, "unit_to_mm": 1.0, "read_as": FACTS,
                               "reading": READINGS[FACTS],
                               "why": str(why)[:300], "check_facts": check_digest(f, understanding)}
+    if file:
+        loaded["file"] = dict(file)
+    if still_reading:
+        loaded["reading"] = STILL_READING
     if box is None:
+        loaded["size_known"] = False       # (the box below is a stand-in to draw with: Scene.summary never says it)
         loaded["reading"] += " The check has no measured size for it yet either."
     scene = {"unit_to_mm": 1.0, "box_mm": [round(v, 4) for v in box] if box else [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
              "diag_mm": round(diag, 4) if diag else 1.0, "parts": [], "faces": [], "edges": [], "loaded": loaded}
@@ -390,6 +412,32 @@ def check_digest(facts: Mapping | None, understanding: Mapping | None = None) ->
         out["looks_like"] = {k: understanding[k] for k in ("summary", "features", "likely_use") if k in understanding}
         out["looks_like"]["how"] = "seen in the geometry check's pictures of the part, not read from the CAD"
     return out
+
+
+def with_check(scene: Path, facts: Mapping | None) -> None:
+    """What the geometry check knows, put on a reading made before the check had finished (the two run side by side from
+    the upload): its box and whether the two sizes agree, its guess of the unit of a file that states none, and the
+    unit in force. What the reading carries already stays. Never raises."""
+    try:
+        data = json.loads(Path(scene).read_text(encoding="utf-8"))
+        loaded = data.setdefault("loaded", {})
+        box = check_box_mm(facts)
+        unit = unit_reading(facts)
+        new: dict[str, Any] = {}
+        if box and not loaded.get("check_box_mm"):
+            new["check_box_mm"] = box
+            agree = agreement(data.get("box_mm"), box)
+            if agree:
+                new["check"] = agree
+        if unit and not loaded.get("unit"):
+            new["unit"] = unit
+        if _scale(facts) and not loaded.get("scale_to_m"):
+            new["scale_to_m"] = _scale(facts)
+        if new:
+            loaded.update(new)
+            Path(scene).write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+    except Exception:      # noqa: BLE001 - the reading as it is
+        logger.info("engineer part: the check's facts were not put on the reading", exc_info=True)
 
 
 def ensure_scene(here: Path, upload: str | Path | None, facts: Mapping | None,
@@ -468,21 +516,27 @@ def _loaded_part(scene: Path) -> PartInput:
 
 def _again(here: Path, upload: str | Path | None, facts: Mapping | None,
            make_route: Callable[[PartInput], Any]) -> Any:
-    """A later turn: the scene is the record's, read before (its numbers stay the same). The route is given the same
-    reading again, so a tool that opens the part (the fine surface of a picture) opens what the scene was read from;
-    a reading that cannot be made again gives the route the upload as it is, as before."""
+    """A later turn: the scene is the record's, read before (its numbers stay the same). The route gives the same
+    reading again to whatever opens the part (a build), so that opens what the scene was read from; a reading that
+    cannot be made again is the upload as it is. MADE WHEN IT IS FIRST ASKED FOR (18 Dec: a talk turn opens no part,
+    and this reading was 9 to 13 s of every message on a 255-face IGES)."""
     kept = _loaded_part(here / "scene" / "scene.json")
+    route = make_route(replace(kept, path=str(upload or "")))
     if upload and kept.read_as in (CAD, SURFACE, SKIN):
-        try:
-            part = from_upload(upload, here / "part_in", facts)
-            if kept.read_as == SKIN and part.read_as == CAD:
-                part = skin_of(part, here / "part_in")
-            return make_route(replace(part, unit_to_mm=kept.unit_to_mm))
-        except Exception:      # noqa: BLE001 - the upload as it is, as before
-            logger.info("engineer part: the reading was not made again for this turn", exc_info=True)
-    return make_route(replace(kept, path=str(upload or "")))
+        def opened() -> str:
+            try:
+                part = from_upload(upload, here / "part_in", facts)
+                if kept.read_as == SKIN and part.read_as == CAD:
+                    part = skin_of(part, here / "part_in")
+                return part.path
+            except Exception:      # noqa: BLE001 - the upload as it is, as before
+                logger.info("engineer part: the reading was not made again for this turn", exc_info=True)
+                return str(upload)
+        route.open_part = opened
+    return route
 
 
-__all__ = ["AGREE_PCT", "CAD", "CHECK_SKIN", "FACTS", "READINGS", "SKIN", "SURFACE", "PartInput", "agreement",
+__all__ = ["AGREE_PCT", "CAD", "CHECK_SKIN", "FACTS", "READINGS", "READING_SAID", "SKIN", "STILL_READING", "SURFACE",
+           "PartInput", "agreement", "with_check",
            "cad_unit_to_mm", "check_box_mm", "check_digest", "ensure_scene", "facts_scene", "from_upload", "in_unit",
            "skin_of", "surface_unit_to_mm"]

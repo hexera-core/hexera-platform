@@ -359,6 +359,8 @@ QUEUE_NAME=${QUEUE_NAME:-${REDIS_KEY_PREFIX:-}simulation_jobs}
 # The geometry-check queue, under the same prefix. Published beside QUEUE_NAME as a second series
 # of the same metric (create-queue-depth-publisher.sh); the fleet is never sized on it.
 GEOMETRY_QUEUE_NAME=${GEOMETRY_QUEUE_NAME:-${REDIS_KEY_PREFIX:-}geometry_checks}
+# The chat's queue, the same way (celery_app.py task_routes `engineer_talk`).
+TALK_QUEUE_NAME=${TALK_QUEUE_NAME:-${REDIS_KEY_PREFIX:-}engineer_talk}
 REDIS_URL=${REDIS_URL:-}
 WORKER_MIG=${WORKER_MIG:-}
 WORKER_MIG_ZONE=${WORKER_MIG_ZONE:-}

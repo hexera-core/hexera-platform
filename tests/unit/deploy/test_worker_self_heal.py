@@ -28,7 +28,8 @@ def _run_block(name: str) -> str:
     return STARTUP[start:STARTUP.find("\n\n", start)]
 
 
-@pytest.mark.parametrize("name", ["hexera-worker", "hexera-geometry-worker", "hexera-study-worker"])
+@pytest.mark.parametrize("name", ["hexera-worker", "hexera-geometry-worker", "hexera-talk-worker",
+                                  "hexera-study-worker"])
 def test_every_container_carries_the_liveness_healthcheck(name):
     assert '"${HEALTH_FLAGS[@]}"' in _run_block(name)
     flags = STARTUP[STARTUP.index("HEALTH_FLAGS=("):]
@@ -76,6 +77,7 @@ case "$1" in
       *State.Running*)
         case "${name}" in
           hexera-worker) echo "${FAKE_WORKER_STATE:-true healthy}" ;;
+          hexera-talk-worker) echo "${FAKE_TALK_STATE:-true healthy}" ;;
           hexera-study-worker) echo "${FAKE_STUDY_STATE:-true healthy}" ;;
           *) echo "${FAKE_GEOMETRY_STATE:-true healthy}" ;;
         esac ;;
@@ -140,6 +142,13 @@ def test_an_unhealthy_study_container_is_restarted_with_the_geometry_budget(watc
     done, docker, _, _ = watchdog(FAKE_STUDY_STATE="true unhealthy")
     assert done.returncode == 0, done.stderr
     assert [ln for ln in docker.splitlines() if ln.startswith("restart")] == ["restart -t 30 hexera-study-worker"]
+
+
+def test_an_unhealthy_chat_container_is_restarted_with_the_geometry_budget(watchdog):
+    done, docker, ga, _ = watchdog(FAKE_TALK_STATE="true unhealthy")
+    assert done.returncode == 0, done.stderr
+    assert [ln for ln in docker.splitlines() if ln.startswith("restart")] == ["restart -t 30 hexera-talk-worker"]
+    assert ga["talk-health"] == "restarted"
 
 
 def test_a_container_being_shut_down_is_never_restarted(watchdog, tmp_path):

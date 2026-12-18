@@ -188,6 +188,38 @@ def test_a_turn_nobody_typed_keeps_its_own_slot_and_its_reply_goes_into_the_hist
     assert got["status"] == "done" and got["reply"] == "Round 2: #9 is the best so far."
 
 
+@pytest.mark.parametrize("status, plan", [("done", "2 mm"), ("thinking", "4 mm")])
+def test_the_plan_made_once_the_part_was_read_is_the_chats_plan(tmp_path, monkeypatch, status, plan):
+    """The card comes by itself: the turn the landed reading woke leaves its plan, with Proceed, where the last
+    message's was - unless a newer message is still being answered, whose turn gives its own."""
+    store = _Store()
+    EC, _queued, session = _asking(monkeypatch, store)
+    EC._write_owed(SID, {"key": "u1", "status": status, "reply": "Still reading it.", "since": 0, "plan": "4 mm"})
+    key = EC.ask(session, owner_id="u1", text=EC.PART_READ_TEXT, kind=EC.PART_READ_KIND)
+    EC2, _ = _talking(monkeypatch, tmp_path, store, [])
+
+    async def talk(here, **k):
+        return "I've read it: 2 mm fits.", "2 mm", None, True
+    monkeypatch.setattr(EC2, "_talk", talk)
+    EC2.run_talk(session_id=SID, owner_id="u1", key=key, text=EC.PART_READ_TEXT)
+    now = EC.owed(SID)
+    assert now["key"] == "u1" and now["status"] == status and now["reply"] == "Still reading it."
+    assert now["plan"] == plan and EC.proceed_offered(SID) is (status == "done")
+
+
+def test_the_walls_of_a_part_are_measured_on_the_geometry_worker_not_in_the_chat(tmp_path, monkeypatch):
+    from meshpipeline.application import geometry_check as GC
+    from meshpipeline.contracts import geometry_check as CGK
+    EC, _ = _talking(monkeypatch, tmp_path, _Store(), [])
+    sent = []
+    monkeypatch.setattr(CGK, "_wall_measure_enqueuer", lambda **k: sent.append(k))
+    monkeypatch.setattr(GC, "measure_if_missing", lambda *a: (_ for _ in ()).throw(AssertionError("in the chat")))
+    for missing in (True, False):
+        monkeypatch.setattr(GC, "walls_missing", lambda sid, missing=missing: missing)
+        assert EC.run_talk(session_id=SID, owner_id="u1", key="k1", text="hello")["status"] == "done"
+    assert sent == [{"session_id": SID, "owner_id": "u1"}]
+
+
 def test_its_words_never_answer_the_users_question(monkeypatch):
     from meshpipeline.application import chat_extras as CX
     store = _Store()
@@ -220,6 +252,7 @@ def test_a_registry_tool_called_from_the_chat_sees_the_real_session_id(tmp_path,
     class Engineer:
         def __init__(self, here, *, session_id="", **k):
             self.session_id, self.role, self.t, self.brief, self.s = session_id, "lead", {}, None, {"scene_from": 1}
+            self.part_reading = {"state": "done"}
 
         async def talk(self, words, *, context=None, **k):
             self.t["context"] = context
@@ -231,8 +264,9 @@ def test_a_registry_tool_called_from_the_chat_sees_the_real_session_id(tmp_path,
             pass
 
     monkeypatch.setattr("meshpipeline.engineer.session.EngineerSession", Engineer)
-    monkeypatch.setattr("meshpipeline.application.engineer_part.talk_part",
-                        lambda *a: SimpleNamespace(route=None, name="part", check=None, upload=None))
+    monkeypatch.setattr("meshpipeline.application.engineer_part.chat_part",
+                        lambda *a: SimpleNamespace(route=None, name="part", check=None, upload=None,
+                                                   reading={"state": "done"}))
     monkeypatch.setattr("meshpipeline.engineer.ports.router_engineer", lambda *a: None)
     monkeypatch.setattr("meshpipeline.engineer.ports.router_checker", lambda *a: None)
     reply, *_ = asyncio.run(EC._talk(tmp_path, session_id=SID, owner_id="u1", text="show the builds", faces=[],

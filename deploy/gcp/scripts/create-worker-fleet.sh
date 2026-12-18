@@ -149,6 +149,13 @@ STUDY_WORKER_SLOTS="${STUDY_WORKER_SLOTS:-4}"
 [[ "${STUDY_WORKER_SLOTS}" =~ ^[0-9]+$ ]] && [ "${STUDY_WORKER_SLOTS}" -gt 0 ] \
   || die "STUDY_WORKER_SLOTS must be a positive whole number, got '${STUDY_WORKER_SLOTS}'"
 
+# THE CHAT'S SLOTS ON ONE INSTANCE: the --concurrency of the talk container (worker/startup.sh), which drains
+# `engineer_talk`. One slot holds one chat turn, mostly waiting on the model. create-queue-depth-publisher.sh
+# reads the same variable, so the demand counts the slots the fleet really has.
+TALK_WORKER_SLOTS="${TALK_WORKER_SLOTS:-128}"
+[[ "${TALK_WORKER_SLOTS}" =~ ^[0-9]+$ ]] && [ "${TALK_WORKER_SLOTS}" -gt 0 ] \
+  || die "TALK_WORKER_SLOTS must be a positive whole number, got '${TALK_WORKER_SLOTS}'"
+
 # scaling - the same knobs create-queue-depth-publisher.sh reads, so the two writers of this policy
 # cannot disagree about it
 WORKER_MIG_MIN_REPLICAS="${WORKER_MIG_MIN_REPLICAS:-0}"
@@ -729,6 +736,8 @@ WORKER_METADATA=(
   "geometry-stop-timeout=${GEOMETRY_STOP_TIMEOUT}"
   # The study container's slots (STUDY_WORKER_SLOTS above), read by startup.sh as its --concurrency.
   "study-worker-slots=${STUDY_WORKER_SLOTS}"
+  # ...and the talk container's (TALK_WORKER_SLOTS above).
+  "talk-worker-slots=${TALK_WORKER_SLOTS}"
   # THE OBJECT STORE AND THE DEPLOYMENT'S OWN NAMES, from the same variables create-api-service.sh
   # gives the API. The env object above is published once, from .env.example, the first time a
   # personal environment's fleet is created and never again - so without these a dev-<slug> worker

@@ -117,6 +117,27 @@ def enqueue_engineer_preread(**kwargs: Any) -> bool:
     return True
 
 
+WallMeasureEnqueuer = Callable[..., Any]
+"""Starts the late FEA measurement of a checked part (geometry_check.measure_if_missing): enqueue_wall_measure(
+session_id=..., owner_id=...)."""
+
+_wall_measure_enqueuer: WallMeasureEnqueuer | None = None
+
+
+def set_wall_measure_enqueuer(enqueuer: WallMeasureEnqueuer | None) -> None:
+    global _wall_measure_enqueuer
+    _wall_measure_enqueuer = enqueuer
+
+
+def enqueue_wall_measure(**kwargs: Any) -> bool:
+    """Hand a part whose walls were never measured to the geometry worker (CAD work, never in a chat turn). False when
+    nothing is configured to run it: the panel then has no thinnest-wall row, and the run measures for itself."""
+    if _wall_measure_enqueuer is None:
+        return False
+    _wall_measure_enqueuer(**kwargs)
+    return True
+
+
 ShellCheckEnqueuer = Callable[..., Any]
 """Starts one shell check (SHSTAGE-2): enqueue_shell_check(session_id=..., owner_id=..., interpretation=...)."""
 

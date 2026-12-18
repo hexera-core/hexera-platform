@@ -191,17 +191,20 @@ def read_part_words(**kwargs) -> dict:
     bind=False,
     max_retries=0,
     acks_late=True,
-    # the engineer's talk turn (application/engineer_chat.TALK_LIMIT_S), the part's first reading and the store besides
-    soft_time_limit=900,
-    time_limit=960,
+    # (no time limit here: the chat's worker runs its turns as threads, which celery cannot stop - the turn keeps its own
+    # clock, application/engineer_chat.TURN_STOP_S)
 )
 def engineer_talk(**kwargs) -> dict:
     # THE AI MESH ENGINEER ANSWERS ONE MESSAGE (addendum 1): an FEA solid's chat at the plan step and after a run,
-    # from the job record. The geometry queue: the same worker slot and model routes as the parts reading.
-    from meshpipeline.adapters.pipeline_execution.geometry_running import running
+    # from the job record. A queue of its own (celery_app.task_routes), counted while it runs as a chat turn.
+    # One conversation's turns go one after the other (talk_order); no other conversation is waited on.
+    from meshpipeline.adapters.pipeline_execution.geometry_running import RUNNING_TALK_KEY_TEMPLATE, running
+    from meshpipeline.adapters.pipeline_execution.talk_order import in_order, talk_task_id
     from meshpipeline.application.engineer_chat import run_talk
-    with running(_task_id(engineer_talk, f"engineer-talk-{kwargs.get('session_id', '')}")):
-        return run_talk(**kwargs)
+    session_id, key = str(kwargs.get("session_id") or ""), str(kwargs.get("key") or "")
+    with running(talk_task_id(session_id, key), template=RUNNING_TALK_KEY_TEMPLATE), \
+            in_order(session_id, key) as behind_own_s:
+        return run_talk(**kwargs, behind_own_s=behind_own_s)
 
 
 @celery_app.task(
@@ -253,6 +256,22 @@ def engineer_preread(**kwargs) -> dict:
     from meshpipeline.application.engineer_part import preread
     with running(_task_id(engineer_preread, f"engineer-preread-{kwargs.get('session_id', '')}")):
         return preread(**kwargs)
+
+
+@celery_app.task(
+    name="worker.tasks.measure_walls",
+    bind=False,
+    max_retries=0,
+    soft_time_limit=600,
+    time_limit=660,
+)
+def measure_walls(**kwargs) -> dict:
+    # THE WALLS OF A PART CHECKED BEFORE IT WAS FEA (geometry_check.measure_if_missing): asked for at a chat turn's end,
+    # measured here because it is CAD work and the chat's worker holds a hundred conversations
+    from meshpipeline.adapters.pipeline_execution.geometry_running import running
+    from meshpipeline.application.geometry_check import measure_if_missing
+    with running(_task_id(measure_walls, f"measure-walls-{kwargs.get('session_id', '')}")):
+        return {"measured": measure_if_missing(str(kwargs.get("session_id") or ""), str(kwargs.get("owner_id") or ""))}
 
 
 def _sizing_limits() -> tuple[int, int]:

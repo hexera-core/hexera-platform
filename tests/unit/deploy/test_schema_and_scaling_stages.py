@@ -235,8 +235,10 @@ def test_the_geometry_queue_is_published_beside_the_scaling_queue_and_never_scal
     container = doc["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]
     env = {e["name"]: e["value"] for e in container["env"]}
     assert env["QUEUE_NAME"] == "dev-pranav:simulation_jobs"
-    assert env["QUEUE_NAMES"].split(",") == ["dev-pranav:simulation_jobs", "dev-pranav:geometry_checks"], (
-        "the geometry queue is measured under a key nobody writes, or not at all")
+    assert env["QUEUE_NAMES"].split(",") == ["dev-pranav:simulation_jobs", "dev-pranav:geometry_checks",
+                                              "dev-pranav:engineer_talk"], (
+        "the geometry or chat queue is measured under a key nobody writes, or not at all")
+    assert env["TALK_QUEUE_NAME"] == "dev-pranav:engineer_talk" and env["TALK_SLOTS_PER_INSTANCE"] == "128"
     line = next(c for c in log.splitlines() if "set-autoscaling" in c)
     assert 'resource.labels.task_id = "dev-pranav:simulation_jobs"' in line
     assert "geometry_checks" not in line, "the fleet must not be sized on the geometry queue"
@@ -249,4 +251,4 @@ def test_an_unprefixed_environment_measures_the_bare_geometry_queue(tmp_path):
     doc = yaml.safe_load((tmp_path / "rendered" / "queue-depth-job.yaml").read_text())
     container = doc["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]
     env = {e["name"]: e["value"] for e in container["env"]}
-    assert env["QUEUE_NAMES"] == "simulation_jobs,geometry_checks"
+    assert env["QUEUE_NAMES"] == "simulation_jobs,geometry_checks,engineer_talk"

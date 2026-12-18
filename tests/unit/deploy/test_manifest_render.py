@@ -33,8 +33,10 @@ _VARS = {
     "QUEUE_DEPTH_SA_EMAIL": "amp-dev-queue-depth@fake-proj.iam.gserviceaccount.com",
     "QUEUE_DEPTH_PROGRAM_B64": "cHJpbnQoMCk=",
     "REDIS_URL": "redis://10.108.144.235:6379/0", "QUEUE_NAME": "simulation_jobs",
-    # every queue the publisher measures - the scaling queue and the geometry-check queue
-    "QUEUE_NAMES": "simulation_jobs,geometry_checks",
+    # every queue the publisher measures - the scaling queue, the geometry-check queue and the chat's
+    "QUEUE_NAMES": "simulation_jobs,geometry_checks,engineer_talk",
+    "TALK_QUEUE_NAME": "engineer_talk",
+    "TALK_SLOTS_PER_INSTANCE": "128",
     "GEOMETRY_QUEUE_NAME": "geometry_checks",
     "GEOMETRY_SLOTS_PER_INSTANCE": "2",
     "JOBS_PER_INSTANCE": "1",

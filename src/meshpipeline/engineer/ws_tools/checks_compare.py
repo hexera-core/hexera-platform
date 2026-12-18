@@ -332,6 +332,7 @@ async def compare_builds(session, args: Mapping):
     linked: list[dict] = []
     try:
         from meshpipeline.engineer import pictures as PIC
+        from meshpipeline.engineer.drawing import drawn
         from meshpipeline.render.grid_payload import put_compare_picture, stored_grid
         surfs, jobs = [], []
         for b in builds[:2]:
@@ -339,7 +340,7 @@ async def compare_builds(session, args: Mapping):
             jobs.append(str(job) if job else "")
             surfs.append(await stored_grid(str(job)) if job else None)
         if all(surfs):
-            pngs, info = await asyncio.to_thread(pictures, surfs, measure=measure, camera=camera)
+            pngs, info = await asyncio.to_thread(drawn, pictures, surfs, measure=measure, camera=camera)
             urls = [PIC.data_url(p) for p in pngs]
             result["pictures"] = [f"#{n}, {info.get('camera')}" for n in nums[:len(pngs)]]
             if info.get("colour"):

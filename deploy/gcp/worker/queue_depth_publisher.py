@@ -60,6 +60,10 @@ units (JOBS_PER_INSTANCE, the autoscaler's single-instance assignment). The larg
 instance carries its simulation slot and its check slots side by side, so a running mesh job and two
 running checks share one machine.
 
+CHAT TURNS COUNT THE SAME WAY (18 Dec). They left the check queue for `engineer_talk` and a container of their
+own (TALK_SLOTS_PER_INSTANCE slots an instance), so a message sent to a fleet at zero still wakes it: the third
+number demand() takes the largest of.
+
 WHY IT FAILS LOUDLY. The old exporter swallowed every error because it ran in a
 loop beside a worker and the next tick would try again. This runs once per
 invocation, so a swallowed failure would be a silent success: the job would go
@@ -119,22 +123,35 @@ JOBS_PER_INSTANCE = max(1, int(os.environ.get("JOBS_PER_INSTANCE", "1") or 1))
 #: src/meshpipeline/adapters/pipeline_execution/geometry_running.py (this program may import nothing of the
 #: application); tests/unit/deploy/test_geometry_check_queue.py holds the two together.
 RUNNING_CHECK_KEY_PATTERN = "fleet:geometry-running:*"
+#: The chat's queue, its slots on one instance (the talk container's --concurrency in startup.sh) and one key per
+#: RUNNING turn: the same three things as the checks' above, from the same places. Empty queue name: none counted.
+TALK_QUEUE_NAME = os.environ.get("TALK_QUEUE_NAME", "")
+TALK_SLOTS_PER_INSTANCE = max(1, int(os.environ.get("TALK_SLOTS_PER_INSTANCE", "128") or 128))
+RUNNING_TALK_KEY_PATTERN = "fleet:talk-running:*"
 
 
 def demand(sim_queued: int, sim_running: int, geo_queued: int = 0, geo_running: int = 0, *,
-           slots: int | None = None, jobs_per_instance: int | None = None) -> int:
+           slots: int | None = None, jobs_per_instance: int | None = None, talk_queued: int = 0,
+           talk_running: int = 0, talk_slots: int | None = None) -> int:
     """What the fleet must carry, in jobs: the simulation queue's queued + running, or the instances the
-    geometry checks need (queued + running over the slots one instance has), whichever is more."""
+    geometry checks or the chat turns need (queued + running over the slots one instance has), whichever is
+    most."""
     slots = max(1, int(slots if slots is not None else GEOMETRY_SLOTS_PER_INSTANCE))
     per = max(1, int(jobs_per_instance if jobs_per_instance is not None else JOBS_PER_INSTANCE))
     checks = max(0, int(geo_queued)) + max(0, int(geo_running))
     instances_for_checks = -(-checks // slots)
-    return max(max(0, int(sim_queued)) + max(0, int(sim_running)), instances_for_checks * per)
+    talks = max(0, int(talk_queued)) + max(0, int(talk_running))
+    # (HALF of them: the next instance is asked for while this one still has room, so no chat waits out its boot)
+    per_vm = max(1, int(talk_slots if talk_slots is not None else TALK_SLOTS_PER_INSTANCE) // 2)
+    instances_for_talks = -(-talks // per_vm)
+    return max(max(0, int(sim_queued)) + max(0, int(sim_running)), instances_for_checks * per,
+               instances_for_talks * per)
 
 
-def running_checks(client, prefix: str = "") -> int:
-    """How many geometry checks are running right now: one key per running check (SCAN, never KEYS)."""
-    return len(set(client.scan_iter(match=_glob_escape(prefix) + RUNNING_CHECK_KEY_PATTERN, count=500)))
+def running_checks(client, prefix: str = "", pattern: str = RUNNING_CHECK_KEY_PATTERN) -> int:
+    """How many geometry checks (or what `pattern` names) are running right now: one key per running one (SCAN,
+    never KEYS)."""
+    return len(set(client.scan_iter(match=_glob_escape(prefix) + pattern, count=500)))
 
 
 def _queues(scaling_queue: str, listed: str) -> list[str]:
@@ -377,6 +394,12 @@ def observe(redis_url: str, queues: list[str] | None = None, prefix: str | None 
                 checks = running_checks(client, prefix)
             except Exception as exc:  # noqa: BLE001 - the simulation demand still publishes
                 logger.warning("could not count the running geometry checks (%s: %s)", type(exc).__name__, exc)
+        talks = 0
+        if TALK_QUEUE_NAME:
+            try:
+                talks = running_checks(client, prefix, RUNNING_TALK_KEY_PATTERN)
+            except Exception as exc:  # noqa: BLE001 - the simulation demand still publishes
+                logger.warning("could not count the running chat turns (%s: %s)", type(exc).__name__, exc)
         consumers: dict[str, int] | None = None
         stranded: list[dict] = []
         try:
@@ -385,8 +408,8 @@ def observe(redis_url: str, queues: list[str] | None = None, prefix: str | None 
         except Exception as exc:  # noqa: BLE001 - see the docstring
             logger.warning("could not check the queues' consumers (%s: %s) - depths still published",
                            type(exc).__name__, exc)
-        return {"depths": depths, "running": running, "checks_running": checks, "consumers": consumers,
-                "stranded": stranded}
+        return {"depths": depths, "running": running, "checks_running": checks, "talks_running": talks,
+                "consumers": consumers, "stranded": stranded}
     return _on_one_connection(redis_url, _work)
 
 
@@ -467,7 +490,7 @@ def build_demand_series(queued: int, running: int, *, queue: str, project_id: st
 
 def publish(depths: dict[str, int], *, project_id: str, namespace: str, location: str,
             running: int | None = None, consumers: dict[str, int] | None = None,
-            checks_running: int = 0) -> None:
+            checks_running: int = 0, talks_running: int = 0) -> None:
     # ONE write for every series: the same timestamp on each, and one request where a request per
     # series would multiply the chance of two writes to one series arriving out of order.
     now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
@@ -476,10 +499,12 @@ def publish(depths: dict[str, int], *, project_id: str, namespace: str, location
                                location=location, end_time=end_time)
     if running is not None:
         geo_queued = depths.get(GEOMETRY_QUEUE_NAME, 0) if GEOMETRY_QUEUE_NAME else 0
+        talk_queued = depths.get(TALK_QUEUE_NAME, 0) if TALK_QUEUE_NAME else 0
         series.append(build_demand_series(
             depths.get(QUEUE_NAME, 0), running, queue=QUEUE_NAME, project_id=project_id,
             namespace=namespace, location=location, end_time=end_time,
-            value=demand(depths.get(QUEUE_NAME, 0), running, geo_queued, checks_running)))
+            value=demand(depths.get(QUEUE_NAME, 0), running, geo_queued, checks_running,
+                         talk_queued=talk_queued, talk_running=talks_running)))
     if consumers is not None:
         series.extend(build_consumer_series(consumers, project_id=project_id, namespace=namespace,
                                             location=location, end_time=end_time))
@@ -524,18 +549,22 @@ def main() -> None:
     seen = observe(redis_url)
     depths, running, consumers = seen["depths"], seen["running"], seen["consumers"]
     checks = int(seen.get("checks_running") or 0)
+    talks = int(seen.get("talks_running") or 0)
     publish(depths, project_id=project_id, namespace=namespace, location=location,
-            running=running, consumers=consumers, checks_running=checks)
+            running=running, consumers=consumers, checks_running=checks, talks_running=talks)
     report_stranded(seen["stranded"], namespace=namespace)
     for queue, depth in depths.items():
         logger.info("queue_depth=%d published for %s/%s (queue %s, %s live consumer(s))", depth,
                     namespace, location, queue,
                     "?" if consumers is None else consumers.get(queue, 0))
     geo_queued = depths.get(GEOMETRY_QUEUE_NAME, 0) if GEOMETRY_QUEUE_NAME else 0
+    talk_queued = depths.get(TALK_QUEUE_NAME, 0) if TALK_QUEUE_NAME else 0
     logger.info("worker_demand=%d published for %s/%s (queue %s: %d queued + %d running; geometry checks: "
-                "%d queued + %d running over %d slots an instance)",
-                demand(depths.get(QUEUE_NAME, 0), running, geo_queued, checks), namespace, location, QUEUE_NAME,
-                depths.get(QUEUE_NAME, 0), running, geo_queued, checks, GEOMETRY_SLOTS_PER_INSTANCE)
+                "%d queued + %d running over %d slots an instance; chat turns: %d queued + %d running over %d)",
+                demand(depths.get(QUEUE_NAME, 0), running, geo_queued, checks, talk_queued=talk_queued,
+                       talk_running=talks), namespace, location, QUEUE_NAME,
+                depths.get(QUEUE_NAME, 0), running, geo_queued, checks, GEOMETRY_SLOTS_PER_INSTANCE,
+                talk_queued, talks, TALK_SLOTS_PER_INSTANCE)
 
 
 if __name__ == "__main__":

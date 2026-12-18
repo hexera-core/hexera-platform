@@ -300,7 +300,7 @@ async def upload_step_file(
     from meshpipeline.contracts.object_storage import get_object_store
     from meshpipeline.persistence.session import get_db
 
-    digest, counted = sha256_of(dest)
+    digest, counted = await _asyncio.to_thread(sha256_of, dest)
     source_id = _uuid.uuid4()
     object_key = source_object_key(source_id)
 
@@ -343,7 +343,8 @@ async def upload_step_file(
                             detail="Storage is unavailable - the upload was not saved.") from exc
 
     try:
-        get_object_store().upload_file(local_path=dest, object_key=object_key)
+        # (off the event loop, as every slow step here: one upload must not stall every other request)
+        await _asyncio.to_thread(lambda: get_object_store().upload_file(local_path=dest, object_key=object_key))
     except Exception as exc:
         dest.unlink(missing_ok=True)
         logger.error("upload_step_file: object upload failed - session_id=%s: %s", session_id, exc)
@@ -384,7 +385,7 @@ async def upload_step_file(
             interpretation_id = None
             # an assembly joined from files none of which states a unit carries the joiner's mm label
             # only: not evidence, so the unit is confirmed as a lone BREP's is
-            evidence = _declared_unit_evidence(dest) if unit_stated else None
+            evidence = await _asyncio.to_thread(_declared_unit_evidence, dest) if unit_stated else None
             if evidence is not None and evidence.resolved and evidence.unit is not None:
                 from meshpipeline.contracts.geometry_units import ResolutionBasis
                 from meshpipeline.persistence.repositories.geometry_interpretation_repository import (  # noqa: E501
@@ -440,8 +441,8 @@ async def upload_step_file(
     # THE GEOMETRY CHECK: scouted on the worker from the moment the bytes are safe, so the
     # labelled picture is ready by the time the user has answered the first question. Never in
     # the upload's own failure path - a check that cannot start is a note, not a lost upload.
-    _enqueue_geometry_check(str(session_id), owner_id, source_payload=_source_payload,
-                            interpretation_payload=_interpretation_payload)
+    await _asyncio.to_thread(_enqueue_geometry_check, str(session_id), owner_id, source_payload=_source_payload,
+                             interpretation_payload=_interpretation_payload)
 
     # An upload is an upload. Nothing has been parsed, measured or checked at this point, so the
     # acknowledgement is a fixed server-owned sentence rather than a model turn: with no request
