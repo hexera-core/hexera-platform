@@ -93,11 +93,30 @@ def test_stacking_two_windows_is_kept_over_a_reload(page, base_url):
     assert_clean(page, "stacked windows")
 
 
+# the builds list held back 1.5 s on the next page loads, so a test can ask for a window before the part's row is up
+# (whatever fetch the page installs - the mock layer's included - is wrapped as it is set)
+_SLOW_BUILDS = """(() => { let cur = window.fetch;
+  const wrap = (f) => (u, o) => /\\/builds(\\?|$)/.test(String(u && u.url || u))
+    ? new Promise((r) => setTimeout(r, 1500)).then(() => f(u, o)) : f(u, o);
+  cur = wrap(cur.bind(window));
+  Object.defineProperty(window, 'fetch', { configurable: true, get: () => cur, set: (f) => { cur = wrap(f); } });
+})();"""
+
+
+def _slow_builds(page):
+    return page._send("Page.addScriptToEvaluateOnNewDocument", {"source": _SLOW_BUILDS})["identifier"]
+
+
+def _fast_builds(page, ident):
+    page._send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": ident})
+
+
 def test_a_window_asked_for_while_the_part_loads_is_the_one_shown(page, base_url):
     """openWindow before the top row exists (a deep link, a package on load): the kept choice does not win over it."""
     page.open(f"{base_url}/ui?mock=1", ready="document.getElementById('stage').children.length > 0")
     page.evaluate("localStorage.clear(); localStorage.setItem('hexera.windows.mock-wing', "
                   "JSON.stringify({show: ['viewer'], builds: false})); true")
+    slow = _slow_builds(page)
     page.open(f"{base_url}/ui?mock=1", ready="document.readyState === 'complete'")
     early = page.evaluate("""(async () => {
       await globalThis.__hexeraWorkspacePackages;
@@ -123,6 +142,7 @@ def test_a_window_asked_for_while_the_part_loads_is_the_one_shown(page, base_url
     page.settle(0.4)
     assert page.evaluate("document.getElementById('app').classList.contains('wb')") is True
     assert page.evaluate("document.getElementById('workbench').dataset.wsShow") == "viewer"
+    _fast_builds(page, slow)
     assert_clean(page, "a window asked for while loading")
 
 
@@ -130,6 +150,7 @@ def test_a_build_asked_for_in_the_viewer_while_the_part_loads_is_shown(page, bas
     """openWindow('viewer', {builds: [n]}) before the part's builds are read: build n is shown once they are."""
     page.open(f"{base_url}/ui?mock=1", ready="document.getElementById('stage').children.length > 0")
     page.evaluate("localStorage.clear(); true")
+    slow = _slow_builds(page)
     page.open(f"{base_url}/ui?mock=1", ready="document.readyState === 'complete'")
     early = page.evaluate("""(async () => {
       await globalThis.__hexeraWorkspacePackages;
@@ -146,6 +167,7 @@ def test_a_build_asked_for_in_the_viewer_while_the_part_loads_is_shown(page, bas
     assert early, "the builds were already read: this run did not ask before them"
     assert "#12" in page.evaluate("document.querySelector('.v-bar > .ws-bh .bh-title').textContent")
     assert page.evaluate("document.getElementById('app').classList.contains('wb')") is True
+    _fast_builds(page, slow)
     assert_clean(page, "a build asked for while loading")
 
 
