@@ -1066,18 +1066,22 @@ def test_a_replaced_card_is_redrawn_in_place_grey_with_nothing_to_press(page, ba
       const live = before && [...before.querySelectorAll('button')].some((b) => b.getBoundingClientRect().width > 0);
       Stage.chat('assistant', 'Something said after the card.');
       reg.emitPush(PUSHED);
-      await new Promise((r) => setTimeout(r, 300));
+      // (greyed at once: inside the third of a second a new card's rise would run, it is already 02's .55)
+      await new Promise((r) => setTimeout(r, 200));
+      const grey = getComputedStyle(cc.querySelector(sel)).opacity;
+      await new Promise((r) => setTimeout(r, 100));
       const all = cc.querySelectorAll(sel), now = all[0];
       const shown = (e) => e.getBoundingClientRect().width > 0;
       // the same again from a reloaded message: still one card
       Stage.chat('assistant', 'A reloaded message.', undefined, { msg: { role: 'assistant', content: 'x', cards: [PUSHED.card] } });
       await new Promise((r) => setTimeout(r, 200));
       return { liveButton: live, count: all.length, again: cc.querySelectorAll(sel).length, sameSpot: [...cc.children].indexOf(now) === at,
+               rises: now ? getComputedStyle(cc.querySelector(sel)).animationName : null, grey,
                state: now && now.dataset.cardState, title: now && now.innerText.includes('Study · Bracket base size'),
                buttons: now ? [...now.querySelectorAll('button, [data-button]')].filter(shown).length : -1 };
     })()""".replace("__FIRST__", json.dumps(first)).replace("__PUSHED__", json.dumps(pushed)))
-    assert got == {"liveButton": True, "count": 1, "again": 1, "sameSpot": True, "state": "replaced", "title": True,
-                   "buttons": 0}, got
+    assert got == {"liveButton": True, "count": 1, "again": 1, "sameSpot": True, "rises": "none", "grey": "0.55", "state": "replaced",
+                   "title": True, "buttons": 0}, got
     plan = page.evaluate("""(async () => {
       const { Stage } = await import('/static/js/render/stage.js');
       const b = { purpose: 'structural', proceed_ask: 'Shall I proceed?', mesh_plan: { element: 'tet' }, checks: [] };
