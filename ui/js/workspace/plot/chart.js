@@ -1,0 +1,370 @@
+// Responsibility: Draw one plot as SVG - scatter, line, histogram or bar - from the record's own numbers: the axes with
+//                 nice ticks, the limits as dashed lines, failing builds ringed in crimson, the measured spread where
+//                 the same settings were built twice, and a mark per build that says its numbers and opens it.
+// Boundaries: no chart library and no network. It draws what it is given (a Series or Histograms from the contract) and
+//             reports hover and click through callbacks; the window owns data, state and the tooltip.
+import { axisTitle, buildList, fieldOf, lin, lowerLabel, measureWords, niceDomain, num, ramp, rgbOf, withUnit }
+  from "./format.js";
+
+const NS = "http://www.w3.org/2000/svg";
+/** The frame around the plotting area, in CSS pixels. Points sit PAD inside it so none is cut by an axis. */
+export const MARGIN = { l: 60, r: 24, t: 24, b: 46 };
+export const PAD = 12;
+/** The opacity of each build's bars in an overlaid histogram, first build first. */
+export const HIST_OPACITY = [0.9, 0.55, 0.32, 0.2];
+
+let uid = 0;
+
+function svgEl(tag, attrs, parent) {
+  const n = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== undefined && v !== null) n.setAttribute(k, String(v));
+  if (parent) parent.appendChild(n);
+  return n;
+}
+function text(parent, x, y, s, cls, anchor = "start") {
+  const t = svgEl("text", { x: x.toFixed(1), y: y.toFixed(1), class: cls, "text-anchor": anchor }, parent);
+  t.textContent = s;
+  return t;
+}
+const isNum = (v) => typeof v === "number" && isFinite(v);
+const f1 = (v) => v.toFixed(1);
+
+function colourScale(host) {
+  const cs = getComputedStyle(host);
+  const lo = rgbOf(cs.getPropertyValue("--stone-muted")) || [142, 141, 130];
+  const hi = rgbOf(cs.getPropertyValue("--text")) || [226, 224, 212];
+  return ramp(lo, hi);
+}
+
+/** Ticks on an axis of `px` pixels, keeping every k-th label so none touch. */
+function labelEvery(ticks, px, minGap) {
+  if (ticks.length < 2) return 1;
+  const gap = px / (ticks.length - 1);
+  return Math.max(1, Math.ceil(minGap / gap));
+}
+
+function frame(svg, o, dx, dy, ttlX, ttlY, top) {
+  const { width: W, height: H } = o;
+  const L = MARGIN.l, R = W - MARGIN.r, T = top, B = H - MARGIN.b;
+  const sx = lin(dx.lo, dx.hi, L + PAD, R - PAD);
+  const sy = lin(dy.lo, dy.hi, B - PAD, T + PAD);
+  const g = svgEl("g", {
+    class: "pl-frame", "data-x0": dx.lo, "data-x1": dx.hi, "data-y0": dy.lo, "data-y1": dy.hi,
+    "data-px0": f1(sx(dx.lo)), "data-px1": f1(sx(dx.hi)), "data-py0": f1(sy(dy.lo)), "data-py1": f1(sy(dy.hi)),
+  }, svg);
+  const ky = labelEvery(dy.ticks, B - T - 2 * PAD, 18);
+  dy.ticks.forEach((t, i) => {
+    const y = sy(t);
+    svgEl("line", { class: "pl-grid", x1: L, x2: R, y1: f1(y), y2: f1(y) }, g);
+    if (i % ky === 0) text(g, L - 8, y + 3.5, dy.fmt ? dy.fmt(t) : num(t), "pl-tick", "end");
+  });
+  if (dx.ticks) {
+    const kx = labelEvery(dx.ticks, R - L - 2 * PAD, 44);
+    dx.ticks.forEach((t, i) => {
+      const x = sx(t);
+      svgEl("line", { class: "pl-tickmark", x1: f1(x), x2: f1(x), y1: B, y2: B + 4 }, g);
+      if (i % kx === 0) text(g, x, B + 17, num(t), "pl-tick", "middle");
+    });
+  }
+  svgEl("line", { class: "pl-axis", x1: L, x2: L, y1: T, y2: B }, g);
+  svgEl("line", { class: "pl-axis", x1: L, x2: R, y1: B, y2: B }, g);
+  if (ttlX) text(g, (L + R) / 2, H - 10, ttlX, "pl-title", "middle");
+  if (ttlY) {
+    const t = text(g, 0, 0, ttlY, "pl-title", "middle");
+    t.setAttribute("transform", `translate(14 ${f1((T + B) / 2)}) rotate(-90)`);
+  }
+  return { L, R, T, B, sx, sy, g };
+}
+
+function limitLine(svg, f, l, dir) {
+  const g = svgEl("g", { class: "pl-limit", "data-field": l.field, "data-value": l.value }, svg);
+  const label = l.label || `limit ${num(l.value)}`;
+  if (dir === "h") {
+    const y = f.sy(l.value);
+    svgEl("line", { x1: f.L, x2: f.R, y1: f1(y), y2: f1(y) }, g);
+    text(g, f.R - 2, y - 5, label, "pl-limlab", "end");
+  } else {
+    const x = f.sx(l.value);
+    svgEl("line", { x1: f1(x), x2: f1(x), y1: f.T, y2: f.B }, g);
+    text(g, x + 5, f.T + 10, label, "pl-limlab", "start");
+  }
+}
+
+function mark(o, g, info) {
+  g.setAttribute("tabindex", "0");
+  g.setAttribute("role", "button");
+  g.setAttribute("aria-label", info.words);
+  const on = () => o.onHover && o.onHover(info, g);
+  const off = () => o.onLeave && o.onLeave();
+  g.addEventListener("pointerenter", on);
+  g.addEventListener("pointerleave", off);
+  g.addEventListener("focus", on);
+  g.addEventListener("blur", off);
+  g.addEventListener("click", () => o.onPick && o.onPick(info.build));
+  g.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); o.onPick && o.onPick(info.build); }
+  });
+}
+
+function colourKey(svg, o, fc, cmin, cmax, colour) {
+  const id = `plg-${++uid}`;
+  const defs = svgEl("defs", {}, svg);
+  const grad = svgEl("linearGradient", { id, x1: 0, x2: 1, y1: 0, y2: 0 }, defs);
+  [0, 0.5, 1].forEach((t) => svgEl("stop", { offset: t, "stop-color": colour(t) }, grad));
+  const y = 14;
+  let x = o.width - MARGIN.r;
+  const g = svgEl("g", { class: "pl-key" }, svg);
+  // laid out from the right, each word measured once drawn
+  x -= textWidth(text(g, x, y + 4, num(cmax), "pl-tick", "end")) + 6;
+  svgEl("rect", { x: f1(x - 72), y: y - 3, width: 72, height: 6, rx: 1, fill: `url(#${id})` }, g);
+  x -= 78;
+  x -= textWidth(text(g, x, y + 4, num(cmin), "pl-tick", "end")) + 12;
+  text(g, x, y + 4, axisTitle(fc), "pl-title", "end");
+}
+
+/** Move each word a line up or down until it touches no other; a word with no free place is hidden (its mark still
+ *  says it on hover). `fixed`: words that stay where they are (the limits' labels, the key). */
+function declutter(words, fixed = []) {
+  const box = (t) => { try { const b = t.getBBox(); return b.width ? b : null; } catch { return null; } };
+  const hit = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  const placed = fixed.map(box).filter(Boolean);
+  for (const t of words) {
+    const y0 = Number(t.getAttribute("y"));
+    let free = false;
+    for (const dy of [0, 12, -12, 24, -24]) {
+      t.setAttribute("y", f1(y0 + dy));
+      const b = box(t);
+      if (!b) { free = true; break; }
+      if (!placed.some((p) => hit(p, b))) { placed.push(b); free = true; break; }
+    }
+    if (!free) { t.setAttribute("y", f1(y0)); t.style.display = "none"; }
+  }
+}
+
+function textWidth(t) {
+  try {
+    return t.getComputedTextLength() || t.textContent.length * 6.4;
+  } catch {
+    return t.textContent.length * 6.4;
+  }
+}
+
+/* ---------------------------------------------------------------- scatter and line ------------------------------- */
+function drawXY(svg, host, o) {
+  const { spec, series, fields } = o;
+  const fx = fieldOf(fields, spec.x), fy = fieldOf(fields, spec.y);
+  const fc = spec.colour_by ? fieldOf(fields, spec.colour_by) : null;
+  const fl = spec.lines_by ? fieldOf(fields, spec.lines_by) : null;
+  const checks = spec.checks !== false;
+  const pts = (series.points || []).filter((p) => isNum(p.x) && isNum(p.y));
+  const spread = (series.spread || []).filter((s) => isNum(s.x) && isNum(s.y_min) && isNum(s.y_max));
+  const limits = checks ? (series.limits || []).filter((l) => isNum(l.value)) : [];
+  const limY = limits.filter((l) => l.field === spec.y), limX = limits.filter((l) => l.field === spec.x);
+  const xs = pts.map((p) => p.x).concat(spread.map((s) => s.x), limX.map((l) => l.value));
+  const ys = pts.map((p) => p.y).concat(spread.flatMap((s) => [s.y_min, s.y_max]), limY.map((l) => l.value));
+  const top = MARGIN.t + (fc ? 12 : 0);
+  const dx = niceDomain(Math.min(...xs), Math.max(...xs), Math.max(3, Math.round((o.width - 84) / 110)));
+  const dy = niceDomain(Math.min(...ys), Math.max(...ys), Math.max(3, Math.round((o.height - 70) / 56)));
+  const f = frame(svg, o, dx, dy, axisTitle(fx), axisTitle(fy), top);
+
+  limY.forEach((l) => limitLine(svg, f, l, "h"));
+  limX.forEach((l) => limitLine(svg, f, l, "v"));
+
+  const sg = svgEl("g", { class: "pl-spreads" }, svg);
+  spread.forEach((s) => {
+    const x = f.sx(s.x), y0 = f.sy(s.y_min), y1 = f.sy(s.y_max);
+    const g = svgEl("g", { class: "pl-spread", "data-x": s.x, "data-n": s.n }, sg);
+    svgEl("line", { x1: f1(x), x2: f1(x), y1: f1(y0), y2: f1(y1) }, g);
+    svgEl("line", { x1: f1(x - 5), x2: f1(x + 5), y1: f1(y0), y2: f1(y0) }, g);
+    svgEl("line", { x1: f1(x - 5), x2: f1(x + 5), y1: f1(y1), y2: f1(y1) }, g);
+    const t = svgEl("title", {}, g);
+    t.textContent = `Built ${s.n} times with the same settings: ${withUnit(s.y_min, fy)} to ${withUnit(s.y_max, fy)}`;
+  });
+
+  const cvals = fc ? pts.map((p) => p.c).filter(isNum) : [];
+  const cmin = Math.min(...cvals), cmax = Math.max(...cvals);
+  const scale = colourScale(host);
+  const colourOf = (c) => (fc && isNum(c) ? scale(cmax > cmin ? (c - cmin) / (cmax - cmin) : 1) : null);
+  if (fc && cvals.length) colourKey(svg, o, fc, cmin, cmax, scale);
+
+  // lines: one per value of "Lines by", or one through every point on a line plot; repeated x values meet at their mean
+  if (o.kind === "line" || fl) {
+    const groups = new Map();
+    pts.forEach((p) => {
+      const k = fl ? p.line : "all";
+      if (k === null || k === undefined) return;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(p);
+    });
+    const keys = [...groups.keys()].sort((a, b) => (isNum(a) && isNum(b) ? a - b : String(a).localeCompare(String(b))));
+    const lg = svgEl("g", { class: "pl-lines" }, svg);
+    keys.forEach((k, i) => {
+      const byX = new Map();
+      groups.get(k).forEach((p) => { if (!byX.has(p.x)) byX.set(p.x, []); byX.get(p.x).push(p.y); });
+      const path = [...byX.entries()].sort((a, b) => a[0] - b[0])
+        .map(([x, yv]) => [f.sx(x), f.sy(yv.reduce((s, v) => s + v, 0) / yv.length)]);
+      if (path.length < 2) return;
+      const stroke = keys.length > 1 ? scale(keys.length > 1 ? i / (keys.length - 1) : 1) : null;
+      const pl = svgEl("polyline", { class: "pl-line", points: path.map(([x, y]) => `${f1(x)},${f1(y)}`).join(" "),
+                                     "data-line": String(k) }, lg);
+      if (stroke) pl.style.stroke = stroke;
+      if (fl && keys.length <= 6) {
+        const [ex, ey] = path[path.length - 1];
+        const t = text(lg, Math.min(ex + 8, f.R - 2), ey + 3.5, `${lowerLabel(fl)} ${withUnit(k, fl)}`, "pl-glabel",
+                       ex + 8 > f.R - 60 ? "end" : "start");
+        if (ex + 8 > f.R - 60) t.setAttribute("y", f1(ey - 9));
+      }
+    });
+  }
+
+  const showLabels = pts.length <= 12;
+  const pg = svgEl("g", { class: "pl-points" }, svg);
+  const out = [];
+  pts.forEach((p) => {
+    const px = f.sx(p.x), py = f.sy(p.y);
+    const fails = checks && Array.isArray(p.fails) && p.fails.length > 0;
+    const g = svgEl("g", { class: `pl-pt${fails ? " is-fail" : ""}`, "data-build": p.build }, pg);
+    if (fails) svgEl("circle", { class: "pl-ring", cx: f1(px), cy: f1(py), r: 8.5 }, g);
+    const dot = svgEl("circle", { class: "pl-dot", cx: f1(px), cy: f1(py), r: 4.5 }, g);
+    const col = colourOf(p.c);
+    if (col) dot.style.fill = col;
+    svgEl("circle", { class: "pl-hit", cx: f1(px), cy: f1(py), r: 12 }, g);
+    if (showLabels) text(g, px + 8, py - 8, `#${p.build}`, "pl-lab");
+    const bits = [`#${p.build}`, `${lowerLabel(fx)} ${withUnit(p.x, fx)}`, `${lowerLabel(fy)} ${withUnit(p.y, fy)}`];
+    if (fc && isNum(p.c)) bits.push(`${lowerLabel(fc)} ${withUnit(p.c, fc)}`);
+    if (fl && p.line !== null && p.line !== undefined && spec.lines_by !== spec.colour_by)
+      bits.push(`${lowerLabel(fl)} ${withUnit(p.line, fl)}`);
+    const info = { build: p.build, words: bits.join(" · "), fails: fails ? p.fails : [], x: px, y: py };
+    mark(o, g, info);
+    out.push({ build: p.build, x: p.x, y: p.y, px, py, failing: fails });
+  });
+  declutter([...svg.querySelectorAll(".pl-glabel"), ...svg.querySelectorAll(".pl-lab")],
+            [...svg.querySelectorAll(".pl-limlab, .pl-key text")]);
+  svg.setAttribute("aria-label", `${fy.label} against ${fx.label}, ${pts.length} build${pts.length === 1 ? "" : "s"}`);
+  return { points: out, frame: f };
+}
+
+/* ---------------------------------------------------------------- bar -------------------------------------------- */
+function drawBar(svg, host, o) {
+  const { spec, series, fields } = o;
+  const fx = spec.x ? fieldOf(fields, spec.x) : null, fy = fieldOf(fields, spec.y);
+  const fc = spec.colour_by ? fieldOf(fields, spec.colour_by) : null;
+  const checks = spec.checks !== false;
+  const pts = (series.points || []).filter((p) => isNum(p.y))
+    .sort((a, b) => (fx && isNum(a.x) && isNum(b.x) && a.x !== b.x ? a.x - b.x : a.build - b.build));
+  const limY = checks ? (series.limits || []).filter((l) => l.field === spec.y && isNum(l.value)) : [];
+  const ys = pts.map((p) => p.y).concat(limY.map((l) => l.value), [0]);
+  const top = MARGIN.t + (fc ? 12 : 0);
+  const dy = niceDomain(Math.min(...ys), Math.max(...ys), Math.max(3, Math.round((o.height - 70) / 56)));
+  const f = frame(svg, o, { lo: 0, hi: 1, ticks: null }, dy, fx ? axisTitle(fx) : "Build", axisTitle(fy), top);
+  limY.forEach((l) => limitLine(svg, f, l, "h"));
+
+  const cvals = fc ? pts.map((p) => p.c).filter(isNum) : [];
+  const cmin = Math.min(...cvals), cmax = Math.max(...cvals);
+  const scale = colourScale(host);
+  if (fc && cvals.length) colourKey(svg, o, fc, cmin, cmax, scale);
+
+  const n = Math.max(1, pts.length);
+  const band = (f.R - f.L - 2 * PAD) / n;
+  const bw = Math.max(3, Math.min(48, band * 0.62));
+  const every = Math.max(1, Math.ceil(40 / band));
+  const base = f.sy(Math.max(dy.lo, Math.min(dy.hi, 0)));
+  const bg = svgEl("g", { class: "pl-points" }, svg);
+  const out = [];
+  pts.forEach((p, i) => {
+    const cx = f.L + PAD + band * (i + 0.5), py = f.sy(p.y);
+    const fails = checks && Array.isArray(p.fails) && p.fails.length > 0;
+    const g = svgEl("g", { class: `pl-pt pl-barg${fails ? " is-fail" : ""}`, "data-build": p.build }, bg);
+    const y0 = Math.min(base, py), h = Math.max(1, Math.abs(base - py));
+    const r = svgEl("rect", { class: "pl-bar", x: f1(cx - bw / 2), y: f1(y0), width: f1(bw), height: f1(h), rx: 1 }, g);
+    if (fc && isNum(p.c)) r.style.fill = scale(cmax > cmin ? (p.c - cmin) / (cmax - cmin) : 1);
+    if (fails) svgEl("rect", { class: "pl-ring", x: f1(cx - bw / 2 - 3), y: f1(y0 - 3), width: f1(bw + 6),
+                               height: f1(h + 6), rx: 2 }, g);
+    svgEl("rect", { class: "pl-hit", x: f1(cx - band / 2), y: f.T, width: f1(band), height: f1(f.B - f.T) }, g);
+    if (i % every === 0) {
+      text(g, cx, f.B + 15, `#${p.build}`, "pl-tick", "middle");
+      if (fx && isNum(p.x)) text(g, cx, f.B + 28, withUnit(p.x, fx), "pl-tick pl-tick2", "middle");
+    }
+    const bits = [`#${p.build}`];
+    if (fx && isNum(p.x)) bits.push(`${lowerLabel(fx)} ${withUnit(p.x, fx)}`);
+    bits.push(`${lowerLabel(fy)} ${withUnit(p.y, fy)}`);
+    if (fc && isNum(p.c)) bits.push(`${lowerLabel(fc)} ${withUnit(p.c, fc)}`);
+    mark(o, g, { build: p.build, words: bits.join(" · "), fails: fails ? p.fails : [], x: cx, y: py });
+    out.push({ build: p.build, x: p.x, y: p.y, px: cx, py, failing: fails });
+  });
+  svg.setAttribute("aria-label", `${fy.label} for ${pts.length} build${pts.length === 1 ? "" : "s"}`);
+  return { points: out, frame: f };
+}
+
+/* ---------------------------------------------------------------- histogram -------------------------------------- */
+function drawHist(svg, host, o) {
+  const hists = (o.hists || []).filter((h) => h && h.hist && Array.isArray(h.hist.bins) && h.hist.bins.length);
+  const noun = o.noun || "cells";
+  const checks = o.spec.checks !== false;
+  const bins = hists.flatMap((h) => h.hist.bins);
+  const limit = hists.map((h) => h.hist.limit).find(isNum);
+  const lo = Math.min(...bins.map((b) => b.from), ...(checks && isNum(limit) ? [limit] : []));
+  const hi = Math.max(...bins.map((b) => b.to), ...(checks && isNum(limit) ? [limit] : []));
+  const maxC = Math.max(1, ...bins.map((b) => Number(b.count) || 0));
+  const ticksX = niceDomain(lo, hi, Math.max(3, Math.round((o.width - 84) / 110))).ticks
+    .filter((t) => t >= lo - 1e-9 && t <= hi + 1e-9);
+  // counts on a square-root axis, as the viewer's histogram draws them, so a handful past the limit still shows
+  // (the axis ends at the biggest bin; its ticks are round counts placed at their roots)
+  const counts = niceDomain(0, maxC, 4).ticks.filter((t) => t <= maxC * 1.0001);
+  const dy = { lo: 0, hi: Math.sqrt(maxC), ticks: counts.map(Math.sqrt), fmt: (t) => num(Math.round(t * t)) };
+  const measure = hists[0] ? hists[0].hist.measure : "";
+  const top = MARGIN.t + (hists.length > 1 ? 12 : 0);
+  const f = frame(svg, o, { lo, hi, ticks: ticksX }, dy, measureWords(measure), `${noun} · root scale`, top);
+  if (checks && isNum(limit)) limitLine(svg, f, { field: measure, value: limit, label: `limit ${num(limit)}` }, "v");
+
+  const K = hists.length;
+  const bg = svgEl("g", { class: "pl-points" }, svg);
+  const out = [];
+  hists.forEach((h, k) => {
+    const op = HIST_OPACITY[Math.min(k, HIST_OPACITY.length - 1)];
+    h.hist.bins.forEach((b) => {
+      const c = Number(b.count) || 0;
+      if (!(b.to > b.from)) return;
+      const x0 = f.sx(b.from), x1 = f.sx(b.to);
+      const sub = Math.max(1, (x1 - x0 - 1) / K);
+      const bx = x0 + 0.5 + k * sub, w = Math.max(1, sub - (K > 1 ? 1 : 0));
+      const top_ = c > 0 ? Math.min(f.sy(Math.sqrt(c)), f.B - PAD - 2) : f.B - PAD;
+      const g = svgEl("g", { class: `pl-pt pl-bing band-${b.band || "ok"}`, "data-build": h.build,
+                              "data-from": b.from, "data-to": b.to, "data-count": c }, bg);
+      const r = svgEl("rect", { class: "pl-bin", x: f1(bx), y: f1(top_), width: f1(w),
+                                height: f1(Math.max(0, f.B - PAD - top_)), rx: 1 }, g);
+      r.style.fillOpacity = String(op);
+      svgEl("rect", { class: "pl-hit", x: f1(bx), y: f.T, width: f1(w), height: f1(f.B - f.T) }, g);
+      const words = `#${h.build} · ${num(b.from)} to ${num(b.to)} · ${c.toLocaleString("en-US")} ${noun}`;
+      mark(o, g, { build: h.build, words, fails: b.band === "past" && c > 0 ? ["Past the limit"] : [], x: bx + w / 2,
+                   y: top_ });
+      out.push({ build: h.build, from: b.from, to: b.to, count: c, px: bx, w });
+    });
+  });
+  if (K > 1) {
+    const lg = svgEl("g", { class: "pl-key" }, svg);
+    let x = o.width - MARGIN.r;
+    [...hists].reverse().forEach((h, ri) => {
+      const k = K - 1 - ri;
+      x -= textWidth(text(lg, x, 17, `#${h.build}`, "pl-tick", "end")) + 5;
+      const s = svgEl("rect", { class: "pl-swatch", x: f1(x - 10), y: 8, width: 10, height: 10, rx: 1 }, lg);
+      s.style.fillOpacity = String(HIST_OPACITY[Math.min(k, HIST_OPACITY.length - 1)]);
+      x -= 26;
+    });
+  }
+  svg.setAttribute("aria-label", `${measureWords(measure)} spread of ${buildList(hists.map((h) => h.build))}`);
+  return { points: out, frame: f };
+}
+
+/** Draw `o.kind` into `host` (emptied first). o = { kind, spec, series | hists, fields, width, height, noun,
+ *  onHover(info, el), onLeave(), onPick(build) }. Returns { points, frame } - each mark's build and pixel place. */
+export function drawChart(host, o) {
+  host.replaceChildren();
+  const W = Math.max(240, Math.round(o.width || 600)), H = Math.max(180, Math.round(o.height || 300));
+  const opts = { ...o, width: W, height: H };
+  const svg = svgEl("svg", { class: `pl-svg pl-kind-${o.kind}`, width: W, height: H, viewBox: `0 0 ${W} ${H}`,
+                             role: "group" }, host);
+  if (o.kind === "histogram") return drawHist(svg, host, opts);
+  if (o.kind === "bar") return drawBar(svg, host, opts);
+  return drawXY(svg, host, opts);
+}
