@@ -330,6 +330,14 @@ RUNNING_NAMES = frozenset(t["function"]["name"] for t in TALK_RUNNING)
 #: (session._call), with the reason
 EVERY = ALL + [REPLY]
 
+
+def every(role: str = "lead") -> list[dict[str, Any]]:
+    """THE ONE TOOL LIST, with the workspace packages' tools (engineer/ws_registry) at its END, sorted by name: the same
+    list every turn of a session, so the cached prompt is read back. `role`: "lead" (the user's chat) or "worker"."""
+    from meshpipeline.engineer import ws_registry
+    ws_registry.load_all()
+    return EVERY + ws_registry.tools(role)
+
 #: the review's own look (the same views the engineer can ask for)
 CHECKER_LOOK = _tool("look_views", "Look at the mesh under review: the views you choose, as one numbered sheet - spot "
                      "ids from the record ('S2'), faces or edges ('F12'), whole views ('user', 'opposite', 'front', "
