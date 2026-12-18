@@ -15,8 +15,10 @@ pytestmark = pytest.mark.ui
 JOB = "ms07real"
 
 
-def _open(live):
+def _open(live, sj_limit=None):
     payload = mesh_payload(limits={"first_layer_mm": 0.05})
+    if sj_limit is not None:
+        payload["quality_fields"]["metrics"]["scaled_jacobian"]["limit"] = sj_limit
     # (the kit's payload is laid out as the viewer's own route sends it: the new measures in workspace_metrics)
     live.evaluate("""(async () => {
       try { sessionStorage.setItem('ws.orbitHint.seen', '1'); } catch (e) {}
@@ -70,45 +72,49 @@ def test_rows_key_turns_and_range_on_the_real_viewer(live):
     assert_clean(live, "measures on the real viewer")
 
 
-def test_regions_in_the_parts_panel_show_only_all_none_and_follow_the_parts_eyes(live):
+def test_one_list_of_faces_in_the_parts_panel(live):
     _open(live)
-    vis = lambda: sorted(live.evaluate(_api("a.visiblePatches()")))  # noqa: E731
-    assert vis() == ["p_belly", "p_body", "p_nose"]
-    # on the real viewer the package menus sit in its Parts panel, drawn as the panel's own rows (no drop-down)
-    where = live.evaluate("""(() => { const m = document.querySelector('.ws-menu--regions');
-      return {inline: m.classList.contains('ws-menu--inline'), panel: !!m.closest('.v-ov-parts'),
-              head: m.querySelector('.vo-h .ws-menu-l').textContent, dropdown: !!m.querySelector('.ws-menu-b')}; })()""")
-    assert where == {"inline": True, "panel": True, "head": "Regions", "dropdown": False}, where
-    live.evaluate("""(() => { const r = [...document.querySelectorAll('.ws-reg-r')].find((x) => x.textContent.includes('Nose cap'));
-      r.querySelector('.ws-reg-n').click(); return true; })()""")
-    live.evaluate("document.querySelector('.ws-reg-f [data-a=only]').click(); true")
-    live.settle(0.2)
-    assert vis() == ["p_nose"]
-    assert live.evaluate("document.querySelector('.ws-menu--regions .ws-menu-l').textContent") == "Regions · 1 of 4"
-    live.evaluate("document.querySelector('.ws-reg-f [data-a=none]').click(); true")
-    live.settle(0.2)
-    assert vis() == []
-    live.evaluate("document.querySelector('.ws-reg-f [data-a=all]').click(); true")
-    live.settle(0.2)
-    assert vis() == ["p_belly", "p_body", "p_nose"]
-    # hidden from elsewhere (the Parts eyes): the section reads what is drawn on the next click in the panel
-    live.evaluate(_api("a.showPatches(['p_nose', 'p_belly'])"))
-    live.evaluate("document.querySelector('.v-ov-parts .vo-h').click(); true")
-    live.settle(0.3)
-    eyes = live.evaluate("""Object.fromEntries([...document.querySelectorAll('.ws-reg-r')].map((r) =>
-      [r.querySelector('.ws-reg-n').textContent, r.querySelector('.ws-reg-eye').getAttribute('aria-pressed')]))""")
-    assert eyes["Upper skin"] == "false" and eyes["Nose cap"] == "true" and eyes["Body"] == "false", eyes
-    # the picture: the Parts panel open, coloured by a size measure (its Bands row) and the Regions section under it
-    live.evaluate(_api("a.showPatches(null)"))
+    # the Parts panel lists the patches with their own eyes (and Show all): no Regions section repeats them there
+    got = live.evaluate("""({regions: !!document.querySelector('.ws-menu--regions'),
+      patches: document.querySelectorAll('.v-ov-parts [id^="v-bnd-chips-"] > *').length,
+      bands: !!document.querySelector('.v-ov-parts .ws-menu--bands')})""")
+    assert got["regions"] is False and got["patches"] >= 3, got
+    # the picture: the Parts panel open, coloured by a size measure (its Bands row)
     set_width(live, 1440, 1000)
     live.evaluate(f"document.querySelector('#v-heatctl-{JOB} a[data-ext=first_layer_mm]').click(); true")
+    live.settle(0.6)
+    shot(live, "real_viewer_first_layer_1440")
     live.evaluate("""(() => { const b = [...document.querySelectorAll('.viewer button')].find((x) => x.textContent.trim() === 'Parts');
       b.click(); return true; })()""")
     live.settle(0.6)
-    live.evaluate("(() => { const p = document.querySelector('.v-ov-parts'); p.scrollTop = p.scrollHeight; "
-                  "const s = p.querySelector('.vo-scroll, .v-ov-body'); if (s) s.scrollTop = s.scrollHeight; return true; })()")
     shot(live, "real_viewer_parts_inline_1440")
-    assert_clean(live, "regions on the real viewer")
+    assert live.evaluate("!!document.querySelector('.v-ov-parts .ws-menu--bands')") is True
+    assert_clean(live, "the Parts panel on the real viewer")
+
+
+@pytest.mark.parametrize("limit", [0.1, 0.01])
+def test_the_compare_key_limit_is_the_viewers_limit_for_the_same_build(live, limit):
+    _open(live, sj_limit=limit)
+    viewer = live.evaluate("""(() => { const s = [...document.querySelectorAll('.rc-big span')].map((x) => x.textContent).join(' ');
+      const m = s.match(/limit ([0-9.]+)/); return m ? m[1] : null; })()""")
+    # the same build's payload through the Compare window (its key reads the record's limit)
+    live.evaluate("""(async () => {
+      const PAYLOAD = await (await window.fetch('/api/v1/simulation/__JOB__/surface')).json();
+      const { compareWindow } = await import('/static/js/workspace/compare/window.js');
+      const { loadVtk } = await import('/static/js/viewer/scene/vtk_load.js');
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:600px;z-index:99';
+      document.body.appendChild(host);
+      const win = compareWindow({ gridSurface: async () => PAYLOAD, listBuilds: async () => ({builds: []}),
+        currentPart: () => ({sid: 's1'}), openWindow: () => {}, loadVtk });
+      win.mount(host, {sid: 's1'});
+      await win.show({builds: [1, 2], colour_by: 'scaled_jacobian'}, {sid: 's1'});
+      return true;
+    })()""".replace("__JOB__", JOB), timeout=90)
+    live.wait_for("document.querySelector('.ws-cmp-key .t-lim')", timeout=60, what="the compare key")
+    compare = live.evaluate("document.querySelector('.ws-cmp-key .t-lim').textContent")
+    assert viewer == str(limit), viewer
+    assert compare == f"limit {limit}", (compare, viewer)
 
 
 def test_no_second_surface_choice_beside_the_viewers_own(live):

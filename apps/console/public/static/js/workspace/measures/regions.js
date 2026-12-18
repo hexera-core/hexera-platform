@@ -45,6 +45,9 @@ export const regionOn = (r, shown) => !shown || r.patches.every((p) => shown.has
 
 export function mountRegions(api) {
   if (typeof api.showPatches !== "function" || !api.menuHost) return null;
+  // one list of faces: a viewer panel that lists the patches with their own eyes (the Parts panel) needs no second one
+  const panel = api.menuHost.closest && api.menuHost.closest(".v-ov");
+  if (panel && panel.querySelector('[id^="v-bnd-chips-"], .vo-rows')) return null;
   const all = Array.isArray(api.patches) ? api.patches.slice()
     : (typeof api.patches === "function" ? api.patches() : ((api.surf && api.surf.patches) || []).map((p) => p.name));
   const regions = usableRegions(api.surf, all);
