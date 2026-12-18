@@ -191,3 +191,30 @@ def test_compare_screens_at_each_width(live, width):
     live.evaluate("document.getElementById('ws07').style.setProperty('--chatw', '0px'); true")
     live.settle(0.4)
     shot(live, f"compare_six_{width}_chat_folded")
+
+
+def test_the_shape_keys_ends_are_the_fields_own_range_never_a_padded_scale(live):
+    # Areen, dev, 18 Dec: an angle key read -14.7 deg at its top (1.3 x the limit, from a perfect element)
+    _open(live, [1, 2], colour_by="scaled_jacobian")
+    got = live.evaluate("""(() => { const k = document.querySelector('.ws-cmp-key');
+      return [k.querySelector('.t-lo').textContent, k.querySelector('.t-hi').textContent, k.querySelector('.t-lim').textContent]; })()""")
+    # scaled Jacobian runs 0 to 1 (1 ideal), as the panel's spread draws it; the limit inside
+    assert got[0] == "1" and got[1] == "0" and got[2] == "limit 0.10", got
+    # the rule for every shape measure, on the dev case and the others: ends from the field, widened only to the limit
+    out = live.evaluate("""(async () => {
+      const { flipFor, keyWindow } = await import('/static/js/workspace/compare/shape_ramp.js');
+      const ang = {low: true, best: 70.53, limit: 5, unit: '°'}, fa = flipFor(ang);
+      const asp = {low: false, limit: 10, floor: 1}, fs = flipFor(asp);
+      const sj = {low: true, best: 1, limit: 0.1}, fj = flipFor(sj);
+      const nat = (m, f, w) => w.slice(0, 2).map((x) => m.low ? m.best - x : x).map((x) => Math.round(x * 1000) / 1000);
+      return {
+        angle: nat(ang, fa, keyWindow(ang, fa, [12.4, 70.1])),          // worst 12.4, best 70.1, limit 5: 70.1 .. 5
+        angleOver: nat(ang, fa, keyWindow(ang, fa, [3.2, 69.0])),       // past the limit: 69 .. 3.2
+        aspect: nat(asp, fs, keyWindow(asp, fs, [1.1, 6.06])),          // 1.1 .. 10 (the limit past the worst)
+        aspectOver: nat(asp, fs, keyWindow(asp, fs, [1.1, 14.2])),      // 1.1 .. 14.2
+        sj: nat(sj, fj, keyWindow(sj, fj, [0.131, 0.98])),              // 1 .. 0
+      };
+    })()""")
+    assert out == {"angle": [70.1, 5], "angleOver": [69.0, 3.2], "aspect": [1.1, 10], "aspectOver": [1.1, 14.2],
+                   "sj": [1, 0]}, out
+    assert_clean(live, "the shape key's ends")

@@ -5,7 +5,7 @@
 // load (the others still show), and more than six ticked.
 
 import { decodePatches, faceValues, measuresOf, worstOf } from "./payload.js";
-import { flipFor, shapeRamp } from "./shape_ramp.js";
+import { flipFor, keyWindow, shapeRamp } from "./shape_ramp.js";
 import { mountScene } from "./grid.js";
 import { mountMenu } from "../measures/menu.js";
 import { mountKey } from "../measures/key.js";
@@ -231,7 +231,9 @@ export function compareWindow(deps) {
 
     if (m.family === "shape") {
       const fm = flipFor(m);
-      const maxes = vals.map((v) => { const r = valueRange(v); if (!r) return null; return Math.max(fm.flip(r[0]), fm.flip(r[1])); });
+      const raws = vals.map((v) => valueRange(v));
+      const maxes = raws.map((r) => (r ? Math.max(fm.flip(r[0]), fm.flip(r[1])) : null));
+      const rawAll = unionRange(raws);
       const sharedMax = Math.max(...maxes.filter((x) => x !== null), fm.max || 0);
       state.builds.forEach((b, i) => {
         const rp = shapeRamp(fm, state.shared ? sharedMax : maxes[i]);
@@ -243,9 +245,9 @@ export function compareWindow(deps) {
           else { rgb[k * 3] = NO_VALUE[0]; rgb[k * 3 + 1] = NO_VALUE[1]; rgb[k * 3 + 2] = NO_VALUE[2]; }
         }
         scene.setColours(i, rgb);
-        if (!state.shared) shapeKey(cellEls[i].querySelector(".ws-cmp-ck"), m, fm, rp, true, maxes[i]);
+        if (!state.shared) shapeKey(cellEls[i].querySelector(".ws-cmp-ck"), m, fm, rp, true, raws[i]);
       });
-      if (state.shared) shapeKey(key, m, fm, shapeRamp(fm, sharedMax), false, Math.max(...maxes.filter((x) => x !== null)));
+      if (state.shared) shapeKey(key, m, fm, shapeRamp(fm, sharedMax), false, rawAll);
     } else {
       const ranges = vals.map((v) => valueRange(v));
       const full = unionRange(ranges) || [0, 1];
@@ -276,14 +278,15 @@ export function compareWindow(deps) {
     scene.render();
   }
 
-  function shapeKey(host, m, fm, rp, cell, worst) {
-    // the ramp works on the flipped value (distance from a perfect element); the ticks read in the measure's own terms
+  function shapeKey(host, m, fm, rp, cell, rawRange) {
+    // the ramp works on the flipped value (distance from a perfect element); the ticks read in the measure's own terms.
+    // The ends are the field's own range (with the limit), the bar the faces' own colours over it
+    const [lo, hi, limitEnd] = keyWindow(m, fm, rawRange);
     const k = mountKey(host, { label: m.label, unit: m.unit, horizontal: true, fixed: true,
-      cls: cell ? "ws-mkey--cell" : "", background: () => rp.css("to right"),
+      cls: cell ? "ws-mkey--cell" : "", background: () => rp.cssRange("to right", lo, hi),
       display: m.low ? (x) => (m.best ?? 1) - x : null });
-    // the bar runs past the limit to 1.3 x the limit when every face is inside it: that end is a scale, not a value
-    const reached = Number.isFinite(worst) && worst >= rp.hi - 1e-9;
-    k.update({ lo: rp.lo, hi: rp.hi, limit: fm.limit, low: false, hiText: reached ? null : "" });
+    // an end that is the limit itself is said once, by the limit's own words
+    k.update({ lo, hi, limit: fm.limit, low: false, hiText: limitEnd ? "" : null });
     return k;
   }
 

@@ -34,6 +34,29 @@ export function shapeRamp(fm, maxOverride = null) {
     out[o] = ca[0] + (cb[0] - ca[0]) * t; out[o + 1] = ca[1] + (cb[1] - ca[1]) * t; out[o + 2] = ca[2] + (cb[2] - ca[2]) * t;
   };
   const pc = (v) => (100 * (v - lo) / ((hi - lo) || 1)).toFixed(1) + "%";
-  return { color, lo, hi, open, limitFrac: (lim - lo) / ((hi - lo) || 1),
+  /* the same ramp over [a, b] only - a key's own range: the colours at its two ends and every stop between, so the
+     bar shows exactly the colours the faces in that range wear */
+  const cssRange = (dir, a, b) => {
+    const at = (v) => { const o = [0, 0, 0]; color(v, o, 0); return o.map(Math.round); };
+    const p = (v) => (100 * (v - a) / ((b - a) || 1)).toFixed(1) + "%";
+    const inside = pts.filter(([v]) => v > a && v < b);
+    const list = [[a, at(a)], ...inside, [b, at(b)]];
+    return `linear-gradient(${dir},${list.map(([v, c]) => `rgb(${c}) ${p(v)}`).join(",")})`;
+  };
+  return { color, lo, hi, open, limitFrac: (lim - lo) / ((hi - lo) || 1), cssRange,
            css: (dir = "to right") => `linear-gradient(${dir},${pts.map(([v, c]) => `rgb(${c}) ${pc(v)}`).join(",")})` };
+}
+
+/** THE KEY'S ENDS (Areen, dev, 18 Dec: a key reading -14.7 deg for an angle that cannot be negative). The ends are the
+ *  field's own lowest and highest values, as the panel's spread draws them, widened only to take in the limit - never
+ *  a padded scale. A 0-1 measure where 1 is ideal (scaled Jacobian) runs 0 to 1, as the spread does. All in the flipped
+ *  terms the ramp uses: returns [lo, hi, limitIsTheEnd]. `rawRange` is the field's [min, max] in the measure's own terms. */
+export function keyWindow(m, fm, rawRange) {
+  const lim = fm.limit;
+  const unit01 = !!m.low && (m.best ?? 1) === 1 && rawRange && rawRange[0] >= 0 && rawRange[1] <= 1;
+  if (unit01) return [0, 1, false];
+  if (!rawRange) return [Math.min(fm.floor || 0, lim), lim, true];
+  const a = fm.flip(rawRange[0]), b = fm.flip(rawRange[1]);
+  const lo = Math.min(a, b), hi = Math.max(a, b);
+  return [Math.min(lo, lim), Math.max(hi, lim), lim > hi];
 }
