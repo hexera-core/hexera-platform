@@ -301,16 +301,6 @@ def test_the_fake_ledger_numbers_per_part_and_never_reuses(fake_ledger):
     assert BL.list_builds("nobody") == []
 
 
-def test_the_seam_ledger_refuses_until_a1_lands():
-    from meshpipeline.application import build_ledger as BL
-    old = BL.use(BL._NotYet())
-    try:
-        with pytest.raises(NotImplementedError):
-            BL.list_builds("p1")
-    finally:
-        BL.use(old)
-
-
 def test_fake_session_has_only_what_a_handler_may_read(fake_session):
     s = fake_session(role="worker", brief={"vary": "growth"})
     assert (s.session_id, s.role, s.brief) == ("s_test", "worker", {"vary": "growth"}) and s.t["mode"] == "talk"

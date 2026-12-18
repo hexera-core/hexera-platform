@@ -34,6 +34,8 @@ from meshpipeline.persistence.models import (
     MembershipRole,
     Organization,
     OrganizationMeshingStandard,
+    PartBuild,
+    PartCheckList,
     SimulationJob,
     SourceObjectCleanup,
     User,
@@ -48,6 +50,7 @@ logger = logging.getLogger(__name__)
 OWNER_SCOPED: tuple = (
     GeometrySource, SimulationJob, ChatSession, CadRepairJob, GeometryInterpretationRow,
     CaptureOperation, ArtifactReconciliation, SourceObjectCleanup, ApiKey,
+    PartBuild, PartCheckList,  # the workspace's builds and check lists (0028)
 )
 
 #: Columns an export never carries. A credential's hash is not the subject's data, it is ours -
