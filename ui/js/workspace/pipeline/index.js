@@ -3,7 +3,7 @@
 // Boundaries: wiring only, through the workspace registry and the api modules; the view is in its own module.
 import { css, currentPart, getContext, onContext, onPush, registerWindow, setContext } from "../registry.js";
 import * as api from "../../api/workspace.js";
-import { getJob, getReview } from "../../api/endpoints.js";
+import { getJob, getRepairSurfaces, getReview } from "../../api/endpoints.js";
 import { get as getState } from "../../core/state.js";
 import { repairOf } from "../../realtime/stream.js";
 import { Stage } from "../../render/stage.js";
@@ -27,9 +27,12 @@ const view = createPipelineView({
       return j ? { repair: repairOf(j), file: j.geometry_filename || "" } : null;
     },
     review: (id) => (isJob(id) ? getReview(id) : null),
+    surfaces: (id) => (isJob(id) ? getRepairSurfaces(id) : null),
   },
   setContext, getContext, currentPart,
   run: () => ({ job: getState.jobId(), run: readRun(Stage) }),
+  compare: async (host, job, repair, surfaces) =>
+    (await import("../../viewer/repair_view.js")).mountRepairView(host, job, repair, surfaces),
 });
 
 registerWindow({

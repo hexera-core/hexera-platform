@@ -276,7 +276,7 @@ FRAME = """(async () => {
 })()"""
 
 
-def test_in_the_workspace_a_running_build_follows_the_run_and_a_finished_one_keeps_its_repair(live, base_url):
+def test_in_the_workspace_a_running_build_follows_the_run_and_a_finished_one_shows_both_parts(live, base_url):
     _ready(live, base_url)
     live.evaluate(FRAME.replace("__JOB__", json.dumps(JOB)).replace("__REPAIR__", json.dumps(RECORD)))
     live.evaluate("""(async () => {
@@ -299,6 +299,10 @@ def test_in_the_workspace_a_running_build_follows_the_run_and_a_finished_one_kee
     live.wait_for(f"{pane}.querySelector('[data-box=cad] .wpl-engine')?.textContent === 'seat_belt.step'", what="the file")
 
     live.evaluate("window.__reg.openWindow('pipeline', {builds: [14]})")
-    live.wait_for(f"{pane}.querySelectorAll('[data-box=repair] [data-sec=problems] li').length === 3", timeout=20,
-                  what="the finished build's repair")
+    live.wait_for(f"!!{pane}.querySelector('.wpl-compare')", timeout=20, what="the before and after button")
+    live.evaluate(f"{pane}.querySelector('.wpl-compare').click()")
+    live.wait_for(f"{pane}.querySelectorAll('.wpl-both-view .rpv-switch button').length === 4", timeout=30,
+                  what="the repair view with its switches")
+    live.evaluate(f"{pane}.querySelector('.wpl-both-bar button').click()")
+    assert live.evaluate(f"{pane}.querySelector('.wpl-both').hidden") is True
     assert_clean(live, "the pipeline of a run with a repair, in the workspace")
