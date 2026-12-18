@@ -21,6 +21,8 @@ import json
 import logging
 import math
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from meshpipeline.application import study_pick as PICK
@@ -316,6 +318,40 @@ def study_builds(study: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------------------------------------------ propose
+#: the keys package 04's Study contract takes (extra keys are refused there): `step` and `log` of a vary item are the
+#: sampler's hints only (look_sample_points), never sent to the engine
+AIM_KEYS = ("field", "better", "tolerance")
+LIMIT_KEYS = ("field", "op", "value")
+VARY_KEYS = ("field", "from", "to")
+
+
+def contract_rows(rows: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Each row with only the contract's keys (a row that is not a mapping is dropped)."""
+    return [{k: r[k] for k in keys if k in r} for r in (rows or []) if isinstance(r, dict)]
+
+
+@contextmanager
+def engine_says() -> Iterator[None]:
+    """The study engine's own refusal (StudyError) or a shape it does not take (a validation error) said to Opus in
+    plain words as a refusal, never raised out of the tool."""
+    try:
+        yield
+    except Refused:
+        raise
+    except Exception as exc:  # noqa: BLE001 - sorted below; anything else is raised as it is
+        if type(exc).__name__ in ("StudyError", "StudyNotFound"):
+            raise Refused(str(exc)) from exc
+        errors = getattr(exc, "errors", None)
+        if callable(errors):
+            try:
+                parts = [".".join(str(x) for x in e.get("loc", ())) + ": " + str(e.get("msg", "")) for e in errors()]
+            except Exception:  # noqa: BLE001
+                parts = []
+            raise Refused("the study engine did not take this: " + "; ".join(parts[:3] or [str(exc)[:200]])) \
+                from exc
+        raise
+
+
 def _engine_extras(fn: Any, **kw: Any) -> dict[str, Any]:
     """The optional arguments `fn` takes, set ones only (04's create_study takes engine and user_cells)."""
     try:
@@ -345,10 +381,13 @@ def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: l
         raise Refused("aim needs the field it aims at")
     nums = [str(k) for k in card_numbers or []][:MAX_CARD_NUMBERS]
     eng = engine()
-    study = _dict(eng.create_study(str(session_id), kind=kind, name=str(name).strip(), aim=aim or None,
-                                   limits=list(limits or []), vary=list(vary or []), worker_mode=worker_mode,
-                                   plan=str(plan or ""), budget_builds=budget, card_numbers=nums,
-                                   **_engine_extras(eng.create_study, engine=engine_name, user_cells=user_cells)))
+    aim_row = contract_rows([aim], AIM_KEYS)[0] if isinstance(aim, dict) and aim else None
+    with engine_says():
+        study = _dict(eng.create_study(str(session_id), kind=kind, name=str(name).strip(), aim=aim_row,
+                                       limits=contract_rows(limits, LIMIT_KEYS), vary=contract_rows(vary, VARY_KEYS),
+                                       worker_mode=worker_mode, plan=str(plan or ""), budget_builds=budget,
+                                       card_numbers=nums,
+                                       **_engine_extras(eng.create_study, engine=engine_name, user_cells=user_cells)))
     est: dict[str, Any] | None = None
     try:
         est = dict(eng.estimate(str(session_id), builds=budget, engine=engine_name) or {})
@@ -438,7 +477,8 @@ def start_round(session: Any, study: dict[str, Any], briefs: list[dict[str, Any]
     if len(briefs) > left:
         raise Refused(f"{len(briefs)} builds would pass the approved budget: {left} of "
                       f"{int(budget.get('builds') or 0)} left. Pick fewer points, or end the study.")
-    rnd = _dict(engine().start_round(study["id"], why=str(why or ""), briefs=briefs))
+    with engine_says():
+        rnd = _dict(engine().start_round(study["id"], why=str(why or ""), briefs=briefs))
     numbers = [w.get("build") for w in (_dict(x) for x in rnd.get("workers") or []) if w.get("build") is not None]
     meta = study_meta(study["id"])
     if not meta:
@@ -472,14 +512,24 @@ def round_card(session_id: str, study: dict[str, Any], n: int, workers: int) -> 
 
 
 # ------------------------------------------------------------------------------------------ the round's facts
-def _build_line(b: dict[str, Any], keys: list[str], j: dict[str, Any]) -> str:
+def _miss_words(j: dict[str, Any], limits: list[dict[str, Any]]) -> str:
+    """What a delivered build misses, in words: a study limit named with its bar (the build itself may have passed its
+    own checks), a check of the build's own by name, a number not measured."""
+    by_field = {str(lim.get("field")): lim for lim in limits or []}
+    said = [f"misses the study's limit {limit_words([by_field[n]])}" if n in by_field else f"fails its check {n}"
+            for n in j["failed"]]
+    said += [f"{label(n)[0].lower() if n in LABELS else n} not measured" for n in j["not_measured"]]
+    return ", ".join(said)
+
+
+def _build_line(b: dict[str, Any], keys: list[str], j: dict[str, Any],
+                limits: list[dict[str, Any]] | None = None) -> str:
     facts = b.get("facts") or {}
     head = f"#{b.get('number')} {b.get('status_words') or b.get('status') or ''}".strip()
     nums = [f"{label(k)[0].lower()} {value_words(k, facts[k])}" for k in keys if k in facts]
     parts = [head, *nums]
     if j["delivered"]:
-        parts.append("passes every check" if j["passes"] else
-                     "fails " + ", ".join(j["failed"] + [f"{n} not measured" for n in j["not_measured"]]))
+        parts.append("passes every check" if j["passes"] else _miss_words(j, list(limits or [])))
     line = " · ".join(p for p in parts if p)
     if b.get("summary"):
         line += f"\n    {b['summary']}"
@@ -510,14 +560,15 @@ def round_facts(study: dict[str, Any], round_n: int | None = None) -> str:
     if not builds:
         lines.append("No build of this round could be read.")
     for b in sorted(builds, key=lambda x: x.get("number") or 0):
-        lines.append("  " + _build_line(b, keys, PICK.judge(b, limits)))
+        lines.append("  " + _build_line(b, keys, PICK.judge(b, limits), limits))
     every = study_builds(study)
     best = PICK.best_by_aim(every, aim, limits, keys)
     lines.append("")
     lines.append(_best_words(best, aim))
     budget = _dict(study.get("budget") or {})
     lines.append(f"Budget: {int(budget.get('used') or 0)} of {int(budget.get('builds') or 0)} builds used.")
-    lines.append("Read the numbers and the pictures, then either start the next round with study_round (searching "
+    seen = "the numbers and the pictures" if any(b.get("pictures") for b in builds) else "the numbers"
+    lines.append(f"Read {seen}, then either start the next round with study_round (searching "
                  "near the best builds) or end the study with end_study: when the goal is met within your "
                  "tolerance, when the budget is used, or when two rounds in a row bring no gain.")
     return "\n".join(lines)
@@ -724,7 +775,8 @@ def end(session: Any, study: dict[str, Any], best: Any, why: str) -> dict[str, A
     meta["closed"] = True
     _save_meta(study["id"], meta)
     try:
-        ended = _dict(engine().end_study(study["id"], best=best_row, status="ended"))
+        with engine_says():
+            ended = _dict(engine().end_study(study["id"], best=best_row, status="ended"))
     except Exception:
         meta = study_meta(study["id"]) or meta
         meta["closed"] = was
