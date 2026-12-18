@@ -42,6 +42,17 @@ HISTS = [
         {"from": 0.1, "to": 0.2, "count": 900, "band": "near"},
         {"from": 0.2, "to": 0.3, "count": 29200, "band": "ok"}]}},
 ]
+
+
+def spreads_of(h):
+    """A build's histogram as GET .../spreads answers it: one measure, with the words and how many are past."""
+    bins = [{**b, "past": b["count"] if b["band"] == "past" else 0, "band": "past" if b["band"] == "past" and b["count"] else "ok"}
+            for b in h["hist"]["bins"]]
+    m = {**h["hist"], "label": "Element shape", "unit": "", "noun": "element", "where": "whole", "scale": "linear",
+         "past": sum(b["past"] for b in bins), "held_low": False, "held_high": False, "drawn": True, "bins": bins}
+    return {"build": h["build"], "default": "scaled_jacobian", "note": "", "measures": [m]}
+
+
 W, H = 800, 300
 # the frame, as chart.js documents it: margins 60 / 24 / 24 / 46 px, points 12 px inside; the colour key adds 12 on top
 L, R, T, B, PAD = 60, 24, 24, 46, 12
@@ -162,12 +173,13 @@ def test_a_line_joins_points_and_repeated_settings_meet_at_their_mean(live):
     assert_clean(live, "the line plot")
 
 
-def test_the_histogram_overlays_builds_in_the_viewers_bands(live):
+def test_the_histogram_overlays_builds_bar_on_bar(live):
     out = draw(live, "histogram", {"kind": "histogram", "x": None, "y": None, "colour_by": None, "lines_by": None,
-                                    "builds": [5, 7], "checks": True}, hists=HISTS, noun="cells")
+                                    "builds": [5, 7], "checks": True}, hists=HISTS)
     bins = out["bins"]
     assert [b["build"] for b in bins] == [5, 5, 5, 7, 7, 7], bins
-    assert [b["band"] for b in bins[:3]] == ["band-past", "band-near", "band-ok"], bins
+    # red is only for what is past the limit
+    assert [b["band"] for b in bins] == ["band-past", "band-ok", "band-ok", "band-ok", "band-ok", "band-ok"], bins
     # build 5 first and strongest, build 7 beside it and lighter
     assert bins[0]["op"] == "0.9" and bins[3]["op"] == "0.55", bins
     assert bins[3]["x"] > bins[0]["x"], bins
@@ -189,3 +201,50 @@ def test_bars_one_per_build_in_x_order_and_failing_bars_ringed(live):
     # bars stand on zero
     assert out["frame"]["y0"] == 0, out["frame"]
     assert_clean(live, "the bar plot")
+
+
+def _hist(build, edges, counts, past=None, **over):
+    past = past or [0] * len(counts)
+    return {"build": build, "hist": {
+        "measure": "size", "label": "Element size", "unit": "mm", "noun": "element", "where": "whole", "limit": None,
+        "n": sum(counts), "past": sum(past), "scale": "log", "held_low": False, "held_high": False, "drawn": True,
+        "bins": [{"from": edges[i], "to": edges[i + 1], "count": c, "past": past[i], "band": "past" if past[i] else "ok"}
+                 for i, c in enumerate(counts)], **over}}
+
+
+def test_builds_whose_bars_are_finer_meet_on_the_edges_they_share(live):
+    # #2's bars are twice as fine as #1's: added in pairs they are #1's, and no element is lost
+    fine = [round(10 ** (i / 20), 6) for i in range(0, 13)]
+    coarse = [round(10 ** (i / 10), 6) for i in range(0, 5)]
+    out = draw(live, "histogram", {"kind": "histogram", "checks": True},
+               hists=[_hist(1, coarse, [5, 10, 20, 5]), _hist(2, fine, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])])
+    by = {n: [(b["count"]) for b in out["bins"] if b["build"] == n] for n in (1, 2)}
+    assert by[1] == [5, 10, 20, 5, 0, 0] and by[2] == [3, 7, 11, 15, 19, 23], by
+    assert "Element size \u00b7 mm" in out["titles"] and "elements \u00b7 root scale" in out["titles"], out["titles"]
+    assert_clean(live, "bars of two fineness")
+
+
+def test_a_bar_partly_past_is_red_only_by_that_many_and_a_held_end_says_so(live):
+    h = _hist(1, [1.0, 1.5, 2.0, 2.5, 3.0], [100, 400, 25, 16], past=[0, 0, 9, 16], measure="skewness", label="Skewness",
+              unit="", noun="face", scale="linear", limit=2.25, held_high=True)
+    out = draw(live, "histogram", {"kind": "histogram", "checks": True}, hists=[h])
+    assert [b["band"] for b in out["bins"]] == ["band-ok", "band-ok", "band-ok", "band-past"], out["bins"]
+    red = live.evaluate("""[...document.querySelectorAll('#t-host .pl-binpast')].map(r => Number(r.getAttribute('height')))""")
+    # 9 of the 25 on the root scale: three fifths of that bar's height
+    assert len(red) == 1 and red[0] == pytest.approx(out["bins"][2]["h"] * 3 / 5, abs=0.3), (red, out["bins"])
+    assert out["ticks"].count("3+") == 1 and out["limitWords"] == ["limit 2.25"], out["ticks"]
+    last = live.evaluate("[...document.querySelectorAll('#t-host .pl-bing')].pop().getAttribute('aria-label')")
+    assert last == "#1 \u00b7 2.5 and over \u00b7 16 faces (3 %)", last
+
+    # a limit at the plot's right edge keeps its word inside it
+    edge = _hist(1, [0.0, 20.0, 40.0, 60.0], [10, 20, 5], measure="non_ortho", unit="", scale="linear", limit=70.0)
+    draw(live, "histogram", {"kind": "histogram", "checks": True}, hists=[edge])
+    assert live.evaluate("""(() => { const t = document.querySelector('#t-host .pl-limlab').getBoundingClientRect(),
+      s = document.querySelector('#t-host .pl-svg').getBoundingClientRect(); return t.right <= s.right; })()""")
+
+    # a limit far from every element is not drawn (it would squeeze the bars flat); the window's line still says it
+    far = _hist(1, [1.0, 2.0, 3.0], [10, 20], measure="aspect_ratio", label="Aspect ratio", unit="", scale="linear", limit=20.0)
+    out = draw(live, "histogram", {"kind": "histogram", "checks": True}, hists=[far])
+    # (two bars only: they stand with room around them, never as two blocks across the plot)
+    assert out["limits"] == [] and (out["frame"]["x0"], out["frame"]["x1"]) == (0, 5), out["frame"]
+    assert_clean(live, "a bar partly past the limit")

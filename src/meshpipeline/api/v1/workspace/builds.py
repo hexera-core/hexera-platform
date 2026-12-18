@@ -1,5 +1,5 @@
 # Responsibility: Serve a part's builds over HTTP (workspace A1, contract workspace-v1 8.1): the builds list and one build,
-#   a build's downloads, the facts plots can use, a plot's points and one measure's histogram.
+#   a build's downloads, the facts plots can use, a plot's points, and how one mesh's elements are spread.
 # Boundaries: transport only. Every read is the caller's own part (deps.part_session first). The ledger is
 #   application/build_ledger's (its read runs the backfill, so every job of the part is a numbered build); the plot data
 #   is application/build_ledger_data's. An empty part is {"builds": []} with a 200; a missing build is a 404 in words.
@@ -119,6 +119,21 @@ async def part_series(spec: dict = Body(...), part: Part = Depends(part_session)
     return WD.series_of(plot, await _builds(part))
 
 
+async def _spreads(build: dict) -> dict:
+    from meshpipeline.application.build_spreads import spreads_for
+    try:
+        return await spreads_for(build)
+    except Exception as exc:  # noqa: BLE001 - the store is a dependency, never the caller's fault
+        logger.warning("spreads unreadable for build %s: %s", build.get("number"), type(exc).__name__)
+        raise HTTPException(503, "The mesh's numbers are not reachable right now. Try again in a moment.") from exc
+
+
+@router.get("/parts/{sid}/builds/{n}/spreads")
+async def build_spreads(n: int, part: Part = Depends(part_session)):
+    """How this build's elements are spread over every number measured on them: counts only, however big the mesh."""
+    return await _spreads(await _build(part, n))
+
+
 @router.get("/parts/{sid}/builds/{n}/histogram")
 async def build_histogram(n: int, measure: str = Query("scaled_jacobian", max_length=64),
                           part: Part = Depends(part_session)):
@@ -126,14 +141,20 @@ async def build_histogram(n: int, measure: str = Query("scaled_jacobian", max_le
     from meshpipeline.api.v1 import simulation as SIM
     from meshpipeline.application import build_ledger_data as WD
 
-    job_id = _job_id(await _build(part, n))
+    build = await _build(part, n)
+    kept = None if build.get("job_id") else await _spreads(build)
+    job_id = _job_id(build) if kept is None else None
     try:
-        data = await SIM._viewer_data(job_id, part.owner_id, organization_id=part.organization_id)
+        data = {} if job_id is None else await SIM._viewer_data(job_id, part.owner_id, organization_id=part.organization_id)
     except HTTPException as exc:
         if exc.status_code != 404:
             raise
         data = {}
     got = await asyncio.to_thread(WD.histogram_of, (data or {}).get("surface") or {}, measure)
+    if got is None:
+        # a number with no limit has no bars in the viewer, and a study build no viewer mesh: its own spread
+        kept = kept or await _spreads(build)
+        got = next((m for m in kept["measures"] if m["measure"] == measure), None)
     if got is None:
         raise HTTPException(404, f"Build #{int(n)} has no measured spread of {measure.replace('_', ' ')}.")
     return got

@@ -47,6 +47,8 @@ export const series = (sid, plotSpec) => post(`${part(sid)}/series`, plotSpec ||
 /** GET /parts/{sid}/builds/{n}/histogram?measure=... -> Histogram. */
 export const histogram = (sid, n, measure = "scaled_jacobian") =>
   call(`${part(sid)}/builds/${enc(n)}/histogram?measure=${enc(measure)}`);
+/** GET /parts/{sid}/builds/{n}/spreads -> Spreads: every number measured on this mesh's elements, as counts. */
+export const spreads = (sid, n) => call(`${part(sid)}/builds/${enc(n)}/spreads`);
 
 /* studies (8.4) */
 /** GET /parts/{sid}/studies -> {studies: [Study]}. */
