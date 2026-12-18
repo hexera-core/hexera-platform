@@ -955,10 +955,14 @@ def _family_name(name: str, rows: Iterable[dict]) -> tuple[str, int]:
     return vname, 1 + max((r["major"] for r in live), default=0)
 
 
-def member_commands(commands: Iterable[Any], cells: int, how: str) -> list[dict]:
+def member_commands(commands: Iterable[Any], cells: int, how: str, engine: str | None = None) -> list[dict]:
     """The base build's commands with its count target (if any) replaced by this member's: the mesher scales every size
-    together to reach it, while an absolute length the base set (a first-layer height) stays as it was."""
-    out = [dict(c) for c in commands or [] if isinstance(c, Mapping) and c.get("op") not in ("count_target", "engine")]
+    together to reach it, while an absolute length the base set (a first-layer height) stays as it was. The engine
+    stays an `op: engine` command (the study engine reads a worker's engine from there); when the base's commands do
+    not name one, the base build's engine is added, so all three members mesh with the same engine."""
+    out = [dict(c) for c in commands or [] if isinstance(c, Mapping) and c.get("op") != "count_target"]
+    if engine and not any(c.get("op") == "engine" and c.get("engine") for c in out):
+        out.append({"op": "engine", "engine": str(engine)})
     out.append({"op": "count_target", "elements": int(cells),
                 "sources": {"elements": {"from": "derived", "how": how}}})
     return out
@@ -1003,7 +1007,9 @@ async def propose_family(session_id: str, *, base_build: int, ratio: float, comm
     study = await asyncio.to_thread(
         S.create_study, str(session_id), kind="family", name=set_name, aim=None, limits=[],
         vary=[{"field": "cells", "from": plan[0]["cells"], "to": plan[-1]["cells"]}], worker_mode="as_set",
-        plan=plan_words, budget_builds=3, card_numbers=card_numbers)
+        plan=plan_words, budget_builds=3, card_numbers=card_numbers,
+        # the card shows every member's count before Proceed, so the fine member is not held below what it says
+        user_cells=max(int(m["cells"]) for m in plan), engine=_g(b, "engine") or None)
     study_id = str(_g(study, "id"))
     payload = {"base_build": int(base_build), "ratio": r, "keep": keep_keys, "keep_words": keep_words, "dims": dims,
                "base_as": base_as, "base_cells": cells, "name": base_name, "version_name": vname, "set_number": k,
@@ -1065,11 +1071,9 @@ async def start_family(session_id: str, study_id: str) -> dict:
                 f"by {m['scale']:.4f} (about {count_words(m['cells'])} cells)."
                 + (f" Keep fixed: {', '.join(pay['keep_words'])}." if pay.get("keep_words") else "")
                 + " Change nothing else.")
-        brief = {"commands": member_commands(pay["commands"], m["cells"], how), "mode": "as_set",
-                 "report": pay["card_numbers"], "parent": pay["base_build"], "rework_of": None, "note": note}
-        if pay.get("engine"):
-            brief["engine"] = pay["engine"]
-        briefs.append(brief)
+        briefs.append({"commands": member_commands(pay["commands"], m["cells"], how, engine=pay.get("engine")),
+                       "mode": "as_set", "report": pay["card_numbers"], "parent": pay["base_build"],
+                       "rework_of": None, "note": note})
     rnd = await asyncio.to_thread(_studies().start_round, str(study_id),
                                   why=f"Coarse, medium and fine of #{pay['base_build']}, ratio {pay['ratio']:.2f} "
                                       "per direction.", briefs=briefs)

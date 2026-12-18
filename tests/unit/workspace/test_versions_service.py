@@ -215,10 +215,20 @@ async def test_a_family_waits_for_proceed_then_builds_three_as_set(env):
     for b in briefs:
         assert sum(c["op"] == "count_target" for c in b["commands"]) == 1
         assert {"op": "layers", "count": 8, "first_mm": 0.012} in b["commands"]
-        assert b["engine"] == "hexcore" and not any(c["op"] == "engine" for c in b["commands"])
+        # the study engine reads a worker's engine from its op: engine command
+        assert [c for c in b["commands"] if c["op"] == "engine"] == [{"op": "engine", "engine": "hexcore"}]
+    assert st["user_cells"] == round(3_400_000 * 1.3 ** 3)
     assert set(started["builds"]) == {"coarse", "medium", "fine"}
     with pytest.raises(VS.VersionError, match="already started"):
         await VS.start_family(SID, got["study"])
+
+
+async def test_family_members_keep_the_base_engine_when_its_commands_do_not_name_one(env):
+    env.build(14, facts=S.CAR_FACTS, files=S.CAR_FILES, engine="polyhedral")
+    got = await VS.propose_family(SID, base_build=14, ratio=1.3, commands=BASE_COMMANDS[:2], name="Wing")
+    await VS.start_family(SID, got["study"])
+    for w in env.studies.rounds[got["study"]][0]["workers"]:
+        assert env.ledger.get_build(SID, w["build"]).engine == "polyhedral"
 
 
 async def test_a_finished_family_is_saved_as_one_set_with_the_asked_ratio(env):

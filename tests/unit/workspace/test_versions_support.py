@@ -67,21 +67,27 @@ class FakeStudies:
         self.rounds: dict[str, list[dict]] = {}
 
     def create_study(self, session_id, *, kind, name, aim, limits, vary, worker_mode, plan, budget_builds,
-                     card_numbers):
+                     card_numbers, user_cells=None, engine=None):
         sid = f"st_{len(self.studies) + 1}"
         self.studies[sid] = {"id": sid, "session_id": str(session_id), "kind": kind, "name": name, "aim": aim,
                              "limits": limits, "vary": vary, "worker_mode": worker_mode, "plan": plan,
                              "budget": {"builds": budget_builds, "used": 0}, "card_numbers": card_numbers,
+                             "user_cells": user_cells, "engine": engine,
                              "status": "waiting_proceed", "best": None, "rounds": [],
                              "started_at": datetime.now(UTC).isoformat()}
         return dict(self.studies[sid])
+
+    @staticmethod
+    def engine_of(commands):
+        """As study_service._engine_of: a worker's engine is its op: engine command, nothing else."""
+        return next((str(c["engine"]) for c in commands if c.get("op") == "engine" and c.get("engine")), None)
 
     def start_round(self, study_id, *, why, briefs):
         st = self.studies[study_id]
         st["status"] = "running"
         workers = [{"build": build_ledger.reserve_build(st["session_id"], parent=b.get("parent"), study_id=study_id,
                                                         round=1, started_by="opus", worker_mode=b["mode"],
-                                                        engine=b.get("engine")), "state": "waiting"}
+                                                        engine=self.engine_of(b["commands"])), "state": "waiting"}
                    for b in briefs]
         rnd = {"n": len(self.rounds.get(study_id, [])) + 1, "why": why, "workers": workers, "briefs": briefs}
         self.rounds.setdefault(study_id, []).append(rnd)
