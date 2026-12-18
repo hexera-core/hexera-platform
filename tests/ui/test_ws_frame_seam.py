@@ -38,6 +38,8 @@ def _mock(page, base_url):
     page.open(f"{base_url}/ui?mock=1", ready="document.getElementById('stage').children.length > 0")
     page.wait_for("(async () => { const m = await import('/static/js/api/mock_workspace.js'); await m.ready; "
                   "return !!m.installed(); })()", timeout=30, what="the mock layer")
+    # the frame opens the demo part on its own: its conversation, build #14 in the viewer
+    page.wait_for("document.documentElement.dataset.wsDemo === 'ready'", timeout=90, what="the demo part")
 
 
 def _session(page):
@@ -127,7 +129,9 @@ def dummy_package():
 
 
 def _open_mock_viewer(page, build: int = 14):
+    """Build #`build`'s viewer (the demo part already shows #14)."""
     page.evaluate(f"""(async () => {{
+      if (document.getElementById('viewer-mockjob-{build}')) return;
       const {{ openViewer }} = await import('/static/js/viewer/viewer.js');
       const {{ Stage }} = await import('/static/js/render/stage.js');
       const api = await import('/static/js/api/workspace.js');
@@ -266,7 +270,7 @@ def test_mock_push_play_reaches_on_push_and_cards_land_in_the_chat(page, base_ur
       const heard = [];
       for (const s of ['view', 'card', 'study', 'worker']) r.onPush(s, (m) => heard.push(m.status));
       const n = await play({json.dumps(events)}, {{gapMs: 20}});
-      const card = document.querySelector('.im-card[data-card-kind="build"]');
+      const card = [...document.querySelectorAll('.im-card[data-card-kind="build"]')].at(-1);
       return {{ n, heard, title: card && card.querySelector('.wsc-title').textContent,
                rows: card && [...card.querySelectorAll('.wsc-rows > div')].map((d) => d.textContent),
                more: card && card.querySelector('.wsc-more').textContent,
