@@ -20,7 +20,7 @@ reg.onPush("view", (msg) => {
 
 /* ------------------------------------------------------------------ the three buttons B1 answers */
 
-const BUTTON_WORDS = { open_outputs: "Open outputs", show_in_viewer: "Show in viewer", proceed: "Proceed" };
+const BUTTON_WORDS = { open_outputs: "Open outputs", show_in_viewer: "Show in Viewer", proceed: "Proceed" };
 export const builtinButtons = Object.keys(BUTTON_WORDS);
 export function buttonWords(name) { return BUTTON_WORDS[name] || ""; }
 
