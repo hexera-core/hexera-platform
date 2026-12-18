@@ -184,8 +184,13 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
                                                    organization_id=organization_id)
         if not session:
             raise HTTPException(404, "Session not found")
-    if await _keep_unasked(session_id, session_repo, session.messages):
-        # (a turn nobody typed - a study round's - ended while no page watched: its reply is in the conversation now)
+    kept = await _keep_unasked(session_id, session_repo, session.messages)
+    # A TYPED MESSAGE'S REPLY THE PAGE NEVER FETCHED (dev, 18 Dec, session 4605dd21: the page stopped polling after a
+    # reload, so the answer was never kept and the message looked unanswered): kept now; while Opus still works, its key
+    # goes back so the page polls it again
+    owed_key, kept_owed = await _keep_owed(session_id, session_repo)
+    if kept or kept_owed:
+        # (a reply that ended while no page watched is in the conversation now)
         async with get_db() as db:
             session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     from meshpipeline.agents.intake.measured_choice import choice_payload
@@ -213,7 +218,45 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
         "awaiting_confirmation": bool(session.request_txt) and session.job_id is None
         and not await _study_holds(session.id),
         "job_id": str(session.job_id) if session.job_id else None,
+        # THE CONVERSATION'S LATEST RUN, linked or not: job_id is released at the first message after a run ends (the
+        # session moves on), so a page that asks "is this run the conversation's latest?" reads this one (dev, 18 Dec)
+        "last_job_id": _last_job_id(session),
+        # the reply Opus is still writing to the user's last message, for the page to poll (None when nothing is owed)
+        "engineer_reply": owed_key,
     }
+
+
+def _last_job_id(session) -> str | None:
+    """The conversation's newest run: the one it is linked to, else the newest the conversation marks, else the one the
+    plan's approval dispatched. None before any run."""
+    from meshpipeline.agents.intake import message as msg
+    if getattr(session, "job_id", None):
+        return str(session.job_id)
+    marked = msg._marked_runs(getattr(session, "messages", None) or [])
+    if marked:
+        return marked[-1]
+    got = msg._dispatched_job_id(dict(getattr(session, "intake_gate", None) or {}))
+    return str(got) if got else None
+
+
+async def _keep_owed(session_id, session_repo) -> tuple[str | None, bool]:
+    """(the key still being answered or None, whether a finished reply was kept now). The engineer's reply to the
+    user's last message is kept in the conversation by collect, once; a page that stopped polling never collected it.
+    Never an error: the reply then waits for the next read."""
+    import asyncio
+
+    from meshpipeline.application import engineer_chat as EC
+    try:
+        got = await asyncio.to_thread(EC.owed, str(session_id)) or {}
+        key = str(got.get("key") or "")
+        if not key:
+            return None, False
+        res = await EC.collect(session_id, key, session_repo=session_repo, db_factory=get_db)
+        status = str(res.get("status") or "")
+        return (key if status == "thinking" else None), status in ("done", "failed")
+    except Exception:  # noqa: BLE001
+        logger.warning("chat: the owed reply was not kept - session=%s", session_id, exc_info=True)
+        return None, False
 
 
 
