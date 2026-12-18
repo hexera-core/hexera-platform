@@ -50,7 +50,8 @@ def test_rows_are_the_size_measures_the_build_has(live):
     rows = _setup(live)
     assert [r[0] for r in rows] == ["size", "first_layer_mm", "y_plus_est", "layers", "cad_gap_mm"]
     assert [r[1] for r in rows] == ["Cell size", "First layer", "y+ estimate", "Layers", "Distance to CAD"]
-    assert all(r[2] == "size" for r in rows) and all(r[3] for r in rows), rows
+    # Cell size is the viewer's own "size" there: registered (Compare offers it) but never a second row on the viewer
+    assert all(r[2] == "size" for r in rows) and [r[3] for r in rows] == [False, True, True, True, True], rows
     # an FEA build without the wall measures lists none of them
     none = live.evaluate(f"""(() => {{ const s = {js(mesh_payload(stacks=6, slices=12, size_metrics=False))};
       return window.__reg.R.rows.map((r) => r.available(s)); }})()""")

@@ -26,7 +26,9 @@ export function install(reg) {
 
   MEASURES.forEach((m) => reg.registerColourBy({
     key: m.key, label: m.label, family: "size",
-    available: (surf) => hasMeasure(surf, m.key),
+    // Cell size is never a row on the viewer: the viewer has its own "size" (each drawn face, or each FEA element, in
+    // mm). It stays a choice in Compare, which colours from the payload alone.
+    available: (surf) => m.key !== "size" && hasMeasure(surf, m.key),
     apply(api) {
       viewers.add(api);
       // a range Opus set with show(): the viewer's colourBy hands it as api.range
