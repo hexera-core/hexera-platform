@@ -153,6 +153,8 @@ def test_the_legend_range_stays_on_one_line_in_a_narrow_pane(live, width):
                                                        "mobile": False})
     try:
         _open(live, _thickness())
+        live.evaluate("document.getElementById('wb-toggle').click()")      # (the legend starts after the chat, over the view: folded, it has the whole stage)
+        live.settle(0.4)
         live.wait_for(f"window._vdbg['gstage:{SESSION}'].thickness()", timeout=20, what="the Thickness view")
         out = {}
         for key, cls in (("sizes", "gs-sizes"), ("thickness", "gs-thick")):

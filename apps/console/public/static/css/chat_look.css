@@ -12,12 +12,12 @@
 @media(min-width:901px){
   #app.wb:not(.intake){--drawer-w:clamp(440px,calc(40vw - 60px),900px)}
 }
-#stage .chat-col:not(:has(> #empty)),
-#app.wb #stage .chat-col:not(:has(> #empty)){max-width:calc(var(--chat-col) + 40px);margin-left:auto;margin-right:auto;
+#stage .chat-col,
+#app.wb #stage .chat-col{max-width:calc(var(--chat-col) + 40px);margin-left:auto;margin-right:auto;
   padding:24px 20px 20px}
 /* the conversation sits on the box, with the empty room above it; a long one scrolls as before */
 #stage>.scroll{display:flex;flex-direction:column}
-#stage>.scroll>.chat-col:not(:has(> #empty)){margin-top:auto;width:100%}
+#stage>.scroll>.chat-col{margin-top:auto;width:100%}
 
 /* ---------------------------------------------------------------- the box */
 #app #input-bar{background:transparent;border-top:0;padding:4px calc(20px + var(--cc-gutter, 0px)) 14px 20px}
@@ -102,10 +102,10 @@
 
 /* nothing above the messages: the file name is in the top row's crumbs, the bar keeps only the fold, quiet, at the
    top left; the crumbs follow it */
-/* the bar stays even with no file name and no upload button in it (a run reopened from a part with no CAD file): it is
+/* the bar stays even with no file name in it (a new part, a run reopened from a part with no CAD file): it is
    the top row's room and it holds the fold; without it the conversation ran up over the crumbs */
 #app.wb.ws-app>#upload-bar{display:flex!important;min-height:44px;border-bottom:0;pointer-events:none}
-#app.wb.ws-app>#upload-bar>#file-label,#app.wb.ws-app>#upload-bar>#upload-btn{display:none!important}
+#app.wb.ws-app>#upload-bar>#file-label{display:none!important}
 #app.wb.ws-app>#upload-bar>#wb-toggle{order:-1;margin:0 0 0 -4px;pointer-events:auto;color:var(--text-faint);
   background:transparent}
 #app.wb.ws-app>#upload-bar>#wb-toggle:hover{color:var(--text);background:var(--hover)}

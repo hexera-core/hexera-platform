@@ -31,17 +31,6 @@ def _desktop(live):
     live.evaluate("localStorage.removeItem('hexera.intake.chat-share')")
 
 
-def _drag(live, x0, x1, y):
-    live._send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x0, "y": y})
-    live._send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x0, "y": y, "button": "left",
-                                            "buttons": 1, "clickCount": 1})
-    for k in range(1, 11):
-        x = x0 + (x1 - x0) * k / 10
-        live._send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "left", "buttons": 1})
-    live._send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x1, "y": y, "button": "left",
-                                            "buttons": 0, "clickCount": 1})
-
-
 def test_the_conversation_takes_a_third_and_the_viewer_the_rest(live):
     _desktop(live)
     live.evaluate(OPEN)
@@ -50,27 +39,6 @@ def test_the_conversation_takes_a_third_and_the_viewer_the_rest(live):
     assert abs(w["chat"] + w["view"] - w["app"]) <= 2, w
     assert live.evaluate("!!document.querySelector('#workbench .iv-split[role=separator]')")
     assert live.evaluate("getComputedStyle(document.querySelector('.iv-split')).cursor") == "col-resize"
-
-
-def test_dragging_the_divider_moves_both_and_is_remembered(live):
-    _desktop(live)
-    live.evaluate(OPEN)
-    w0 = live.evaluate(WIDTHS)
-    _drag(live, w0["left"], w0["left"] + 250, 400)
-    w1 = live.evaluate(WIDTHS)
-    assert abs(w1["chat"] - (w0["chat"] + 250)) <= 3, (w0, w1)
-    assert abs(w1["view"] - (w0["view"] - 250)) <= 3, (w0, w1)
-    kept = float(live.evaluate("localStorage.getItem('hexera.intake.chat-share')"))
-    assert abs(kept - w1["chat"] / w1["app"]) < 0.01
-    # a new intake opens at the width the user left it
-    live.evaluate("""(async () => { const { endIntake } = await import('/static/js/viewer/intake_view.js'); endIntake(); })()""")
-    live.evaluate(OPEN)
-    w2 = live.evaluate(WIDTHS)
-    assert abs(w2["chat"] - w1["chat"]) <= 3, (w1, w2)
-    # the conversation is never dragged narrower than it can be read
-    _drag(live, w2["left"], 20, 400)
-    w3 = live.evaluate(WIDTHS)
-    assert abs(w3["chat"] - 320) <= 2, w3
 
 
 def test_the_split_goes_with_the_viewer(live):

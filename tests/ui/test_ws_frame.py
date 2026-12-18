@@ -291,16 +291,16 @@ def test_study_and_worker_pushes_fill_the_study_folder(page, base_url):
 # ---------------------------------------------------------------- the empty state
 
 
-def test_the_empty_page_shows_what_to_say_under_the_drop_zone(page, base_url):
+def test_the_empty_page_shows_what_to_say_over_the_chat_box(page, base_url):
     page.open(f"{base_url}/ui", ready="document.getElementById('stage').children.length > 0")
-    page.wait_for("!!document.querySelector('#empty #ws-empty')", what="the empty state's asks")
+    page.wait_for("!!document.querySelector('#cc > #ws-empty')", what="the empty state's asks")
     got = page.evaluate("""(() => {
-      const e = document.querySelector('#ws-empty'), drop = document.querySelector('#empty .drop-box');
+      const e = document.querySelector('#ws-empty'), box = document.getElementById('input-inner');
       return { title: e.querySelector('.ws-empty-title').textContent, asks: e.querySelectorAll('.ws-empty-asks li').length,
-               under: drop.getBoundingClientRect().bottom <= e.getBoundingClientRect().top + 1,
+               over: e.getBoundingClientRect().bottom <= box.getBoundingClientRect().top + 1,
                buttons: e.querySelectorAll('button, input, textarea').length };
     })()""")
-    assert got == {"title": "Mesh your part", "asks": 3, "under": True, "buttons": 0}
+    assert got == {"title": "Mesh your part", "asks": 3, "over": True, "buttons": 0}
     assert_clean(page, "the empty page")
 
 
@@ -642,13 +642,11 @@ def test_the_stand_in_card_says_show_in_viewer_as_the_chat_cards_do(page, base_u
 
 @pytest.mark.parametrize("w,h", [(1440, 900), (1920, 1080)])
 def test_a_part_with_no_file_keeps_the_top_row_and_its_crumbs(page, base_url, w, h):
-    """A run reopened from a part with no CAD file: no file name and no upload button in the bar (composer.js removes
-    it). The bar used to vanish (theme.css) and the conversation ran up over the crumbs (pkg 10's real-data walk)."""
+    """A run reopened from a part with no CAD file: no file name in the bar. The bar used to vanish (theme.css) and the conversation ran up over the crumbs (pkg 10's real-data walk)."""
     _sized(page, w, h)
     try:
         _demo(page, base_url)
-        page.evaluate("""(() => { const b = document.getElementById('upload-btn'); if (b) b.remove();
-          const l = document.getElementById('file-label'); l.className = ''; l.textContent = ''; return true; })()""")
+        page.evaluate("""(() => { const l = document.getElementById('file-label'); l.className = ''; l.textContent = ''; return true; })()""")
         page.settle(0.4)
         got = page.evaluate("""(() => {
           const r = (e) => e.getBoundingClientRect();

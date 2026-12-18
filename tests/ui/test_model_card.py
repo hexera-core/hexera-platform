@@ -129,16 +129,19 @@ def _row(card: dict, what: str) -> dict:
     return next(r for g in card["groups"] for r in g["rows"] if r["what"].startswith(what))
 
 
-def test_the_chat_box_is_shut_until_a_part_is_uploaded(live):
+def test_the_chat_box_is_open_before_a_part_is_uploaded(live):
+    # (Areen, 18 Dec: never lock the box - what is typed first waits for the part, test_start_page)
     s = live.evaluate("""(() => { const c = document.getElementById('chat-input');
       return {disabled: c.disabled, says: c.placeholder || ''}; })()""")
-    assert s["disabled"] and "upload" in s["says"].lower()
-    _shot(live, "01_home_box_shut.png")
+    assert s == {"disabled": False, "says": "Message Opus"}
+    _shot(live, "01_home_box_open.png")
 
 
 def test_the_card_groups_the_requirements_read_only_and_points_at_the_part(live):
     sid = "msat"
     _open(live, sid, _view())
+    live.evaluate("document.getElementById('wb-toggle').click()")      # (the view runs under the chat: folded, every mark is in sight)
+    live.settle(0.4)
     c = _card(live, sid)
     assert c["visible"]
     names = [g["name"] for g in c["groups"]]

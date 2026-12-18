@@ -38,7 +38,6 @@ import { asksWords, outcomeHtml } from "./outcome.js";
 // the "Reviewing the mesh" row's words in view, as one story with the run's verdict
 import { NUMBERS_ONLY, pictureSrc, reviewEnd, reviewHtml, reviewMark } from "./review_row.js";
 // the empty stage seats the upload button in its drop zone, and hands it back when it fills
-import { returnUploadButton, seatUploadButton } from "./dropzone.js";
 // the plan card's mesh rows in plain words, and the checks a user can act on
 import { cardChecks, planRows } from "./plan_card.js";
 import { runThinking, thinkingHtml } from "./thinking.js";
@@ -134,18 +133,9 @@ export function attHtml(rows,faces,sid){
 const _livePushed=new Set();
 const cardKey=(c)=>`${c&&c.kind}|${c&&c.ref}|${c&&c.round!=null?c.round:''}`;
 export const Stage = {
-  // The empty state names no formats. It used to say "(STL or STEP)" while the server accepted
-  // four, so a user holding a .vtp or .iges read that their file was unsupported and never tried
-  // it - the picker offered it, the server accepted it, and only this sentence disagreed. The
-  // list now comes from the capability response through `setSupportedCopy`, and until that
-  // arrives the copy stays format-neutral rather than guessing.
-  // The empty stage is a drop zone: one invitation, the upload button (seated by dropzone.js) and
-  // the server's own format line in small type.
-  mount(){returnUploadButton();document.getElementById('stage').innerHTML='<div class="scroll"><div class="chat-col" id="cc"><div id="empty" class="drop"><div class="drop-box">'
-      +'<svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>'
-      +'<p id="empty-lead">Drop a CAD or mesh file here</p><p class="empty-sub">It shows up right away. Click on it and say what you need.</p>'
-      +'<span class="drop-slot"></span><p id="empty-formats"></p></div></div></div></div>';
-    seatUploadButton();
+  // The conversation, empty: before there is a part the work area beside it holds the place to drop one
+  // (viewer/start_view.js), and the examples of what to say stand here until the first line does.
+  mount(){document.getElementById('stage').innerHTML='<div class="scroll"><div class="chat-col" id="cc"></div></div>';
     this._followScroll();
     clearInterval(this._tick);this.proc=null;this._briefEl=null;this._briefSig='';
     const bar=document.getElementById('plan-bar');if(bar)bar.remove();
@@ -183,13 +173,6 @@ export const Stage = {
     this._rr=null;this._repairOnly=false;
     // a change to a delivered mesh names its box so (changeRun)
     this._changeRun=false;},
-  // Fill the empty state's format line from the SERVER's capability description. Advisory and
-  // best-effort: when capabilities are unavailable the line stays empty and the neutral lead
-  // sentence still invites an upload, because the server is the authority on what it accepts.
-  // one short line (e.g. "STEP, IGES, STL, OBJ and 20 more"); the full list opens under it
-  setSupportedCopy(text,short){const el=document.getElementById('empty-formats');if(!el)return;
-    const esc=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-    el.innerHTML=!text?'':short?`<details class="drop-formats"><summary>${esc(short)}</summary>${esc(text)}</details>`:esc(text);},
   col(){return document.getElementById('cc');},
   /* THE CONVERSATION FOLLOWS THE NEWEST LINE ONLY WHILE THE READER IS AT IT. Scrolled up to read, it stays where
      they put it however the run updates; back at the bottom, it follows again. `force` is for what the user just
@@ -201,7 +184,8 @@ export const Stage = {
   _followScroll(){const s=document.querySelector('#stage .scroll');this._follow=true;this._ownTop=null;if(!s)return;
     s.addEventListener('scroll',()=>{if(s.scrollTop===this._ownTop)return;this._ownTop=null;
       this._follow=s.scrollHeight-s.scrollTop-s.clientHeight<48;},{passive:true});},
-  clearEmpty(){returnUploadButton();document.getElementById('empty')?.remove();},
+  // the examples of what to say (workspace/frame/empty_state.js) go with the first line
+  clearEmpty(){document.getElementById('ws-empty')?.remove();},
   // There is ONE assistant identity in this product and it is Hexera - the same
   // one that took the request also delivers the result, so the default names it
   // rather than leaving a generic "Assistant" to sign off the run. `who` only

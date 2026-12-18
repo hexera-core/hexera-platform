@@ -31,7 +31,7 @@ def test_a_reload_draws_the_conversation_and_its_open_step(live):
               buttons: [...document.querySelectorAll('.qc-btn')].map(b => b.textContent),
               label: document.getElementById('file-label').textContent,
               open: !document.getElementById('chat-input').disabled,
-              upload: !!document.getElementById('upload-btn')};
+              upload: !document.getElementById('step-file-input').disabled};
     })()""".replace("__H__", json.dumps(HISTORY)))
     assert out["said"] == ["Geometry received. What are you meshing this for?", "FEA", "What will you analyze?"], out
     assert out["buttons"] == ["Static stress"] and out["label"] == "bracket.step", out
