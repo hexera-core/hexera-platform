@@ -3,6 +3,7 @@
 //                 one it follows (or any other of its group), the bundle download and Delete with a confirm.
 // Boundaries: reads and writes only through the API functions it is given; every number is the record's. Delete
 //             removes the version, never the build.
+import { pickHtml, wirePick } from "./pick.js";
 import { ageWords, countWords, esc, fieldInfo, named, valueWords } from "../studies/words.js";
 import { versionTitle } from "./cards.js";
 
@@ -87,9 +88,9 @@ export function detailHtml(v, group, fields, now = Date.now()) {
   const files = (v.bundle && v.bundle.files) || [];
   const others = group ? group.versions.filter((o) => o.id !== v.id) : [];
   const follows = others.find((o) => o.id === v.follows);
-  const pick = others.length ? `<select class="ws-vfrom" aria-label="Changes from">${others.map((o) =>
-    `<option value="${esc(o.id)}"${o.id === (follows || others[0]).id ? " selected" : ""}>${esc(group.family
-      ? roleWords(o.family.role) : `v${o.number}`)}</option>`).join("")}</select>` : "";
+  const pick = others.length ? pickHtml("ws-vfrom", "Changes from",
+    others.map((o) => ({ value: o.id, label: group.family ? roleWords(o.family.role) : `v${o.number}` })),
+    (follows || others[0]).id) : "";
   const size = bytesWords(v.bundle && v.bundle.bytes);
   return `<div class="ws-vdetail" data-version="${esc(v.id)}">
     <div class="ws-vtitle"><span title="${esc(versionTitle(v))}">${esc(versionTitle(v))}</span>`
@@ -186,8 +187,8 @@ export function mountVersionsWindow(el, deps) {
     if (!v) { main.innerHTML = ""; return; }
     const g = groupOf(v.id);
     main.innerHTML = detailHtml(v, g, deps.fields());
-    const sel = main.querySelector(".ws-vfrom");
-    if (sel) { sel.addEventListener("change", () => loadDiff(v.id, sel.value)); loadDiff(v.id, sel.value); }
+    const from = wirePick(main.querySelector(".ws-vfrom"), (id) => loadDiff(v.id, id));
+    if (from) loadDiff(v.id, from.value());
   }
 
   async function loadDiff(id, from) {

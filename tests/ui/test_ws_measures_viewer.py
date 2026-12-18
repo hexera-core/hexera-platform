@@ -185,10 +185,10 @@ def test_a_range_opus_set_lands_on_the_measure(live):
     # the viewer's colourBy(key, {range}) sets api.range, then applies the row; a push while shown lands at once
     live.evaluate("window.__vapi.range = [0.2, 0.6]; true")
     a = _apply(live, "y_plus_est")
-    assert (a["lo"], a["hi"]) == ("0.2", "0.6"), a
+    assert (a["lo"], a["hi"]) == ("0.20", "0.60"), a
     live.evaluate("""window.__reg.emitPush({status: 'view', show: {window: 'viewer', colour_by: 'y_plus_est', range: [0.1, 0.5]}}); true""")
     got = live.evaluate("[window.__vapi.keyHost.querySelector('.t-lo').textContent, window.__vapi.keyHost.querySelector('.t-hi').textContent]")
-    assert got == ["0.1", "0.5"], got
+    assert got == ["0.10", "0.50"], got
 
 
 def test_surface_menu_sets_the_modes(live):

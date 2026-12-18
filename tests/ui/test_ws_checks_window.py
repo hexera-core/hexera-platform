@@ -44,6 +44,19 @@ def _rows(live):
               color: cs.color, bg: cs.backgroundColor, eye: !!r.querySelector('.ws-chk-eye')}; })""")
 
 
+def test_numbers_below_one_keep_two_decimals_and_degrees_sit_on_the_number(live):
+    # the house form (pkg 10, round 1): "0.10" as the plot and the chat write it; "87.3°" as the viewer writes it
+    open_stage(live, 1280)
+    got = live.evaluate("""(async () => {
+      const { fmtValue } = await import('/static/js/workspace/measures/ramp.js');
+      const { fmtCheckValue } = await import('/static/js/workspace/checks/window.js');
+      return [fmtValue(0.1), fmtValue(0.2), fmtValue(0.05), fmtValue(0.131), fmtValue(0.0123), fmtValue(1.5), fmtValue(70),
+              fmtValue(87.3, '°'), fmtCheckValue(15, '°'), fmtValue(0.05, 'mm'), fmtCheckValue(97.2, '%'), fmtValue(3.4, '', true)];
+    })()""")
+    assert got == ["0.10", "0.20", "0.05", "0.131", "0.012", "1.5", "70",
+                   "87.3°", "15°", "0.05 mm", "97.2 %", "3"], got
+
+
 def test_red_only_on_failed_rows_and_numbers_as_people_read_them(live):
     _open(live, {"number": 6, "status": "notes", "checks": CHECKS})
     # loading: a quiet placeholder of the table's size
@@ -53,10 +66,10 @@ def test_red_only_on_failed_rows_and_numbers_as_people_read_them(live):
     assert live.evaluate("document.querySelector('.ws-chk-s').textContent") == "Fails 1 check"
     rows = _rows(live)
     assert [r["cells"] for r in rows] == [
-        ["Worst shape", "≥ 0.1", "0.21", "Passed"],
+        ["Worst shape", "≥ 0.10", "0.21", "Passed"],
         ["Cells", "≤ 20 M", "21.4 M", "Failed"],
         ["Layer cover on walls", "≥ 95 %", "97.2 %", "Passed"],
-        ["y+ estimate on the wing", "≤ 1", "0.8", "Passed"],
+        ["y+ estimate on the wing", "≤ 1", "0.80", "Passed"],
         ["Distance to CAD", "≤ 0.05 mm", "0.03 mm", "Passed"],
         ["Cells across the thinnest wall", "≥ 3", "-", "Not measured"],
     ], rows

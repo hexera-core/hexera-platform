@@ -228,12 +228,12 @@ def test_a_two_round_study_plays_in_time_order_with_no_card_moving(live):
     assert cards["h1"] == "Study · Best shape under 20 M · round 1 · 4 workers", cards
     assert cards["h2"] == "Study · Best shape under 20 M · round 2 · 3 workers", cards
     assert cards["rows1"] == [
-        "#9 Passed 3.4 M · worst shape 0.21 · y+ estimate 0.9",
-        "#10 Passed with notes 6.1 M · worst shape 0.12 · y+ estimate 1",
-        "#11 Passed 2.9 M · worst shape 0.19 · y+ estimate 1.1",
+        "#9 Passed 3.4 M · worst shape 0.21 · y+ estimate 0.90",
+        "#10 Passed with notes 6.1 M · worst shape 0.12 · y+ estimate 1.00",
+        "#11 Passed 2.9 M · worst shape 0.19 · y+ estimate 1.10",
         "#12 Not delivered layers collapsed at the trailing edge",
     ], cards
-    assert cards["rows2"][1] == "#14 Passed 3.4 M · worst shape 0.23 · y+ estimate 0.9", cards
+    assert cards["rows2"][1] == "#14 Passed 3.4 M · worst shape 0.23 · y+ estimate 0.90", cards
     assert cards["foot1"] == cards["foot2"] == "Best #14 · 7 of 8 builds used", cards
     # status colour on the word only, by its meaning
     assert [w[1].split()[-1] for w in cards["words"]] == ["ws-st-ok", "ws-st-warn", "ws-st-ok", "ws-st-bad"], cards
@@ -336,8 +336,8 @@ def test_the_study_panel_says_the_facts_and_the_window_lists_the_rounds(live):
     })()""")
     assert got["when"] is True, got
     assert got["live1"] == ("STUDY Best shape under 20 M Running Aim Worst shape, as high as possible "
-                            "Limits Cells ≤ 20 M y+ estimate ≤ 1 Cells across ≥ 3 "
-                            "Vary Base size 2 – 8 mm Growth 1.1 – 1.3 Budget 4 of 8 builds "
+                            "Limits Cells ≤ 20 M y+ estimate ≤ 1.00 Cells across ≥ 3 "
+                            "Vary Base size 2–8 mm Growth 1.1–1.3 Budget 4 of 8 builds used "
                             "Best so far #9 · 0.21 at 3.4 M Highest worst shape that passes every limit."), got
     assert "Ended" in got["ended"] and "Best #14 · 0.23 at 3.4 M" in got["ended"] and "7 of 8 builds" in got["ended"], got
     assert got["opened"][-1] == ["study", {"study": "st_41a"}], got
@@ -407,7 +407,7 @@ def test_the_leads_round_card_3_s_late_updates_ours_in_place(live):
     })()""")
     assert got["shown"] == 1 and got["same"] and got["at"], got
     # later worker pushes still reach the one card
-    assert got["rows"][0] == "#9 Passed 3.4 M · worst shape 0.21 · y+ estimate 0.9", got
+    assert got["rows"][0] == "#9 Passed 3.4 M · worst shape 0.21 · y+ estimate 0.90", got
 
 
 def test_the_leads_round_card_first_and_ours_never_drawn(live):
@@ -457,7 +457,7 @@ def test_a_reload_puts_the_leads_round_cards_where_the_history_has_them(live):
     })()""")
     assert got["order"] == ["msg:Find the best shape under 20 M", "start", "round 1",
                             "msg:#9 and #11 are best; searching", "round 2", "end", "msg:Done: #14 is the best."], got
-    assert got["twins"] == 0 and got["row"] == "#14 Passed 3.4 M · worst shape 0.23 · y+ estimate 0.9", got
+    assert got["twins"] == 0 and got["row"] == "#14 Passed 3.4 M · worst shape 0.23 · y+ estimate 0.90", got
 
 
 def test_the_panel_has_a_loading_and_an_error_state(live):

@@ -115,7 +115,8 @@ def test_the_compare_key_limit_is_the_viewers_limit_for_the_same_build(live, lim
     live.wait_for("document.querySelector('.ws-cmp-key .t-lim')", timeout=60, what="the compare key")
     compare = live.evaluate("document.querySelector('.ws-cmp-key .t-lim').textContent")
     assert viewer == str(limit), viewer
-    assert compare == f"limit {limit}", (compare, viewer)
+    # the same limit; Compare writes it in the house form ("limit 0.10"), the viewer's panel as it does ("limit 0.1")
+    assert compare.startswith("limit ") and float(compare[6:]) == limit and compare == f"limit {limit:.2f}", (compare, viewer)
 
 
 def test_no_second_surface_choice_beside_the_viewers_own(live):

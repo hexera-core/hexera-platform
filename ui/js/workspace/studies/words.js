@@ -10,7 +10,7 @@ const UNIT_TAIL = { _mm: "mm", _pct: "%", _s: "s", _deg: "°" };
 export function fieldInfo(key, fields) {
   const k = String(key || "");
   const f = fields && fields.get ? fields.get(k) : null;
-  if (f && f.label) return { key: k, label: String(f.label), unit: f.unit || "", better: f.better || null };
+  if (f && f.label) return { key: k, label: String(f.label), unit: f.unit || "", better: f.better || null, kind: f.kind || null };
   let base = k, unit = "";
   for (const [tail, u] of Object.entries(UNIT_TAIL)) {
     if (base.endsWith(tail)) { base = base.slice(0, -tail.length); unit = u; break; }
@@ -32,14 +32,23 @@ export function countWords(n) {
 
 const trim = (s) => String(s).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1");
 const COUNT_KEYS = /(^|_)(cells|nodes|elements|faces)($|_)/;
+// whole counts that are never shape values: cells across a gap, layers
+const WHOLE_KEYS = /(^|_)(across|layers|count|n)($|_)/;
+// settings Opus varies keep their own form ("1.25 → 1.2", "4 mm")
+const SETTING_KEYS = /(^|_)(growth|ratio|base_size|size|layers)($|_)/;
 
-/** A number as a row says it: counts as "3.4 M", others to three figures, with the unit. "" when absent. */
+/** A number as a row says it: counts as "3.4 M"; a shape value (a measure with no unit, under 10) with two decimals,
+ *  "0.20"; others to three figures, with the unit. "" when absent. */
 export function valueWords(key, v, fields) {
   if (v === null || v === undefined || v === "") return "";
   if (typeof v !== "number") return String(v);
-  const { unit } = fieldInfo(key, fields);
+  const { unit, kind } = fieldInfo(key, fields);
+  const k = String(key);
+  const shape = !unit && kind !== "setting" && !COUNT_KEYS.test(k) && !WHOLE_KEYS.test(k)
+    && !(kind !== "measure" && SETTING_KEYS.test(k)) && Math.abs(v) < 10;
   let r;
-  if (COUNT_KEYS.test(String(key)) && Math.abs(v) >= 1e5) r = countWords(v);
+  if (shape) r = v.toFixed(2);
+  else if (COUNT_KEYS.test(k) && Math.abs(v) >= 1e5) r = countWords(v);
   else if (Math.abs(v) >= 1000) r = Math.round(v).toLocaleString("en-US");
   else if (Math.abs(v) >= 100) r = String(Math.round(v));
   else r = String(Number(v.toPrecision(3)));
@@ -61,13 +70,13 @@ export function limitWords(l, fields) {
   return `${fieldInfo(l.field, fields).label} ${OPS[l.op] || l.op || ""} ${valueWords(l.field, l.value, fields)}`.trim();
 }
 
-/** "Growth 1.1 – 1.3", "Base size 2 – 8 mm" */
+/** "Growth 1.1–1.3", "Base size 2–8 mm": an en dash, no spaces */
 export function varyWords(v, fields) {
   if (!v || !v.field) return "";
   const { label, unit } = fieldInfo(v.field, fields);
   const a = valueWords(v.field, v.from, fields), b = valueWords(v.field, v.to, fields);
   const bare = (s) => (unit && s.endsWith(` ${unit}`) ? s.slice(0, -unit.length - 1) : s);
-  if (a && b) return `${label} ${bare(a)} – ${b}`;
+  if (a && b) return `${label} ${bare(a)}–${b}`;
   return `${label} ${a || b}`.trim();
 }
 

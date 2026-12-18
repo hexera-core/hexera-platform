@@ -111,6 +111,14 @@ button.wsx-more:hover{color:var(--text-muted)}
   border-radius:var(--radius-tight)}
 .wsx-unqueue:hover{color:var(--text)}
 
+/* ------------------------------------------------------------------ the small × buttons */
+/* the About chip's (shell/chips.js writes "✕", a glyph Geist does not have, so it fell back to Arial: pkg 10, round 1)
+   and a queued message's: both drawn as two hairlines in the text colour, so no font is involved at all */
+.box-chip-x,.wsx-unqueue{position:relative;font-family:var(--sans);font-size:0!important;line-height:0}
+.box-chip-x::before,.box-chip-x::after,.wsx-unqueue::before,.wsx-unqueue::after{content:"";position:absolute;left:50%;
+  top:50%;width:9px;height:1.25px;border-radius:1px;background:currentColor;transform:translate(-50%,-50%) rotate(45deg)}
+.box-chip-x::after,.wsx-unqueue::after{transform:translate(-50%,-50%) rotate(-45deg)}
+
 @keyframes wsx-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @keyframes wsx-fade{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){

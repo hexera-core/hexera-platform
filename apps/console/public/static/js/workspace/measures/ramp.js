@@ -109,8 +109,11 @@ export function fmtValue(v, unit = "", integer = false) {
     const a = Math.abs(v);
     s = a === 0 ? "0" : a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : a >= 0.01 ? v.toFixed(3) : v.toPrecision(2);
     if (s.includes(".") && !s.includes("e")) s = s.replace(/0+$/, "").replace(/\.$/, "");
+    // below 1 a number keeps two decimals, as the plot and the chat write it: "0.10", "0.20", "0.05", "0.131"
+    if (a > 0 && a < 1 && !s.includes("e")) s = s.includes(".") ? s.padEnd(s.indexOf(".") + 3, "0") : s;
   }
-  return unit ? `${s} ${unit}` : s;
+  // a degree sign sits on the number, as the viewer writes it ("65.4°"); every other unit after a space
+  return unit ? (unit === "\u00b0" || unit === "°" ? `${s}°` : `${s} ${unit}`) : s;
 }
 
 /** A count as people read it: 3.4 M, 21 k, 940. */
