@@ -195,7 +195,7 @@ def test_the_builds_list_has_every_build_and_the_study_in_one_folder(page, base_
       };
     })()""")
     assert got["count"] == 18 and got["sum"] == "Builds · 18"
-    assert got["folder"].startswith("Study: ") and got["inFolder"] == sorted(got["inFolder"], reverse=True)
+    assert got["folder"].startswith("Study \u00b7 B") and got["inFolder"] == sorted(got["inFolder"], reverse=True)
     assert 14 in got["inFolder"] and 4 not in got["inFolder"]
     assert got["shown"] == [14] and got["word14"] == "Passed" and got["ver14"] == "v1.2"
     assert got["bar13"].count("on") == 2 and got["bar13"].count("now") == 1, "build #13 is on its third step"
@@ -524,3 +524,74 @@ def test_round2_a_saved_chat_opens_at_the_bottom_and_a_short_one_sits_on_the_box
         assert sit["above"] > 150 and sit["below"] < 60, sit
     finally:
         _unsized(page)
+
+
+# ---------------------------------------------------------------- pkg 10's round-1 list (01's items)
+
+def _open_builds(page):
+    page.evaluate("""(() => { const d = document.querySelector('.v-bar > .ws-builds'); if (d) d.open = true;
+      document.querySelectorAll('.v-bar .bl-study').forEach((f) => { f.open = true; }); return true; })()""")
+    page.settle(0.3)
+
+
+@pytest.mark.parametrize("w,h", [(1280, 800), (1440, 900), (1920, 1080)])
+def test_round1_the_builds_list_says_study_and_failed_checks_in_full(page, base_url, w, h):
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        _open_builds(page)
+        got = page.evaluate("""(() => {
+          const sname = document.querySelector('.v-bar .bl-study .bl-sname');
+          const fails = [...document.querySelectorAll('.v-bar .bl-row .bl-fail')].map((f) => ({ text: f.textContent,
+            cut: f.scrollWidth > f.clientWidth + 1, h: f.getBoundingClientRect().height,
+            inRow: f.closest('.bl-row').getBoundingClientRect().bottom >= f.getBoundingClientRect().bottom }));
+          const tags = [...document.querySelectorAll('.v-bar .bl-row .bl-tag')].filter((t) => t.textContent)
+            .map((t) => ({ text: t.textContent, cut: t.scrollWidth > t.clientWidth + 1 }));
+          return { sname: sname.textContent, title: sname.title, fails, tags };
+        })()""")
+        assert got["sname"].startswith("Study \u00b7 Best shape") and got["title"] == got["sname"], got
+        assert got["fails"], "no build with a failed check in the demo"
+        for f in got["fails"]:
+            assert f["text"] in ("Fails 1 check",) or (f["text"].startswith("Fails ") and f["text"].endswith(" checks")), f
+            assert not f["cut"] and f["h"] > 0 and f["inRow"], (w, f)
+        assert got["tags"] and not [t for t in got["tags"] if t["cut"]], (w, got["tags"])
+    finally:
+        _unsized(page)
+
+
+@pytest.mark.parametrize("w,h", [(1280, 800), (1440, 900), (1920, 1080)])
+def test_round1_colour_by_is_said_once_and_the_parts_menu_stays_clear_of_the_panel(page, base_url, w, h):
+    _sized(page, w, h)
+    try:
+        _demo(page, base_url)
+        # a real click (the toolbar opens on the pointer's click, as a reader's)
+        at = page.evaluate("""(() => { const v = [...document.querySelectorAll('#workbench > .viewer')].find((e) => e.offsetParent);
+          const r = v.querySelector('.vt-btn[data-tool="parts"]').getBoundingClientRect();
+          return [r.left + r.width / 2, r.top + r.height / 2]; })()""")
+        page.settle(1.0)   # the toolbar is wired once the mesh is in
+        for _ in range(5):
+            for kind in ("mousePressed", "mouseReleased"):
+                page._send("Input.dispatchMouseEvent", {"type": kind, "x": at[0], "y": at[1], "button": "left", "clickCount": 1})
+            page.settle(0.4)
+            if page.evaluate("[...document.querySelectorAll('.v-ov-parts')].some((o) => !o.hidden)"):
+                break
+        got = page.evaluate("""(() => {
+          const r = (e) => e.getBoundingClientRect();
+          const v = [...document.querySelectorAll('#workbench > .viewer')].find((e) => e.offsetParent);
+          const strip = v.querySelector('.v-heatctl');
+          const menu = v.querySelector('.v-ov-parts'), bar = v.querySelector('.v-bar'), cc = document.getElementById('stage');
+          const colour = menu.querySelector('.vo-colour-row');
+          const words = (el) => el ? [...el.querySelectorAll('[data-metric], [data-colour]')].map((a) => a.textContent.trim().toLowerCase()) : [];
+          return { stripShown: !!strip && r(strip).height > 0, stripWords: words(strip),
+                   menuWords: words(colour), colourShown: !!colour && !colour.hidden && r(colour).height > 0,
+                   menuLeft: r(menu).left, menuRight: r(menu).right, barLeft: bar ? r(bar).left : null, chatRight: r(cc).right,
+                   menuShown: !menu.hidden && r(menu).width > 0 };
+        })()""")
+        assert not got["stripShown"], got
+        assert got["menuShown"] and got["colourShown"], got
+        assert set(got["stripWords"]) <= set(got["menuWords"]), "a measure only the hidden line offered"
+        assert got["barLeft"] is None or got["menuRight"] <= got["barLeft"], (w, got)
+        assert got["menuLeft"] >= got["chatRight"], (w, got)
+    finally:
+        _unsized(page)
+

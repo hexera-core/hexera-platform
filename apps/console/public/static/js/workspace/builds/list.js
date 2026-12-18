@@ -44,11 +44,14 @@ function rowHtml(b, o) {
     + `<span class="bl-n">#${n}</span>`
     + `<span class="bl-word" data-role="${statusRole(b.status)}">${esc(b.status_words || b.status || "")}</span>`
     + barHtml(b, w)
-    + `<span class="bl-tag">${ver ? `<span class="bl-ver">${esc(ver)}</span>` : ""}`
-    + `${fails ? `<span class="bl-fail" title="Fails ${fails} check${fails === 1 ? "" : "s"}">${fails} failed</span>` : ""}</span>`
+    + `<span class="bl-tag">${ver ? `<span class="bl-ver">${esc(ver)}</span>` : ""}</span>`
     + `<span class="bl-age">${esc(b.status === "building" ? ageWords(b.started_at, o.now) : ageWords(b.ended_at || b.started_at, o.now))}</span>`
+    // the failed checks in full, on a line of their own under the status (the row has no room for them beside it)
+    + `${fails ? `<span class="bl-fail">Fails ${fails} check${fails === 1 ? "" : "s"}</span>` : ""}`
     + `</div>`;
 }
+
+const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").slice(1);
 
 /** The list in display order: newest first, a study's builds gathered in one folder where its newest build falls. */
 export function listOrder(builds) {
@@ -80,7 +83,7 @@ export function renderBuilds(host, opts) {
     const name = s ? s.name : "Study";
     const open = o.open.has(it.study) || it.builds.some((b) => b.number === o.shown);
     return `<details class="bl-study" data-study="${esc(it.study)}"${open ? " open" : ""}>`
-      + `<summary><span class="bl-sname">Study: ${esc(name.charAt(0).toLowerCase() + name.slice(1))}</span>`
+      + `<summary><span class="bl-sname" title="${esc(`Study · ${cap(name)}`)}">Study · ${esc(cap(name))}</span>`
       + `<span class="bl-sdone">${done} of ${it.builds.length} done</span></summary>`
       + `<div class="bl-rows">${it.builds.map((b) => rowHtml(b, o)).join("")}</div></details>`;
   });

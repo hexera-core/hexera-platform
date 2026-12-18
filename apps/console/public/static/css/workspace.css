@@ -145,7 +145,7 @@ a.ws-cr:hover{color:var(--text)}
 .bl-count{font:500 11px/1 var(--mono);color:var(--text-faint)}
 .bl-none{margin:4px 0;color:var(--text-faint);font:400 13px/1.4 var(--sans)}
 .bl-rows{display:flex;flex-direction:column}
-.bl-row{display:grid;grid-template-columns:18px 30px 116px 44px minmax(0,1fr) auto;align-items:center;gap:8px;
+.bl-row{display:grid;grid-template-columns:18px 30px minmax(0,116px) 44px minmax(max-content,1fr) auto;align-items:center;gap:8px;
   min-height:30px;padding:0 8px 0 6px;border-radius:6px;cursor:pointer;font:400 12.5px/1.2 var(--sans);color:var(--text-muted)}
 .bl-row:hover{background:var(--hover)}
 .bl-row.is-shown{background:var(--selected);box-shadow:inset 2px 0 0 var(--text-muted);color:var(--text)}
@@ -168,7 +168,8 @@ a.ws-cr:hover{color:var(--text)}
 .bl-tag{display:flex;gap:6px;min-width:0;overflow:hidden;white-space:nowrap;justify-content:flex-end}
 .bl-ver{padding:1px 6px;border-radius:4px;box-shadow:inset 0 0 0 1px var(--border-strong);color:var(--text-muted);
   font:500 11px/1.4 var(--mono)}
-.bl-fail{color:var(--danger);overflow:hidden;text-overflow:ellipsis}
+.bl-fail{grid-row:2;grid-column:3/-1;margin-top:-2px;color:var(--danger);font-size:11.5px;white-space:nowrap}
+.bl-row:has(>.bl-fail){grid-template-rows:30px auto;padding-bottom:6px}
 .bl-age{color:var(--text-faint);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
 .bl-study{margin:2px 0}
 .bl-study>summary{cursor:pointer;list-style:none;display:flex;gap:10px;align-items:baseline;padding:7px 6px;border-radius:6px;
@@ -218,3 +219,9 @@ a.ws-cr:hover{color:var(--text)}
 .ws-empty-lead{margin:0 0 8px;color:var(--text-muted);font:400 13.5px/1.5 var(--sans)}
 .ws-empty-asks{list-style:none;margin:0;padding:0;display:grid;gap:6px}
 .ws-empty-asks li{color:var(--text-faint);font:400 13.5px/1.5 var(--sans)}
+
+/* ============================== "Colour by" once (pkg 10, round 1) ============================== */
+/* in the workspace the Parts menu holds the Colour by list (the measures, and each package's rows); the line along the
+   foot of the view said the same again, so it goes, and the hint and the count drop back to the foot */
+#workbench.ws-on .viewer .v-heatctl{display:none!important}
+#workbench.ws-on .viewer:has(.v-heatctl) .v-hint,#workbench.ws-on .viewer:has(.v-heatctl) .v-count{bottom:12px}
