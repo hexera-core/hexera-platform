@@ -23,8 +23,8 @@ const base = (now) => ({
 /** The push list: the card, Proceed's effect, round 1 (4 workers), round 2 (3 workers), the end. */
 export function twoRoundStudy(now = Date.now()) {
   const b = base(now);
-  const r1why = "A spread-out map of 4 over base 2-8 mm and growth 1.1-1.3.";
-  const r2why = "Searching base 3-4.5 mm and growth 1.15-1.22 near #9 and #11.";
+  const r1why = "A spread-out map of 4 over base 2–8 mm and growth 1.1–1.3.";
+  const r2why = "Searching base 3–4.5 mm and growth 1.15–1.22 near #9 and #11.";
   const w = (build, state, extra = {}) => ({ build, state, doing: null, step: 0, of: 5, status: null, numbers: {},
     since: iso(now, 6), ...extra });
   const r1 = [w(9, "waiting"), w(10, "waiting"), w(11, "waiting"), w(12, "waiting")];

@@ -87,7 +87,8 @@ def test_the_diff_says_exactly_the_record(live):
       title: {WIN}.querySelector('.ws-vtitle').innerText.replace(/\\s+/g, ' ').trim(),
       by: {WIN}.querySelector('.ws-vby').textContent,
       facts: {WIN}.querySelector('.ws-vfacts').innerText.replace(/\\s+/g, ' ').trim(),
-      from: {WIN}.querySelector('.ws-vfrom').selectedOptions[0].textContent,
+      from: {WIN}.querySelector('.ws-vfrom .ws-vpick-l').textContent,
+      native: !!{WIN}.querySelector('select'),
       rows: [...{WIN}.querySelectorAll('.ws-vdrow')].map(r => r.innerText.replace(/\\s+/g, ' ').trim()),
       dl: {WIN}.querySelector('.ws-vdl').textContent,
       calls: window.__T.calls.filter(c => c[0] === 'versionDiff'),
@@ -97,10 +98,38 @@ def test_the_diff_says_exactly_the_record(live):
     assert got["facts"] == ("Key numbers Cells 3.4 M · Worst shape 0.23 "
                             "Bundle Fluent .msh · Mesh report · Settings · 6 pictures"), got
     assert got["from"] == "v1.1" and got["calls"] == [["versionDiff", "v_9c", "v_77"]], got
+    assert got["native"] is False, "no native browser select in the window"
     assert got["rows"] == ["Base size 5 mm → 4 mm", "Growth 1.25 → 1.2", "Cells 4.2 M → 3.4 M"], got
     assert got["dl"] == "Download bundle · 212 MB", got
     for w in (1280, 1440, 1920, 2560):
         shot(live, "versions_window", w)
+
+
+def test_changes_from_is_the_apps_own_drop_down(live):
+    _load(live)
+    _open(live, "{version: 'v_9c'}")
+    got = live.evaluate(f"""(async () => {{
+      const T = window.__T, root = {WIN}.querySelector('.ws-vfrom'), btn = root.querySelector('.ws-vpick-b');
+      const list = root.querySelector('.ws-vpick-p');
+      btn.click(); await T.settle();
+      const open = {{ hidden: list.hidden, expanded: btn.getAttribute('aria-expanded'),
+                     items: [...list.querySelectorAll('.ws-vpick-i')].map(b => b.textContent + (b.getAttribute('aria-selected') === 'true' ? '*' : '')),
+                     focus: document.activeElement && document.activeElement.textContent }};
+      root.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowDown', bubbles: true }}));
+      document.activeElement.click(); await T.settle(); await T.settle();
+      const picked = {{ label: root.querySelector('.ws-vpick-l').textContent, hidden: list.hidden,
+                       calls: T.calls.filter(c => c[0] === 'versionDiff').map(c => c[2]) }};
+      btn.click(); await T.settle();
+      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true }}));
+      root.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true }})); await T.settle();
+      const esc = list.hidden;
+      btn.click(); await T.settle();
+      document.body.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }})); await T.settle();
+      return {{ open, picked, esc, outside: list.hidden }};
+    }})()""")
+    assert got["open"] == {"hidden": False, "expanded": "true", "items": ["v1.1*", "v1.0"], "focus": "v1.1"}, got
+    assert got["picked"] == {"label": "v1.0", "hidden": True, "calls": ["v_77", "v_50"]}, got
+    assert got["esc"] is True and got["outside"] is True, got
 
 
 def test_download_asks_for_a_fresh_link(live):
