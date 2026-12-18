@@ -146,7 +146,7 @@ HARNESS = r"""
   const { twoRoundStudy } = await import('/static/js/workspace/studies/mock_events.js');
   waiting._reset();
   T.twoRoundStudy = twoRoundStudy;
-  T.studiesApi = installStudies(reg, T.api);
+  T.studiesApi = installStudies(reg, T.api, { roundWaitMs: -1 });   // ours at once, as if the lead sent none
   T.versionsApi = installVersions(reg, T.api, { download: (u) => T.downloads.push(u) });
   await T.settle();
   return true;

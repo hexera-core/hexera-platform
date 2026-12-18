@@ -68,6 +68,23 @@ export function installStudies(reg, api, opts = {}) {
   function placeLive(card) {
     if (typeof reg.emitPush === "function") reg.emitPush({ status: "card", card });
   }
+  /* the lead (05) sends a card for each round as it starts; ours is drawn only when that card has not come
+     `roundWaitMs` after the study push said the round began (negative: at once, for tests) */
+  const roundWaitMs = Number.isFinite(opts.roundWaitMs) ? opts.roundWaitMs : 2000;
+  const pending = new Map();         // `${id}:${n}` -> timer of a round card not drawn yet
+  function roundSoon(id, n) {
+    flushRounds(id);                  // an earlier round still waiting is drawn first, so the order holds
+    const key = `${id}:${n}`;
+    const go = () => { pending.delete(key); if (!swarmCards.has(key)) placeLive(roundCard(id, n)); };
+    if (roundWaitMs < 0) { go(); return; }
+    pending.set(key, { id, n, go, t: setTimeout(go, roundWaitMs) });
+  }
+  function flushRounds(id) {
+    for (const p of [...pending.values()].filter((x) => x.id === id).sort((a, b) => a.n - b.n)) {
+      clearTimeout(p.t);
+      p.go();
+    }
+  }
   const roundCard = (id, n) => ({ kind: "study", ref: id, round: n, title: `Study round ${n}`, local: true });
   const endCard = (id) => ({ kind: "study", ref: id, end: true, title: "Study ended", local: true });
   /* the same round or end drawn twice (the lead's card and ours, whichever came second) shows once */
@@ -151,13 +168,13 @@ export function installStudies(reg, api, opts = {}) {
     if (c.kind === "study") {
       for (const sc of startCards.get(c.id) || []) sc.update(c.study);
       if (!catching.has(c.id)) {
-        for (const n of c.newRounds) if (!swarmCards.has(`${c.id}:${n}`)) placeLive(roundCard(c.id, n));
+        for (const n of c.newRounds) roundSoon(c.id, n);
       }
       for (const r of c.study.rounds || []) {
         const sw = swarmCards.get(`${c.id}:${r.n}`);
         if (sw) sw.update(c.study);
       }
-      if (!catching.has(c.id) && c.ended && !c.first && !endCards.has(c.id)) placeLive(endCard(c.id));
+      if (!catching.has(c.id) && c.ended && !c.first && !endCards.has(c.id)) { flushRounds(c.id); placeLive(endCard(c.id)); }
     } else if (c.kind === "worker") {
       const sw = swarmCards.get(`${c.id}:${c.round}`);
       if (sw) sw.update(c.study);

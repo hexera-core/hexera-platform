@@ -46,7 +46,8 @@ def test_a_two_round_study_through_mock_push_lands_in_time_order(page, base_url)
       const cc = document.getElementById('cc');
       const before = cc.children.length;
       await play(twoRoundStudy(), { gapMs: 5 });
-      await new Promise(r => setTimeout(r, 200));
+      // the mock sends no lead round cards: ours come when a later round or the end arrives (or 2 s on)
+      await new Promise(r => setTimeout(r, 300));
       const mine = [...cc.children].slice(before).map(el => {
         const c = el.querySelector('.sv-card');
         if (!c) return null;
