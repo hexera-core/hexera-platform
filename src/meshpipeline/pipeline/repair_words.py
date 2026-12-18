@@ -244,12 +244,12 @@ def repair_check_words(state: Mapping, out: Mapping) -> str | None:
         return _with_review(f"{kind} files are not repaired yet; {_ORIGINAL}")
     if outcome == "off":
         # NODE-5: said only where a person switched repair off for this deployment (the deploy states the flag)
-        return _with_review(f"Found {_defects(found)}; CAD repair is switched off for this deployment, so {_ORIGINAL}"
-                            if found else f"CAD repair is switched off for this deployment; {_ORIGINAL}")
+        return _with_review(f"Found {_defects(found)}; CAD repair is off here, so {_ORIGINAL}"
+                            if found else f"CAD repair is off here; {_ORIGINAL}")
     if outcome == "not_autonomous":
         # repair is ON here, but waits for an engineer to approve each fix: never "off"
-        return _with_review(f"Found {_defects(found)}; repairs here wait for an engineer's approval, so {_ORIGINAL}"
-                            if found else f"Repairs here wait for an engineer's approval; {_ORIGINAL}")
+        return _with_review(f"Found {_defects(found)}; repair awaits an engineer, so {_ORIGINAL}"
+                            if found else f"Repair awaits an engineer's approval; {_ORIGINAL}")
     if outcome == "triage":
         if route == "manual_cleanup":
             n = review or _judgement_count(report) or found

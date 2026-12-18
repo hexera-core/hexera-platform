@@ -152,6 +152,7 @@ def test_every_line_is_plain_words(tmp_path):
                                             _op("another_op", "new_code")]}, ()),
         ({"attempted": False, "outcome": "format"}, (_GAP,)),
         ({"attempted": False, "outcome": "off"}, (_GAP,)),
+        ({"attempted": False, "outcome": "not_autonomous"}, (_GAP,)),
         ({"attempted": False, "outcome": "timeout"}, (_GAP,)),
         ({"attempted": False, "outcome": "not_promoted"}, (_GAP,)),
         ({"attempted": False, "outcome": "not_proved"}, (_GAP,)),
@@ -221,7 +222,7 @@ def test_a_real_defect_is_still_said_as_one(tmp_path):
     state = _state(tmp_path, _GAP, _TINY, repair_status="repairable")
     off = {"repair_attempt": {"attempted": False, "outcome": "off", "route": ""}}
     assert W.repair_check_words(state, off) == \
-        "Found 2 defects; CAD repair is switched off for this deployment, so meshing your original file"
+        "Found 2 defects; CAD repair is off here, so meshing your original file"
 
 
 def test_repair_that_waits_for_an_engineer_is_never_called_off(tmp_path):
@@ -229,8 +230,7 @@ def test_repair_that_waits_for_an_engineer_is_never_called_off(tmp_path):
     state = _state(tmp_path, _GAP, _TINY, repair_status="repairable")
     held = {"repair_attempt": {"attempted": False, "outcome": "not_autonomous", "route": ""}}
     line = W.repair_check_words(state, held)
-    assert "off" not in line and line == ("Found 2 defects; repairs here wait for an engineer's approval, so "
-                                          "meshing your original file")
+    assert "off" not in line and line == "Found 2 defects; repair awaits an engineer, so meshing your original file"
 
 
 def test_a_run_that_had_nothing_to_do_is_not_told_as_a_failed_repair(tmp_path):
