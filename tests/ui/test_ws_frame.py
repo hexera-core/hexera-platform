@@ -126,6 +126,29 @@ def test_a_window_asked_for_while_the_part_loads_is_the_one_shown(page, base_url
     assert_clean(page, "a window asked for while loading")
 
 
+def test_a_build_asked_for_in_the_viewer_while_the_part_loads_is_shown(page, base_url):
+    """openWindow('viewer', {builds: [n]}) before the part's builds are read: build n is shown once they are."""
+    page.open(f"{base_url}/ui?mock=1", ready="document.getElementById('stage').children.length > 0")
+    page.evaluate("localStorage.clear(); true")
+    page.open(f"{base_url}/ui?mock=1", ready="document.readyState === 'complete'")
+    early = page.evaluate("""(async () => {
+      await globalThis.__hexeraWorkspacePackages;
+      const r = await import('/static/js/workspace/registry.js');
+      const early = !(globalThis._wsdbg && globalThis._wsdbg.state().builds);
+      r.openWindow('viewer', {builds: [12]});
+      return early;
+    })()""")
+    page.wait_for("document.documentElement.dataset.wsDemo === 'ready'", timeout=90, what="the demo part")
+    page.wait_for("!!document.querySelector('.v-bar > .ws-bh .bh-title')", timeout=60, what="the build header")
+    page.wait_for("globalThis._wsdbg.state().shown === 12 && "
+                  "document.querySelector('#workbench > .viewer:not([hidden])')?.dataset.wsBuild === '12'",
+                  timeout=30, what="build #12 in the Viewer")
+    assert early, "the builds were already read: this run did not ask before them"
+    assert "#12" in page.evaluate("document.querySelector('.v-bar > .ws-bh .bh-title').textContent")
+    assert page.evaluate("document.getElementById('app').classList.contains('wb')") is True
+    assert_clean(page, "a build asked for while loading")
+
+
 # ---------------------------------------------------------------- the Builds list
 
 
