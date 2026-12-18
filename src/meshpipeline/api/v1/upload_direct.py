@@ -42,10 +42,7 @@ import meshpipeline.agents.intake.settings as icfg
 from meshpipeline.api.security import org_dep, owner_dep, plan_dep
 from meshpipeline.api.v1 import upload as _multipart
 from meshpipeline.contracts.intake_formats import (
-    ACCEPTED_SUFFIXES,
-    refusal_suffix,
     staged_name_for,
-    unsupported_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -130,8 +127,7 @@ def _too_large(size: int) -> str:
 
 def _checked_name(filename: str) -> tuple[str, str]:
     cleaned, suffix = _multipart.sanitised_upload_name(filename)
-    if suffix not in ACCEPTED_SUFFIXES:
-        raise HTTPException(status_code=422, detail=unsupported_message(refusal_suffix(cleaned)))
+    _multipart.name_gate(cleaned, suffix)
     return cleaned, suffix
 
 
@@ -319,7 +315,9 @@ async def finalize_direct_upload(
                 raise HTTPException(status_code=503, detail=_STORE_DOWN) from exc
 
             try:
+                asked = suffix
                 dest, suffix = await asyncio.to_thread(_multipart.checked_upload, dest, suffix)
+                filename = _multipart.named_as_read(filename, asked, suffix)
             except HTTPException:
                 await _discard(store, scope, "the uploaded object is not geometry this product "
                                              "reads")

@@ -324,9 +324,11 @@ SPEC = EngineSpec(
         # volume it bounds, for every flow. A surface upload has no B-rep: for EXTERNAL flow the
         # driver classifies its triangles into faces and cuts the body out of a far-field box
         # (engines/gmsh/surface_volume.py); for INTERNAL flow it is taken through the staged fluid
-        # boundary, declared once below as input_contract.internal_from_surface. Structural FEA
-        # stays CAD-only (a solid's faces carry its boundary conditions).
-        accepts=(FlowSupport("structural", ("cad",)),
+        # boundary, declared once below as input_contract.internal_from_surface. Structural FEA takes
+        # a CLOSED triangle file too (18 Dec, the live grid's bracket as STL/OBJ/GLB/3DM): the run
+        # closes it and builds its solid (cad/triangle_solid), and the engineer meshes the volume its
+        # triangles bound, its faces split where the surface folds.
+        accepts=(FlowSupport("structural", ("cad", "surface")),
                  FlowSupport("external", ("cad", "surface")),
                  FlowSupport("internal", ("cad",))),
         # a tetrahedral mesher of a prepared volume: last on the flow ladders

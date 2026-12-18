@@ -407,10 +407,10 @@ def _read_shape(path: Path):
     from OCP.STEPControl import STEPControl_Reader
 
     # the product's one IGES reader (cad/iges_read): B-splines kept whole
-    from meshpipeline.cad.iges_read import iges_reader, is_iges
+    from meshpipeline.cad.iges_read import iges_reader, is_iges, read_failure
     reader = iges_reader() if is_iges(path) else STEPControl_Reader()
     if reader.ReadFile(str(path)) != IFSelect_RetDone:
-        raise UnreadableCad(f"the file could not be read as CAD ({path.name})")
+        raise UnreadableCad(read_failure(str(path)) or f"the file could not be read as CAD ({path.name})")
     reader.TransferRoots()
     shape = reader.OneShape()
     if not _has_faces(shape):

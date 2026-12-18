@@ -70,6 +70,10 @@ REPORT_SENDBACKS = 2
 MEDIAN_MOVED = 0.25
 #: the same complaint on the same line with no gain this many times in a row: no more rebuilds, deliver with a note
 STUCK_STOP = 2
+#: WHOLE-PART REBUILDS THAT DO NOT BEAT THE BEST (live job 0402ab09, 18 Dec: three full rebuilds of a valve housing,
+#: each worse than the first): after this many in a row a build is refused unless it reworks spots on the best build
+#: (rework_region) - Opus still decides; this only stops endless restarts
+NO_GAIN_STOP = 2
 #: THE CHAT'S STATUS LINE per tool (Areen, 15 Dec: "show what it is doing while it works"): plain words from the tool
 #: being run, never a number it has not measured. A tool not named here says nothing new.
 DOING = {"look_parts": "Looking at the part…", "look_faces_edges": "Looking at the faces and edges…",
@@ -122,6 +126,11 @@ def _effective(controls: list[dict[str, Any]]) -> set[str]:
         key = json.dumps([what.get("op"), what.get("where")], sort_keys=True, default=str)
         seen.setdefault(key, json.dumps(what, sort_keys=True, default=str))
     return set(seen.values())
+
+
+def _not_for_shell(controls: list[dict[str, Any]]) -> list[str]:
+    """The commands set that the shell route will not use (it reads the user's words), as "C3 size"."""
+    return [f"{c.get('id')} {str(c.get('op')).replace('_', ' ')}" for c in controls if c.get("op") != "engine"]
 
 
 def _short_why(text: Any) -> str:
@@ -1233,6 +1242,11 @@ class EngineerSession:
         return Checker(sc.exists, sc.diag, self.s["said"], set(self.s["looks"]), CAT.ENGINES)
 
     def _add(self, control: dict[str, Any]) -> dict[str, Any]:
+        if self.s.get("engine") == "shell" and control.get("op") != "engine":
+            # (clean-out E11, 18 Dec: a shell build dropped every set_* command without a word)
+            return {"refused": "the shell route takes the job from the user's words and runs its own tools; set_* "
+                               "commands are not used on it. Put what matters in the plan you state, or choose "
+                               "another engine first"}
         problems, warnings = self._checker().review(control)
         if problems:
             return {"refused": problems}
@@ -1318,7 +1332,10 @@ class EngineerSession:
         return self._add(c)
 
     def _t_set_small_features(self, a, out):
-        return self._add({"op": "small_features", "merge": a.get("merge", True), "size": a.get("size", True)})
+        c: dict[str, Any] = {"op": "small_features", "merge": a.get("merge", True), "size": a.get("size", True)}
+        if isinstance(a.get("width_mm"), int | float) and float(a["width_mm"]) > 0:
+            c["width_mm"] = float(a["width_mm"])
+        return self._add(c)
 
     def _t_set_structured(self, a, out):
         c: dict[str, Any] = {"op": "structured"}
@@ -1434,6 +1451,10 @@ class EngineerSession:
         self.s["proposed_engine"] = None
         self.t["engine_meaning"] = str(a.get("meaning") or "")
         out_ = {"engine": name, "plan_line": CAT.line(name, bool(a.get("as_asked")))}
+        dropped = _not_for_shell(self.s["controls"]) if name == "shell" else []
+        if dropped:
+            out_["commands_not_used"] = (f"the shell route takes the user's words, not commands: {', '.join(dropped)} "
+                                         "will not be used; put what matters in the plan you state")
         if proposed and proposed != name:
             out_["you_proposed"] = (f"{proposed}, last turn - if the user's reply agreed to that, it is {proposed} "
                                     "they agreed to")
@@ -1681,13 +1702,23 @@ class EngineerSession:
                                "look_record) and answer with report - or change a command first if they asked for a "
                                "change"}
         if self.s["engine"] == "shell":
+            dropped = _not_for_shell(self.s["controls"])
             out.handoff = {"route": "shell", "words": list(self.s["said"]), "picks": self.t["picks"]}
+            if dropped:
+                out.handoff["commands_not_used"] = dropped
             self.t["handoff"] = out.handoff
             self.t["phase"] = "done"
-            return {"handed_over": "the shell route takes the job with the user's words unchanged"}, [], True
+            return {"handed_over": "the shell route takes the job with the user's words unchanged"
+                                   + (f"; these commands are not used by it: {', '.join(dropped)}" if dropped else "")
+                    }, [], True
         route = self._route()
         if route is None:
             return {"refused": f"{self.s['engine']} is not connected here; set_engine to a connected one"}
+        blocked = self._rework_blocked()
+        if blocked:
+            # (clean-out E5, 18 Dec: such a build quietly became a full remesh) refused before a rebuild is spent
+            return {"refused": f"the rework cannot run: {blocked}. Remove the rework for a full rebuild from the CAD, "
+                               "or rework another build"}
         if self.t["builds"]:
             if self.t["rebuilds"] >= self.caps.rebuilds:
                 return {"refused": f"no rebuilds left (at most {self.caps.rebuilds} per turn): decide deliver"}
@@ -1702,6 +1733,11 @@ class EngineerSession:
             if same is not None:
                 # (the same commands give the same mesh: a fix already tried is never tried again)
                 return {"refused": f"these commands were already built as {same}: change a command, or deliver"}
+            best = self.t.get("best")
+            if self.t.get("no_gain", 0) >= NO_GAIN_STOP and best and not self._reworks_best(best):
+                return {"refused": f"{self.t['no_gain']} full rebuilds in a row did not beat {best}: rework the spots "
+                                   f"on {best} (rework_region base={best}: improve_quality, remesh_size...) and build, "
+                                   f"or deliver {best} (decide deliver) with the spots named"}
             if not self.t.get("rebuild_decided"):
                 return {"refused": "decide first (decide action=rebuild, with your reasoning)"}
             self.t["rebuilds"] += 1
@@ -1751,7 +1787,12 @@ class EngineerSession:
                 # the air over the layers is scored like a line: a rebuild that eases it gains
                 scores["layer_top_jump"] = rec["jump_score"] = jump
             rec["health"] = _health(mesh.facts)
-            self._keep_or_undo(bid, rec, scores, measured)
+            kept = self._keep_or_undo(bid, rec, scores, measured)
+        else:
+            kept = False
+        if self.t["builds"]:
+            # a rebuild that does not become the best counts towards NO_GAIN_STOP; one that does clears it
+            self.t["no_gain"] = 0 if kept else self.t.get("no_gain", 0) + 1
         self.s["builds"][bid] = rec
         self.t["builds"].append(bid)
         self._track_complaints(bid)
@@ -1763,6 +1804,13 @@ class EngineerSession:
         worst = (numbers.get("worst_elements") or [None])[0]
         stuck = [k for k, v in self.t["stuck"].items() if v]
         spots = PS.brief(self._candidates(bid)) if res.ok else []
+        under = numbers.get("under_floor")
+        local = {}
+        if res.ok and spots and isinstance(under, int) and under > 0:
+            on = self.t["best"] or bid
+            local = {"local_fix": f"{under:,} element(s) under the shape limit, at the spots above: rework_region on "
+                                  f"{on} (improve_quality, or remesh_size there) fixes them there and keeps every "
+                                  "other element; building the whole part again is the slow way"}
         return {"build": bid, "ok": res.ok, "error": res.error, "engine": self.s["engine"], "seconds": res.seconds,
                 "elements": res.elements, "not_carried_out": [x for x in res.applied if not x.get("done")],
                 "carried_out": [x.get("note") for x in res.applied if x.get("done")], "notes": res.notes,
@@ -1779,7 +1827,8 @@ class EngineerSession:
                                   "different once, or deliver with a note"} if stuck else {}),
                 "best_so_far": self.t["best"], "seconds_this_turn": round(self._elapsed(), 1),
                 "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"],
-                "spots": spots,
+                "spots": spots, **local,
+                **({"no_gain_rebuilds": self.t["no_gain"]} if self.t.get("no_gain") else {}),
                 "next": "LOOK at it before deciding: look_views with the spots you want to see (ids above), the "
                         "places the user named, the places this part needs (holes, fillets, sharp edges, tips, "
                         "trailing edges, gaps) and a whole view or two; judge by eye - even rows, smooth grading, no "
@@ -1839,6 +1888,30 @@ class EngineerSession:
         elif not b.get("final_check"):
             self.t["stuck"]["product_check"] = 0
 
+    def _rework_blocked(self) -> str:
+        """Why the FEA route's rework set now cannot run on its base, or "": no mesh in that build, or the other
+        commands changed since it (a rework keeps every other command as it was)."""
+        reworks = [c for c in self.s["controls"] if c.get("op") == "rework"]
+        if not reworks or self.purpose != "fea" or self.s.get("engine") != "gmsh":
+            return ""
+        base = str(reworks[-1].get("base") or "")
+        b = self.s["builds"].get(base) or {}
+        if not b.get("ok"):
+            return f"there is no mesh {base} to rework"
+
+        def plain(cs):
+            return [{k: v for k, v in c.items() if k != "id"} for c in cs if c.get("op") != "rework"]
+        if plain(b.get("controls") or []) != plain(self.s["controls"]):
+            return f"the commands changed since {base} (a rework keeps every other command as it was)"
+        return ""
+
+    def _reworks_best(self, best: str) -> bool:
+        """The commands now rework an area of the best build that the last build did not: a local fix, never a
+        whole-part restart (NO_GAIN_STOP lets it through)."""
+        last = self.s["builds"].get((self.t["builds"] or [""])[-1], {}).get("controls") or []
+        had = [c for c in last if c.get("op") == "rework"]
+        return any(c.get("op") == "rework" and c.get("base") == best and c not in had for c in self.s["controls"])
+
     def _stuck(self) -> list[str]:
         return [k for k, v in self.t["stuck"].items() if v >= STUCK_STOP]
 
@@ -1852,6 +1925,8 @@ class EngineerSession:
             return f"all {self.caps.rebuilds} rebuilds used"
         if self.t["stuck"].get("product_check", 0) >= STUCK_STOP:
             return "the same quality complaint came back with no gain"
+        if self.t.get("no_gain", 0) >= NO_GAIN_STOP:
+            return f"{self.t['no_gain']} full rebuilds in a row did not beat the best mesh"
         builds = self.t["builds"]
         if any(self.s["builds"].get(builds[i - 1], {}).get("final_check") for i in range(1, len(builds))):
             return "a fix for the quality floor was tried"
@@ -1952,34 +2027,30 @@ class EngineerSession:
         rows += [{"id": f"broken{k + 1}", "broken": item} for k, item in enumerate(verdict.get("broken") or [])]
         # THE PRODUCT'S FINAL CODE CHECK, here inside the loop: a catch is a fail like any other, never a dead job
         final = self.s["builds"][best].get("final_check") or []
-        if final and not self.floor_spent():
-            # UNDER THE FLOOR GOES OUT ONLY ONCE A FIX WAS TRIED (or a cap or the stop rule was hit): never on the
-            # first look. The place and the value are here, from the product check itself
-            return {"refused": "the product's final check caught this mesh: "
-                               + " ".join(self._floor_line(m) for m in final)
-                               + " Try a fix there first (look_bad_elements, then a local size or set_optimise), "
-                                 "then build. Elements past the shape limit go out only after a fix was tried or "
-                                 "the caps are spent, and are said.",
-                    "product_check": final, "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"]}
-        rows += [{"id": "product_check", **m} for m in final]
-        # A MISSED LINE WITH REBUILDS LEFT IS FIXED, NOT DELIVERED (live run 1, 15 Dec: "twice as coarse" came out 1.52x,
-        # the engineer named the fix itself and delivered with rebuilds left). A miss here is a line the build's own
-        # measurement puts outside its bar (the reviewer's other points take the send-back below). It goes out with a
-        # note once the stop rule fired (the same complaint, no gain, twice: the turn is told to deliver) or no
-        # rebuild is left.
         left = self.caps.rebuilds - self.t["rebuilds"]
+        # A CAVEAT IS OPUS'S TO WEIGH, NOT A REFUSAL (clean-out A36/A37/E8, ruled by integration 18 Dec): elements
+        # past the shape limit, or a checklist line off its bar, with rebuilds left go out when Opus decides so - the
+        # note says what a fix there could gain, the report says what is not met. The rebuild cap is the rail.
+        weigh: list[str] = []
+        if final and not self.floor_spent():
+            weigh.append("the product's final check caught this mesh and no fix was tried at those spots yet: "
+                         + " ".join(self._floor_line(m) for m in final)
+                         + f" With {left} rebuild(s) left, a local size or set_optimise there (or rework_region on "
+                           f"{best}) may lift them; delivering now is your call - say the spots in the report")
+        rows += [{"id": "product_check", **m} for m in final]
+        # A MISSED LINE WITH REBUILDS LEFT (live run 1, 15 Dec: "twice as coarse" came out 1.52x and went out with
+        # rebuilds left): said as a note to weigh with the fix it would take, not refused (integration, 18 Dec)
         measured = self.s["builds"][best].get("measured") or {}
         off_bar = {ln["id"] for ln in self.t.get("lines") or []
                    if ln.get("id") in measured and measured[ln["id"]] is not None
                    and ACC.within(ln, measured[ln["id"]]) is False}
         open_misses = [r for r in rows if r.get("id") in off_bar]
         if open_misses and left > 0 and not self._stuck():
-            self.t["rebuild_decided"] = True
-            return {"refused": "a checklist line is missed and rebuilds are left: a miss is fixed, not delivered. "
-                               "Change the commands where it is off (the fix you would name in the report) and "
-                               "build. It goes out with a note only when the same fix gave no gain twice or no "
-                               "rebuild is left.",
-                    "failed": open_misses, "rebuilds_left": left, "summary": verdict.get("summary")}
+            weigh.append(f"{len(open_misses)} checklist line(s) off their bar with {left} rebuild(s) left: "
+                         + ", ".join(str(r.get("id")) for r in open_misses)
+                         + ". A change where it is off may meet it; delivering now is your call - say in the report "
+                           "what is off, by how much, and why it went out")
+        noted = {"weigh": weigh} if weigh else {}
         if not rows:
             self.t["phase"] = "must_report"
             return {"review": "passed every line", "product_check": "passes", "build": best,
@@ -1991,11 +2062,11 @@ class EngineerSession:
             self.t["sendbacks"] += 1
             self.t["delivering_anyway"] = True
             return {"review": "failed", "build": best, "failed": rows, "summary": verdict.get("summary"),
-                    "same_complaint_no_gain": [k for k, v in self.t["stuck"].items() if v] or None,
+                    "same_complaint_no_gain": [k for k, v in self.t["stuck"].items() if v] or None, **noted,
                     "next": "decide again: fix it where it is and rebuild, or deliver and say what is not met"}
         self.t["phase"] = "must_report"
         self.t["unmet"] = rows
-        return {"review": "failed", "build": best, "failed": rows, "delivering": self._delivering(best),
+        return {"review": "failed", "build": best, "failed": rows, "delivering": self._delivering(best), **noted,
                 "next": "deliver this mesh: write the report with ONE plain note on what is not met - what is off, "
                         "where, by how much, and what you tried - and the closest thing done"}
 

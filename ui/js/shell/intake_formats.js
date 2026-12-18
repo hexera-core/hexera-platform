@@ -44,7 +44,7 @@ export function acceptAttribute(intake) {
 export function isOfferable(filename, intake) {
   if (!intake) return true;            // no capability data: never reject client-side
   const dot = filename.lastIndexOf(".");
-  if (dot < 0) return false;
+  if (dot < 0) return true;            // no extension: the server reads what the bytes are (a STEP saved as "bracket")
   const suffix = filename.slice(dot).toLowerCase();
   return intake.formats.some((f) => f.suffixes.includes(suffix));
 }

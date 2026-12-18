@@ -25,8 +25,8 @@ from typing import Any
 OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides", "mmg", "mend")
 #: the region tools a rework runs (engines/gmsh/fea_region_tools.REGION_TOOLS)
 REWORK_TOOLS = ("remesh_size", "improve_quality", "move_nodes", "smooth_sizes", "n_through_wall", "edge_band", "layers")
-#: the volume meshers the engineer is offered (gmsh's own three). fTetWild stays out for now (Areen, 16 Dec): the
-#: route still runs it (routes/gmsh_fea), it is not offered or accepted as a command
+#: the volume meshers the engineer is offered (gmsh's own three). fTetWild stays out (Areen, 16 Dec); the route's
+#: fTetWild path was removed (clean-out E10, 18 Dec)
 VOLUME_MESHERS = ("delaunay", "hxt", "frontal")
 #: physical limits the model is told and code warns on (never refuses)
 GROWTH_USUAL = (1.05, 1.5)

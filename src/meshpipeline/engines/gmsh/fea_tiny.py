@@ -197,18 +197,21 @@ def local_floor(gmsh, plan: dict, entities: list[tuple[int, int]], tags_of) -> d
 
 def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = None,
                 protected: set[int] | None = None, groups: dict[int, str] | None = None,
-                floor_of=None, frozen: set[int] | None = None) -> dict:
+                floor_of=None, frozen: set[int] | None = None, width: float | None = None) -> dict:
     """MESH-9's decisions on the current (synchronised, not yet meshed) model, at the plan's sizes as the
     model reads them: {"faces": {tiny surface: neighbour}, "chains": [[curves]...], "alone": [surfaces],
     "rows": [...] (the record)}. Empty lists everywhere when nothing is tiny. `groups` (the CFD path): each
     surface's named group (inlet, outlet, wall...) - a face only ever merges into a face of its own group;
     `floor_of(entities)` -> {entity: smallest size there} in place of the plan's zones (the CFD path's).
     `frozen`: surfaces whose mesh this pass does not make (an earlier pass's kept parts, LAD-fea-11) - never
-    merged, merged into, or bounded by a compound curve."""
+    merged, merged into, or bounded by a compound curve. `width` (the engineer's own, in model units): a face
+    narrower than it (an edge shorter) is tiny, in place of MESH-9's share of the local size; the record then also
+    lists each such face kept as drawn and why ("kept")."""
     frozen = {int(t) for t in frozen or ()}
     protected = set(protected or ()) | frozen
     base = float(plan["base_size_m"])
-    limit_base = TINY_SHARE * base
+    asked = width is not None and float(width) > 0.0
+    limit_base = float(width) if asked else TINY_SHARE * base
 
     def tags_of(name: str) -> list[int]:
         if face_tags is not None:
@@ -223,7 +226,7 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
     curves = sorted(int(t) for _d, t in gmsh.model.getEntities(1))
     length = {c: _length(gmsh, c) for c in curves}
     bound = {s: _curves(gmsh, s) for s in surfaces}
-    width = {}
+    width = {}      # (each face's width from here on: the engineer's is limit_base)
     for s in surfaces:
         per = sum(length.get(c, 0.0) for c in bound[s])
         width[s] = 2.0 * _area(gmsh, s) / per if per > 0 else 0.0
@@ -232,7 +235,7 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
     cand_c = [c for c in curves if 0.0 < length[c] < limit_base and not frozen & set(_faces_of(gmsh, c))]
     empty: dict = {"faces": {}, "chains": [], "alone": [], "rows": [], "short": []}
     if not cand_s and not cand_c:
-        return empty
+        return {**empty, "kept": []} if asked else empty
     near: dict[int, set[int]] = {s: {n for c in bound[s] for n in _faces_of(gmsh, c)} for s in cand_s}
     ents = sorted({(2, s) for s in cand_s} | {(2, n) for s in cand_s for n in near[s]}
                   | {(2, f) for c in cand_c for f in _faces_of(gmsh, c)})
@@ -241,22 +244,28 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
     def h_face(s: int) -> float:
         return min([floor.get((2, s), base)] + [floor.get((2, n), base) for n in near.get(s, ())])
 
-    tiny = {s for s in cand_s if width[s] < TINY_SHARE * h_face(s)}
-    short = {c for c in cand_c if length[c] < TINY_SHARE * min([floor.get((2, f), base) for f in _faces_of(gmsh, c)]
-                                                                or [base])}
+    if asked:
+        tiny, short = set(cand_s), set(cand_c)
+    else:
+        tiny = {s for s in cand_s if width[s] < TINY_SHARE * h_face(s)}
+        short = {c for c in cand_c if length[c] < TINY_SHARE * min([floor.get((2, f), base) for f in _faces_of(gmsh, c)]
+                                                                    or [base])}
     if not tiny and not short:
-        return empty
+        return {**empty, "kept": []} if asked else empty
     signs = outward_signs(gmsh)
     target: dict[int, int] = {}
     rows: list[dict] = []
     group_size: dict[str, int] = {}
     for g in (groups or {}).values():
         group_size[g] = group_size.get(g, 0) + 1
+    kept: list[dict] = []
     for s in sorted(tiny):
         if s in protected or s in hot:
+            kept.append({"face": int(s), "width_m": width[s], "why": "a stress hot spot or a protected face"})
             continue
         vols = _volumes_of(gmsh, s)
         if len(vols) != 1:
+            kept.append({"face": int(s), "width_m": width[s], "why": "it lies between two parts"})
             continue
         # each neighbour: (a smooth join, the same named group, the boundary shared, the largest crease)
         shared: dict[int, list] = {}
@@ -286,6 +295,10 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
             rows.append({"face": int(s), "into": int(n), "width_m": width[s], "local_size_m": h_face(s),
                          "share": width[s] / h_face(s), "crease_deg": round(float(shared[n][3]), 2),
                          "collapsed": not shared[n][0]})
+        else:
+            kept.append({"face": int(s), "width_m": width[s],
+                         "why": "no single neighbour to join (its neighbours are tiny too, protected or in another "
+                                "part)"})
     # the regions: a target and the tiny faces in it
     region = {s: target.get(s, s) for s in surfaces}
     erased = {c for c in curves if len({region[f] for f in _faces_of(gmsh, c)}) == 1 and len(_faces_of(gmsh, c)) == 2
@@ -345,8 +358,11 @@ def plan_merges(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = No
     touched = {f for c in in_chain for f in _faces_of(gmsh, c)}
     alone = sorted({s for s in touched if region[s] not in merged_regions})
     short_rows = [{"curve": int(c), "length_m": length[c]} for c in sorted(short & in_chain)]
-    return {"faces": {int(k): int(v) for k, v in sorted(target.items())}, "chains": chains, "alone": alone,
-            "rows": rows, "short": short_rows}
+    got = {"faces": {int(k): int(v) for k, v in sorted(target.items())}, "chains": chains, "alone": alone,
+           "rows": rows, "short": short_rows}
+    if asked:
+        got["kept"] = kept
+    return got
 
 
 def physical_groups(gmsh) -> dict[int, str]:

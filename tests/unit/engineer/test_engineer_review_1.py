@@ -153,7 +153,9 @@ def test_the_gate_never_refuses_a_valid_engineer_mesh_past_the_shape_limit():
 
 
 @gmsh_needed
-def test_an_under_floor_mesh_is_never_delivered_on_the_first_look_and_its_spot_is_named(tmp_path):
+def test_an_under_floor_mesh_goes_out_when_opus_decides_with_a_note_to_weigh_and_its_spot_named(tmp_path):
+    # (integration, 18 Dec: elements past the shape limit with rebuilds left are a note Opus weighs, not a refusal;
+    # the rebuild cap is the rail)
     from tests.unit.engineer import synthetic_parts as SP
     from tests.unit.engineer.recorded import checker_passes, decide, derived, session
     cad = SP.two_blocks(tmp_path)
@@ -167,17 +169,19 @@ def test_an_under_floor_mesh_is_never_delivered_on_the_first_look_and_its_spot_i
     eng = Recorded([
         reply(("set_size", {"where": ["all"], "size_mm": 5.0, "sources": {"size_mm": derived("20 mm / 4")}}),
               ("state_plan", {"message": "5 mm everywhere.", "acceptance": [line]}), ("build", {})),
-        reply(decide("deliver")),                                  # refused: no fix tried yet
-        reply(decide("deliver")),                                  # refused again
+        reply(decide("deliver")),                                  # look at it first
+        reply(decide("deliver")),                                  # the review's send-back, with the note
+        reply(decide("deliver")),                                  # delivered
     ], when_empty=reply(("report", {"message": "Done: 5 mm everywhere."})))
     s = session(tmp_path, cad, eng, checker_passes(), rounds=6)
     s.final_check = strict
     out = asyncio.run(s.turn("5 mm"))
     said = json.dumps([m for r in eng.requests for m in r[0] if m.get("role") == "tool"])
-    assert "Try a fix there first" in said and "0.0003" in said
+    assert "no fix was tried at those spots yet" in said and "0.0003" in said and "your call" in said
+    assert "Try a fix there first" not in said
     t = s.s["turns"][-1]
-    assert t["decisions"][0]["action"] == "deliver" and t["rebuilds"] == 0
-    assert t.get("stopped_by") == "rounds"                       # out only because the turn ran out of steps
+    assert {d["action"] for d in t["decisions"]} == {"deliver"} and t["rebuilds"] == 0
+    assert not t.get("stopped_by")
     report = out.messages[-1]
     assert report.startswith("Done: 5 mm everywhere.") and "0.0003" in report and "F3" in report
 

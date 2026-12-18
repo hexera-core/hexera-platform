@@ -223,12 +223,13 @@ def _deciding(tmp_path, *, rebuilds=0, stuck=0, measured=1.52):
     return s, S
 
 
-def test_a_missed_line_with_rebuilds_left_is_fixed_not_delivered(tmp_path):
+def test_a_missed_line_with_rebuilds_left_is_a_note_opus_weighs(tmp_path):
+    # (integration, 18 Dec: no longer refused - the note says what is off and that delivering now is Opus's call)
     s, S = _deciding(tmp_path)
     got = asyncio.run(s._t_decide({"action": "deliver", "why": "close enough; noted"}, S.TurnOutcome()))
-    assert "refused" in got and "fixed, not delivered" in got["refused"]
-    assert [r["id"] for r in got["failed"]] == ["L1"] and got["rebuilds_left"] == s.caps.rebuilds
-    assert s.t["rebuild_decided"] is True and s.t.get("phase") != "must_report"
+    assert "refused" not in got and got["review"] == "failed" and [r["id"] for r in got["failed"]] == ["L1"]
+    assert "L1" in got["weigh"][0] and f"{s.caps.rebuilds} rebuild(s) left" in got["weigh"][0]
+    assert not s.t.get("rebuild_decided")
 
 
 def test_a_missed_line_goes_out_with_a_note_once_stuck_or_out_of_rebuilds(tmp_path):

@@ -47,7 +47,8 @@ class UploadVerdict:
 
 
 def check_upload(path, suffix: str) -> UploadVerdict:
-    """The verdict on staged upload bytes named `suffix` (already one the registry accepts)."""
+    """The verdict on staged upload bytes named `suffix`: one the registry accepts, or none or an unknown one
+    (api/v1/upload.name_gate lets those through), which the bytes then name - or the upload is refused."""
     from meshpipeline.cad.ingest.sniff import native_suffix, sniff_format
 
     p = Path(path)
@@ -60,6 +61,9 @@ def check_upload(path, suffix: str) -> UploadVerdict:
         return UploadVerdict(suffix, said)
     fmt = format_for_key(sniffed) if sniffed else None
     if fmt is None:
+        if declared is None:
+            # no extension, or one no format has, and bytes that name no format either
+            return UploadVerdict(suffix, unsupported_message(suffix))
         if declared is not None and declared.key == "step":
             # today's wording and status, unchanged
             return UploadVerdict(suffix, STEP_HEADER_REFUSAL, status=400)

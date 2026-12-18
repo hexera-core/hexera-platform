@@ -55,12 +55,12 @@ def test_volume_mesher_and_the_products_shape_passes(tmp_path):
     assert rows["C2"]["done"] and "HXT" in rows["C2"]["note"]
     assert rows["C3"]["done"] and "worst shape" in rows["C3"]["note"]
     assert facts["order"] == 1
-    # fTetWild and MMG where this machine has them, or a row that says they are not here - and a mesh either way
+    # a mesher the route has no longer (fTetWild left the route, clean-out E10) is said; MMG where this machine has
+    # it, or a row that says it is not here - and a mesh either way
     res, rows, _f = _build(tmp_path, part, [SIZE, {"id": "C2", "op": "volume_mesher", "algorithm": "ftetwild"},
                                             {"id": "C3", "op": "optimise", "method": "mmg"}], bid="b2")
-    assert res.elements > 0 and "C2" in rows and "C3" in rows
-    if "not installed" in rows["C2"]["note"]:
-        assert not rows["C2"]["done"]
+    assert res.elements > 0 and "C3" in rows
+    assert not rows["C2"]["done"] and "not a volume mesher here" in rows["C2"]["note"]
 
 
 def test_structured_parts_and_faces_only_where_they_can_be(tmp_path):
@@ -68,11 +68,15 @@ def test_structured_parts_and_faces_only_where_they_can_be(tmp_path):
     res, rows, facts = _build(tmp_path, part, [SIZE, {"id": "C2", "op": "structured", "parts": ["P1"]}])
     assert rows["C2"]["done"] and "P1" in rows["C2"]["note"]
     assert facts["kinds"].get("hexahedra", 0) > 0 and facts["kinds"].get("tetrahedra", 0) > 0
-    # a rework on that mixed mesh: the region tools take tetrahedra only, so it is said and the part meshes again
+    # a rework on that mixed mesh: the region tools take tetrahedra only, so the build fails with the reason and
+    # nothing is meshed again behind Opus's back (clean-out E5): Opus chooses a full rebuild or another base
     rework = {"id": "C9", "op": "rework", "base": "b1", "tool": "remesh_size", "where": {"faces": ["F1"]},
               "args": {"size_mm": 2.0, "typed": True}}
-    res, rows, _f = _build(tmp_path, part, [SIZE, {"id": "C2", "op": "structured", "parts": ["P1"]}, rework],
-                           bid="b2")
+    res = GmshFea(str(part), 1.0, threads=1).build(tmp_path, "b2", [SIZE, {"id": "C2", "op": "structured",
+                                                                          "parts": ["P1"]}, rework])
+    assert not res.ok and "could not run" in res.error and "tetrahedra only" in res.error
+    assert not res.mesh_path and not (tmp_path / "builds" / "b2" / "mesh.msh").exists()
+    rows = {r.get("id"): r for r in res.applied}
     assert not rows["C9"]["done"] and "tetrahedra only" in rows["C9"]["note"]
     plate = tmp_path / "plate"
     plate.mkdir()
@@ -100,9 +104,9 @@ def test_a_reworked_area_changes_and_the_rest_is_kept(tmp_path):
     assert got["faces"][hole]["median"] < 0.6 * base["faces"][hole]["median"]
     holes = [f for f in base["faces"] if f != hole and base["faces"][f] == base["faces"][hole]]
     assert sum(got["faces"][f] == base["faces"][f] for f in holes) >= 2      # the holes away from it, unchanged
-    # a command changed since the base: meshed again from the CAD, and said
-    res, rows, _f = _build(tmp_path, part, [{**SIZE, "size_mm": 5.0}, rework], bid="b3")
-    assert not rows["C9"]["done"] and "meshed again from the CAD" in rows["C9"]["note"]
+    # a command changed since the base: the build fails with the reason, nothing meshed again behind Opus's back
+    res = GmshFea(str(part), 1.0, threads=1).build(tmp_path, "b3", [{**SIZE, "size_mm": 5.0}, rework])
+    assert not res.ok and "commands changed since b1" in res.error and "Nothing was built" in res.error
 
 
 def test_the_new_commands_are_checked():
@@ -117,3 +121,48 @@ def test_the_new_commands_are_checked():
     assert not problems({"op": "structured", "faces": ["F1"]})
     assert not problems({"op": "rework", "base": "b1", "tool": "improve_quality",
                          "where": {"point": [0, 0, 0], "radius_mm": 5}})
+
+
+def test_every_command_gets_a_row_and_the_quality_limits_are_measured(tmp_path):
+    # clean-out E2: set_quality_limits, set_domain and set_ground were set and never heard of on the FEA route
+    controls = [SIZE, {"id": "C2", "op": "quality_limits", "min_quality": 0.99, "max_aspect_ratio": 1000.0,
+                       "max_non_ortho": 70.0},
+                {"id": "C3", "op": "domain", "sources": {}, "unit": "mm", "upstream": 100.0},
+                {"id": "C4", "op": "ground", "up": "+z", "on": True},
+                {"id": "C5", "op": "engine", "engine": "gmsh"}]
+    res, rows, facts = _build(tmp_path, SP.plate_with_holes(tmp_path), controls)
+    lim = rows["C2"]
+    assert lim["measured"]["min_quality"] == facts["quality"]["min"] < 0.99
+    assert lim["measured"]["max_aspect_ratio"] == facts["shape"]["max_aspect"] <= 1000.0
+    assert not lim["done"] and "not met" in lim["note"] and "met" in lim["note"] and "CFD" in lim["note"]
+    assert not rows["C3"]["done"] and "external CFD" in rows["C3"]["note"]
+    assert not rows["C4"]["done"] and "external CFD" in rows["C4"]["note"]
+    assert "C5" not in rows
+
+
+def test_faces_meshed_as_one_only_when_they_touch():
+    # clean-out E4: gmsh took faces with no edge in common without a word, and the row said "meshed as one"
+    import gmsh
+
+    from meshpipeline.engineer.routes import gmsh_fea as R
+    gmsh.initialize(["-noenv"])
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.occ.addBox(0, 0, 0, 10, 10, 10)
+        gmsh.model.occ.synchronize()
+        side = {t: {abs(e) for _d, e in gmsh.model.getBoundary([(2, t)], oriented=False)} for _d, t in
+                gmsh.model.getEntities(2)}
+        a = 1
+        touching = next(t for t in side if t != a and side[t] & side[a])
+        opposite = next(t for t in side if t != a and not side[t] & side[a])
+        assert R._apart(gmsh, [a, touching]) == ""
+        assert "share no edge" in R._apart(gmsh, [a, opposite])
+        assert "no face F99" in R._apart(gmsh, [a, 99])
+        result = {"applied": []}
+        R._compounds(gmsh, [{"id": "C7", "op": "mesh_faces_as_one", "faces": [f"F{a}", f"F{opposite}"]},
+                            {"id": "C8", "op": "mesh_faces_as_one", "faces": [f"F{a}", f"F{touching}"]}], result)
+        rows = {r["id"]: r for r in result["applied"]}
+        assert not rows["C7"]["done"] and rows["C7"]["note"].startswith("not applied")
+        assert rows["C8"]["done"]
+    finally:
+        gmsh.finalize()

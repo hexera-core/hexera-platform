@@ -2,14 +2,20 @@
 # import settings that keep a spline face's boundary in one piece, so every later step works on the
 # file's own edges instead of ten times as many.
 # Boundaries: builds and configures the reader, and reads a file to one shape - with each boundary curve that
-# turns a corner inside itself cut at that corner (MESH-26); it names no unit and judges nothing.
+# turns a corner inside itself cut at that corner (MESH-26); it names no unit and judges nothing. A file that
+# crashes or hangs OpenCascade's reader is found in a child process first (IGES-SAFE-1), so it fails as unreadable
+# instead of taking the process that reads it down.
 # cad/repair/* keeps its own reader (another owner's).
 from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import logging
 import math
+import os
+import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -43,6 +49,109 @@ def is_iges(path) -> bool:
     return Path(path).suffix.lower() in (".iges", ".igs")
 
 
+#: IGES-SAFE-1 (live grid, 18 Dec): AN IGES FILE IS FIRST READ IN A CHILD PROCESS. OpenCascade 7.9 dies with a
+#: segmentation fault in TransferRoots on some files (the grid's missile, written by gmsh's own OpenCascade 7.8:
+#: 31 faces, every reader setting, faces alone or groups removed - it always crashes; gmsh's import hangs on it).
+#: Read in the geometry check's own process, it took the worker down; the check ran again by itself, died again
+#: and "did not finish", and no run could start. Read first in a child, such a file is unreadable, said in plain
+#: words with the way on (STEP), and every reader of it takes its own "could not be read" path. A file the child
+#: reads is read again here as before; the verdict is kept per file content (in memory and in the temp folder), so
+#: each file pays the trial once per machine. A child that cannot be started at all leaves the read as it was.
+TRIAL_LIMIT_S = 600
+IGES_SAFE_RULE = "IGES-SAFE-1"
+CRASHED_WORDS = ("This IGES file makes the CAD reader (OpenCascade) {how}, so it could not be read. Saving the part "
+                 "as STEP from your CAD tool and uploading that will work.")
+_verdicts: dict[str, str] = {}          # file digest -> "" (reads) or the words why not
+_failed: dict[str, str] = {}            # path as given -> the words why it was not read (read_failure)
+_IN_CHILD = False
+
+
+def _digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _cache_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "hexera_iges_trial"
+
+
+#: the trial child's stack: the system default. gmsh raises the stack limit when it starts, and a child inherits it;
+#: OpenCascade's endless recursion on the grid's missile then ran 171 s until the kernel killed it for memory,
+#: where with 8 MB it overflows in 1.5 s (live grid, 18 Dec: the check's worker "went away" the same way)
+TRIAL_STACK_BYTES = 8 * 1024 * 1024
+
+
+def _trial_limits() -> None:
+    """In the trial child, before it starts: the default stack (TRIAL_STACK_BYTES), so a runaway recursion ends at
+    once, and no core dump - the system's crash handler (apport, WSL's capture) would first swallow the reader's
+    gigabyte image (prctl PR_SET_DUMPABLE 0: the kernel writes no core at all)."""
+    import resource
+    _soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    want = TRIAL_STACK_BYTES if hard == resource.RLIM_INFINITY else min(TRIAL_STACK_BYTES, hard)
+    resource.setrlimit(resource.RLIMIT_STACK, (want, hard))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    try:
+        import ctypes
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)          # PR_SET_DUMPABLE, 0
+    except Exception:  # noqa: BLE001 - only slower without it
+        pass
+
+
+def trial_read(path) -> str:
+    """IGES-SAFE-1: "" when OpenCascade reads `path` in a child process, else the plain words why it could not (it
+    crashed or did not finish). "" too when no child can be run: the read then goes on as it always did."""
+    path = Path(path)
+    try:
+        key = _digest(path)
+    except OSError:
+        return ""                      # the read itself says what is wrong with an unreadable file
+    if key in _verdicts:
+        return _verdicts[key]
+    kept = _cache_dir() / key
+    try:
+        if kept.exists():
+            _verdicts[key] = kept.read_text()
+            return _verdicts[key]
+    except OSError:
+        pass
+    try:
+        done = subprocess.run([sys.executable, "-m", "meshpipeline.cad.iges_read", str(path)],
+                              capture_output=True, text=True, timeout=TRIAL_LIMIT_S,
+                              preexec_fn=_trial_limits if os.name == "posix" else None)
+    except subprocess.TimeoutExpired:
+        words = CRASHED_WORDS.format(how=f"run for over {TRIAL_LIMIT_S // 60} minutes without finishing")
+    except Exception as exc:  # noqa: BLE001 - no child: the read goes on in this process, as before
+        logger.warning("iges read: the trial read of %s could not run (%s) - read here as before", path.name, exc)
+        return ""
+    else:
+        if done.returncode == 0 and "IGES-TRIAL-OK" in done.stdout:
+            words = ""
+        elif done.returncode < 0:
+            words = CRASHED_WORDS.format(how="crash")     # SIGSEGV; SIGKILL when the machine ran out of memory
+        else:
+            # the child ran and failed in Python: the read here fails the same way, in its own words
+            logger.info("iges read: the trial read of %s ended %s: %s", path.name, done.returncode,
+                        (done.stderr or "")[-300:])
+            words = ""
+    _verdicts[key] = words
+    try:
+        _cache_dir().mkdir(parents=True, exist_ok=True)
+        kept.write_text(words)
+    except OSError:
+        pass
+    if words:
+        logger.warning("iges read: %s - %s (%s)", path.name, words, IGES_SAFE_RULE)
+    return words
+
+
+def read_failure(path) -> str:
+    """The plain words why the last ReadFile of `path` was refused by the trial read (IGES-SAFE-1), or ""."""
+    return _failed.get(str(path), "")
+
+
 @functools.cache
 def _reader_class():
     from OCP.IGESControl import IGESControl_Reader
@@ -50,6 +159,16 @@ def _reader_class():
     class _Reader(IGESControl_Reader):
         """OpenCascade's IGES reader whose shapes come with MESH-26's corner faces split: every product read of
         an IGES (OneShape, or Shape) gets the same shape."""
+
+        def ReadFile(self, path):
+            # IGES-SAFE-1: a file that kills OpenCascade's reader is found in a child first, and fails here as unread
+            if not _IN_CHILD:
+                words = trial_read(path)
+                if words:
+                    from OCP.IFSelect import IFSelect_RetFail
+                    _failed[str(path)] = words
+                    return IFSelect_RetFail
+            return super().ReadFile(path)
 
         def OneShape(self):
             return split_corner_faces(super().OneShape())
@@ -276,7 +395,7 @@ def read_iges(path):
 
     reader = iges_reader()
     if reader.ReadFile(str(path)) != IFSelect_RetDone:
-        raise IgesReadError(f"OpenCASCADE could not read the IGES file {Path(path).name}")
+        raise IgesReadError(read_failure(path) or f"OpenCASCADE could not read the IGES file {Path(path).name}")
     reader.TransferRoots()
     return reader.OneShape()
 
@@ -304,6 +423,9 @@ def gmsh_import_path(path) -> Iterator[Path]:
             if not BRepTools.Write_s(shape, str(brep)) or not brep.exists():
                 raise IgesReadError("the BREP could not be written")
         except Exception as exc:  # noqa: BLE001 - gmsh imports the IGES itself, as before
+            if read_failure(path):
+                # IGES-SAFE-1: gmsh's own OpenCascade would crash or hang on it too - said, not handed on
+                raise
             logger.warning("iges read: %s handed to gmsh as it is (%s: %s)", path.name, type(exc).__name__,
                            str(exc)[:200])
             yield path
@@ -311,5 +433,25 @@ def gmsh_import_path(path) -> Iterator[Path]:
         yield brep
 
 
-__all__ = ["BSPLINE_CONTINUITY", "CORNER_TURN_DEG", "IgesReadError", "continuity_in_force", "gmsh_import_path",
-           "iges_reader", "is_iges", "read_iges", "split_corner_faces"]
+__all__ = ["BSPLINE_CONTINUITY", "CORNER_TURN_DEG", "CRASHED_WORDS", "IGES_SAFE_RULE", "IgesReadError", "TRIAL_LIMIT_S",
+           "continuity_in_force", "gmsh_import_path", "iges_reader", "is_iges", "read_failure", "read_iges",
+           "split_corner_faces", "trial_read"]
+
+
+def _trial_main(argv: list[str]) -> int:
+    """The child of trial_read: read the file the product's way, transfer it, say so. A crash is its exit signal."""
+    global _IN_CHILD
+    _IN_CHILD = True
+    from OCP.IFSelect import IFSelect_RetDone
+
+    reader = iges_reader()
+    if reader.ReadFile(argv[0]) != IFSelect_RetDone:
+        return 2
+    reader.TransferRoots()
+    reader.OneShape()
+    print("IGES-TRIAL-OK", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_trial_main(sys.argv[1:]))
