@@ -431,3 +431,22 @@ def test_the_best_point_is_the_studys_best_and_ties_go_as_the_study_orders_them(
       const f = await __X.vc.plotFacts({json.dumps(PLOT)}, {{sid: 's1', api}});
       return [calls.sort(), f.studies.length, f.builds.length]; }})()""")
     assert got == [["builds s1", "studies s1"], 1, 2]
+
+
+def test_the_best_point_follows_the_study_pick_example_and_only_a_passing_build_is_best(live):
+    """05's worked example (study_pick.tie_order): worst shape 0.137 on #2 (5,921 cells), #5 (5,901), #6 (9,910) and
+    #8 (5,901) orders #8, #5, #2, #6, so #8 is the best. When no build passes its checks there is no "Best" row."""
+    _load(live)
+    pts = [{"build": n, "x": n, "y": 0.137, "fails": []} for n in (2, 5, 6, 8)]
+    builds = [{"number": n, "facts": {"cells": c}} for n, c in ((2, 5921), (5, 5901), (6, 9910), (8, 5901))]
+    failing = {"points": [{**p, "fails": ["Cells"]} for p in pts], "limits": []}
+    got = live.evaluate(f"""(() => {{
+      const rows = (series, studies) => Object.fromEntries(__X.vc.viewRows({json.dumps(PLOT)},
+        {{fields: {json.dumps(FIELDS)}, series, builds: {json.dumps(builds)}, studies}}));
+      return {{
+        example: rows({json.dumps({"points": pts, "limits": []})}, []).Best,
+        none: rows({json.dumps(failing)}, []),
+      }}; }})()""")
+    assert got["example"] == "#8 · 0.14 at 8 mm"
+    assert "Best" not in got["none"], got["none"]
+
