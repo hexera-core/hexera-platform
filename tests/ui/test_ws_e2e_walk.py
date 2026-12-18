@@ -32,7 +32,7 @@ BUILD_CARD = {"status": "card", "card": {
     "kind": "build", "ref": 14, "title": "Build #14 · Passed",
     "rows": [["Cells", "3.4 M"], ["Worst shape", "0.23 (limit 0.10)"]], "more": 6,
     "buttons": ["open_outputs", "show_in_viewer"]}}
-STUDY = {"id": "st_41...", "kind": "study", "name": "Best shape under 20 M", "status": "waiting_proceed",
+STUDY = {"id": "st_77...", "kind": "study", "name": "Best shape under 20 M", "status": "waiting_proceed",
          "aim": {"field": "worst_shape", "better": "high", "tolerance": 0.01},
          "limits": [{"field": "cells", "op": "<=", "value": 20000000}],
          "vary": [{"field": "base_size_mm", "from": 2, "to": 8}, {"field": "growth", "from": 1.1, "to": 1.3}],
@@ -42,13 +42,24 @@ STUDY = {"id": "st_41...", "kind": "study", "name": "Best shape under 20 M", "st
          "started_at": "2026-12-17T13:50:00Z", "ended_at": None}
 
 
+# The "Start a study?" card is its own push (studies/mock_events.js does the same); rows in the checklist's forms.
+STUDY_CARD = {"status": "card", "card": {
+    "kind": "study", "ref": "st_77...", "title": "Start a study?", "more": 0, "buttons": ["proceed"],
+    "rows": [["Name", "Best shape under 20 M"], ["Aim", "Worst shape, as high as possible"], ["Limits", "Cells ≤ 20 M"],
+             ["Vary", "Base size 2–8 mm · Growth 1.1–1.3"], ["Budget", "24 builds · about 1 h 10 min · 8 at once"],
+             ["Plan", "A map of 8, then up to 16 more near the best."]]}}
+# Bring the newest card into view (the chat does not move while text sits in the box) and close an open menu.
+SEE_CARD = ("await wait(400); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));"
+            "const c = [...document.querySelectorAll('#cc > *')].pop(); if (c) c.scrollIntoView({block: 'end'});")
+
+
 def _study(status: str, used: int, rounds: list, best=None) -> dict:
     return {"status": "study", "study": dict(STUDY, status=status, budget={"builds": 24, "used": used},
                                              rounds=rounds, best=best)}
 
 
 def _worker(build: int, state: str, step: int, numbers: dict | None = None) -> dict:
-    return {"status": "worker", "study_id": "st_41...", "worker": {
+    return {"status": "worker", "study_id": "st_77...", "worker": {
         "build": build, "state": state, "doing": "Filling the volume" if state == "working" else "",
         "step": step, "of": 5, "status": "passed" if state == "done" else None, "numbers": numbers or {},
         "since": "2026-12-17T14:05:02Z"}}
@@ -88,13 +99,13 @@ MOCK_STEPS = [
     (3, "builds_list", "R.openWindow('builds', {});", ["builds"]),
     (3, "viewer_build", "R.openWindow('viewer', {builds: [14]});", ["viewer"]),
     (3, "viewer_parts_menu", "return await clickText('Parts');", ["viewer"]),
-    (4, "study_proposed", _play([_study("waiting_proceed", 0, [])]), []),
+    (4, "study_proposed", _play([STUDY_CARD, _study("waiting_proceed", 0, [])], then=SEE_CARD), []),
     (4, "study_running", _play(
         [_study("running", 3, [ROUND1])] + [_worker(5 + i, "done" if i < 3 else "working", 5 if i < 3 else 3,
                                                     {"cells": 3400000, "worst_shape": 0.2} if i < 3 else None)
                                             for i in range(8)], gap=30), []),
-    (4, "study_window", "R.openWindow('study', {study: 'st_41...'});", ["study"]),
-    (4, "study_ended", _play([_study("ended", 11, [ROUND1], BEST)]), []),
+    (4, "study_window", "R.openWindow('study', {study: 'st_77...'});", ["study"]),
+    (4, "study_ended", _play([_study("ended", 11, [ROUND1], BEST)], then=SEE_CARD), []),
     (5, "compare_two", "R.openWindow('compare', {builds: [9, 14]});", ["compare"]),
     (5, "compare_six", "R.openWindow('compare', {builds: [5, 6, 7, 8, 9, 14]});", ["compare"]),
     (6, "plot_scatter", _plot("scatter", "base_size_mm", "worst_shape", "growth"), ["plot"]),
@@ -105,7 +116,7 @@ MOCK_STEPS = [
     (7, "checks_failed", "const A = await import('/static/js/api/workspace.js'); const L = await A.listBuilds(R.currentPart().sid);"
                           " const f = ((L && L.builds) || []).find(b => b.fails > 0); R.openWindow('checks', {build: f ? f.number : 14});"
                           " return f ? '' : 'no failed build in the demo';", ["checks"]),
-    (8, "version_card", _play([VERSION_CARD]), []),
+    (8, "version_card", _play([VERSION_CARD], then=SEE_CARD), []),
     (8, "versions_window", "R.openWindow('versions', {});", ["versions"]),
     (9, "after_reload", "__RELOAD__", []),
 ]
