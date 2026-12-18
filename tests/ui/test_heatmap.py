@@ -49,7 +49,9 @@ WS_ROWS = {"first_layer_mm": "First layer", "y_plus_est": "y+ estimate", "layers
 
 def ws_rows(live, payload: dict) -> dict:
     """{key: label} of the workspace rows this payload has data for, in order - after the packages have loaded."""
-    live.evaluate("(globalThis.__hexeraWorkspacePackages || Promise.resolve()).then(() => true)", timeout=60)
+    # (a busy machine can be here before the page has begun loading them)
+    live.wait_for("!!globalThis.__hexeraWorkspacePackages", timeout=60, what="the page to start loading its packages")
+    live.evaluate("globalThis.__hexeraWorkspacePackages.then(() => true)", timeout=60)
     live.settle(0.3)
     pats = (payload.get("quality_fields") or {}).get("patches") or {}
     return {k: v for k, v in WS_ROWS.items()
