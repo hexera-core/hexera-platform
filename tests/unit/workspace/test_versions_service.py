@@ -27,12 +27,13 @@ SID = S.SID
 
 
 @pytest.fixture
-def env(monkeypatch):
-    return S.install(monkeypatch)
+def env(monkeypatch, fake_ledger):
+    return S.install(monkeypatch, fake_ledger)
 
 
 async def _tag(env, n=14, *, name="Wing", number="1.0", facts=None, bundle=("all",), keys=("cells", "worst_shape")):
-    if env.ledger.get_build(SID, n) is None:
+    b = env.ledger.get_build(SID, n)
+    if b is None or b.status == "building":
         env.build(n, facts=facts or S.CAR_FACTS, files=S.CAR_FILES)
     got = await VS.propose(SID, name=name, build=n, number=number, note="Study best.", bundle=list(bundle),
                            key_numbers=list(keys))
@@ -44,7 +45,7 @@ async def test_a_proposal_alone_tags_nothing(env):
     got = await VS.propose(SID, name="Wing", build=14, number="1.2", note="Base 4 mm.", bundle=["all"],
                            key_numbers=["cells", "worst_shape"])
     assert env.records.versions == {}
-    assert env.ledger.labels == {}
+    assert env.label(14) is None
     assert not any(k.startswith("versions/") for k in env.objects.blobs)
     card = got["card"]
     assert card["kind"] == "version" and card["buttons"] == ["proceed"] and card["ref"] == got["proposal"]
@@ -58,7 +59,7 @@ async def test_the_versions_files_are_byte_identical_to_the_builds(env):
     v = await _tag(env)
     row = env.records.versions[v["id"]]
     copied = row["bundle"]["objects"]
-    assert {c["from"] for c in copied} == {f"jobs/{env.ledger.get_build(SID, 14)['job_id']}/{k}.bin"
+    assert {c["from"] for c in copied} == {f"jobs/{env.ledger.get_build(SID, 14).job_id}/{k}.bin"
                                            for k in S.CAR_FILES}
     for c in copied:
         assert c["key"].startswith(f"versions/{v['id']}/files/")
@@ -69,7 +70,7 @@ async def test_the_versions_files_are_byte_identical_to_the_builds(env):
     assert "settings.json" in packed and "version.json" in packed
     assert v["bundle"]["bytes"] == len(env.objects.blobs[row["bundle_key"]])
     assert v["created_by"] == "Areen" and v["latest"] and v["number"] == "1.0" and v["build"] == 14
-    assert env.ledger.labels[(SID, 14)] == "Wing v1.0"
+    assert env.label(14) == "Wing v1.0"
 
 
 async def test_the_files_survive_the_builds_clean_up(env):
@@ -153,18 +154,18 @@ async def test_a_measure_present_on_one_side_only_is_a_change(env):
 async def test_delete_is_soft_and_keeps_the_build(env):
     a = await _tag(env, 14, number="1.0")
     b = await _tag(env, 14, number="1.1")
-    assert env.ledger.labels[(SID, 14)] == "Wing v1.1"
+    assert env.label(14) == "Wing v1.1"
     await VS.delete(b["id"])
     assert [v["id"] for v in await VS.list_versions(SID)] == [a["id"]]
     assert (await VS.list_versions(SID))[0]["latest"]
     row = env.records.versions[b["id"]]
     assert row["deleted_at"] is not None and row["bundle_key"] in env.objects.blobs
     assert env.ledger.get_build(SID, 14) is not None
-    assert env.ledger.labels[(SID, 14)] == "Wing v1.0"
+    assert env.label(14) == "Wing v1.0"
     with pytest.raises(VS.NotFound):
         await VS.get_version(b["id"])
     await VS.delete(a["id"])
-    assert env.ledger.labels[(SID, 14)] is None
+    assert env.label(14) is None
 
 
 async def test_each_bundle_link_is_freshly_signed(env):
@@ -176,8 +177,6 @@ async def test_each_bundle_link_is_freshly_signed(env):
 
 async def test_the_shapes_are_the_contracts(env):
     W = S.contract()
-    if W is None:
-        pytest.skip("contracts/workspace lands with the workspace seam")
     env.build(8, facts={**S.CAR_FACTS, "base_size_mm": 5.0}, files=S.CAR_FILES)
     a = await _tag(env, 8, number="1.0")
     b = await _tag(env, 14, number="1.1")

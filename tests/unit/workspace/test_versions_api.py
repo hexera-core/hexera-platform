@@ -43,11 +43,14 @@ async def _no_db():
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, fake_ledger):
+    from meshpipeline.api.v1.workspace import deps
     from meshpipeline.api.v1.workspace import versions as API
-    e = S.install(monkeypatch)
-    monkeypatch.setattr(API, "SessionRepository", _Sessions)
-    monkeypatch.setattr(API, "get_db", _no_db)
+    from meshpipeline.persistence.repositories import session_repository
+    e = S.install(monkeypatch, fake_ledger)
+    # the real tenant rule (part_session) on both paths, /parts/{sid} and /versions/{id}, on a fake read
+    monkeypatch.setattr(session_repository, "SessionRepository", _Sessions)
+    monkeypatch.setattr(deps, "get_db", _no_db)
     app = FastAPI()
     app.include_router(API.router, prefix="/api/v1")
     e.who = "areen"
@@ -75,7 +78,7 @@ def test_an_empty_part_lists_nothing_with_a_200(env):
 def test_another_tenants_part_or_version_is_a_plain_404(env):
     v = _tag(env, 14, "1.0")
     r = env.client.get(f"/api/v1/parts/{OTHER}/versions")
-    assert r.status_code == 404 and r.json() == {"detail": "That part was not found."}
+    assert r.status_code == 404 and r.json() == {"detail": "This part was not found."}
     env.who = "someone-else"
     for path in (f"/versions/{v['id']}", f"/versions/{v['id']}/bundle", f"/versions/{v['id']}/diff"):
         r = env.client.get("/api/v1" + path)

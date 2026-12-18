@@ -3,7 +3,7 @@
 # Boundaries: transport only - the caller's tenant is checked here (the part, or the version's part, must be theirs,
 #   else a 404 with a plain sentence), and everything else is application/version_service.py's.
 # Collaborates with: api/v1/workspace/__init__.py (mounts `router` under /api/v1 with no prefix), api/security
-#   (owner_dep, org_dep), persistence SessionRepository (the tenant-scoped read).
+#   (owner_dep, org_dep), api/v1/workspace/deps.part_session (the tenant-scoped read).
 from __future__ import annotations
 
 import uuid
@@ -11,25 +11,21 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from meshpipeline.api.security import org_dep, owner_dep
+from meshpipeline.api.v1.workspace.deps import NOT_FOUND as _NO_PART
+from meshpipeline.api.v1.workspace.deps import Part, part_session
 from meshpipeline.application import version_service as VS
-from meshpipeline.persistence.repositories.session_repository import SessionRepository
-from meshpipeline.persistence.session import get_db
 
 router = APIRouter(tags=["workspace"])
 
-_NO_PART = "That part was not found."
-
 
 async def _owned(session_id: object, owner_id: str, organization_id: str) -> None:
-    """The part must be the caller's (the chat endpoints' tenant rule); anything else is a 404."""
+    """A version's part must be the caller's: part_session's own rule, for a path that names the version, not the
+    part; anything else is a 404."""
     try:
         sid = uuid.UUID(str(session_id))
     except ValueError:
         raise HTTPException(404, _NO_PART) from None
-    async with get_db() as db:
-        held = await SessionRepository().get_for_owner(db, sid, owner_id, organization_id=organization_id)
-    if held is None:
-        raise HTTPException(404, _NO_PART)
+    await part_session(sid, owner_id, organization_id)
 
 
 async def _version(version_id: str, owner_id: str, organization_id: str) -> dict:
@@ -47,10 +43,8 @@ async def _version(version_id: str, owner_id: str, organization_id: str) -> dict
 
 
 @router.get("/parts/{sid}/versions")
-async def part_versions(sid: uuid.UUID, owner_id: str = Depends(owner_dep),
-                        organization_id: str = Depends(org_dep)) -> dict:
-    await _owned(sid, owner_id, organization_id)
-    return {"versions": await VS.list_versions(str(sid))}
+async def part_versions(part: Part = Depends(part_session)) -> dict:
+    return {"versions": await VS.list_versions(str(part.session_id))}
 
 
 @router.get("/versions/{version_id}")
