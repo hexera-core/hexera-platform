@@ -546,15 +546,51 @@ def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]]
     return True
 
 
-def _generate(gmsh, merges: dict[str, Any]) -> None:
-    """The mesh: with tiny faces merged, the surfaces first and their nodes put back on the CAD (MESH-9), then the
-    volume."""
-    if merges and (merges.get("faces") or merges.get("chains")):
-        from meshpipeline.engines.gmsh import fea_tiny as TINY
+def _cusps(gmsh, loaded: dict[str, Any], mesher: str, merges: dict[str, Any]) -> list[dict[str, Any]]:
+    """CUSP-1 (18 Dec): the cusps at split lines (engines/gmsh/fea_cusp), on a CAD part gmsh meshes itself; never a
+    face or curve a tiny-face merge already meshes as one."""
+    if loaded.get("surface") or mesher == "ftetwild":
+        return []
+    from meshpipeline.engines.gmsh import fea_cusp as CUSP
+    from meshpipeline.engines.gmsh import fea_tiny as TINY
 
+    own = TINY.members(merges) if TINY.active(merges) else []
+    return CUSP.plan(gmsh, skip_faces=[t for d, t in own if d == 2], skip_curves=[t for d, t in own if d == 1])
+
+
+def _generate(gmsh, merges: dict[str, Any], cusps: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """The mesh: with tiny faces merged, the surfaces first and their nodes put back on the CAD (MESH-9); with cusps
+    at split lines, the curves first and each split line aligned with its other edge, then the surfaces and the
+    cusps closed (CUSP-1); then the volume. Returns the cusps closed. A mesh the cusps break is made again as drawn
+    (each cusp says why), never a failed build."""
+    tiny = bool(merges and (merges.get("faces") or merges.get("chains")))
+    if cusps:
+        from meshpipeline.engines.gmsh import fea_cusp as CUSP
+
+        try:
+            gmsh.model.mesh.generate(1)
+            CUSP.align(gmsh, cusps)
+            gmsh.model.mesh.generate(2)
+            if tiny:
+                _settle(gmsh, merges)
+            done = CUSP.close(gmsh, cusps)
+            gmsh.model.mesh.generate(3)
+            return done
+        except Exception as exc:      # noqa: BLE001 - the cusps as drawn, said; the part is meshed without them
+            for c in cusps:
+                c["left"] = f"meshing through it failed ({str(exc)[:120]}), so the part was meshed as drawn"
+            gmsh.model.mesh.clear()
+    if tiny:
         gmsh.model.mesh.generate(2)
-        TINY.settle_nodes(gmsh, merges)
+        _settle(gmsh, merges)
     gmsh.model.mesh.generate(3)
+    return []
+
+
+def _settle(gmsh, merges: dict[str, Any]) -> None:
+    from meshpipeline.engines.gmsh import fea_tiny as TINY
+
+    TINY.settle_nodes(gmsh, merges)
 
 
 def _joints(gmsh, controls: list[dict[str, Any]], facts: dict[str, Any], result: dict[str, Any]) -> None:
@@ -659,9 +695,11 @@ def _build(job: dict[str, Any]) -> None:
             _compounds(gmsh, controls, into)
             merges = _small_features(gmsh, controls, sizer, field, into["applied"])
             structured = _structured(gmsh, controls, into["applied"])
-            return loaded, sizer, field, order, mesher, merges, structured
+            cusps = _cusps(gmsh, loaded, mesher, merges)
+            return loaded, sizer, field, order, mesher, merges, structured, cusps
 
-        loaded, sizer, field, order, mesher, merges, structured = setup(result)
+        loaded, sizer, field, order, mesher, merges, structured, cusps = setup(result)
+        cusp_rows = list(cusps)
 
         def fresh_mesh(tried: bool) -> tuple[Any, ...]:
             # A PART READ FROM TRIANGLES (17 Dec): its faces stand on the triangles read, and clearing the mesh wipes
@@ -669,9 +707,9 @@ def _build(job: dict[str, Any]) -> None:
             # the part again, with the same commands (their rows already said once)
             if not loaded.get("surface"):
                 gmsh.model.mesh.clear()
-                return loaded, sizer, field, order, mesher, merges, structured
+                return loaded, sizer, field, order, mesher, merges, structured, cusps
             if not tried:
-                return loaded, sizer, field, order, mesher, merges, structured
+                return loaded, sizer, field, order, mesher, merges, structured, cusps
             gmsh.clear()
             return setup({"applied": [], "notes": []})
         straight = any(c.get("op") == "optimise" and c.get("method") == "straight_midsides" for c in controls)
@@ -702,6 +740,7 @@ def _build(job: dict[str, Any]) -> None:
         factor = 1.0
         tries: list[tuple[float, int]] = []
         filled = False
+        cusps_done: list[dict[str, Any]] = []
         tried = mesher == "ftetwild"      # fTetWild clears the mesh before its own pass
         if mesher == "ftetwild":
             c_v = next(c for c in reversed(controls) if c.get("op") == "volume_mesher")
@@ -712,9 +751,9 @@ def _build(job: dict[str, Any]) -> None:
                 target = None
         for _i in range(0 if filled else (COUNT_TRIES if target else 1)):
             gmsh.option.setNumber("Mesh.MeshSizeFactor", factor)
-            loaded, sizer, field, order, mesher, merges, structured = fresh_mesh(tried)
+            loaded, sizer, field, order, mesher, merges, structured, cusps = fresh_mesh(tried)
             tried = True
-            _generate(gmsh, merges)
+            cusps_done = _generate(gmsh, merges, cusps)
             n = sum(len(t) for t in gmsh.model.mesh.getElements(3)[1])
             tries.append((factor, n))
             if not target or n == 0 or abs(n / target - 1.0) <= COUNT_TOLERANCE:
@@ -724,8 +763,8 @@ def _build(job: dict[str, Any]) -> None:
             best_f, best_n = min(tries, key=lambda fn: abs(fn[1] / target - 1.0))
             if best_f != tries[-1][0]:
                 gmsh.option.setNumber("Mesh.MeshSizeFactor", best_f)
-                loaded, sizer, field, order, mesher, merges, structured = fresh_mesh(True)
-                _generate(gmsh, merges)
+                loaded, sizer, field, order, mesher, merges, structured, cusps = fresh_mesh(True)
+                cusps_done = _generate(gmsh, merges, cusps)
             c = next(c for c in reversed(controls) if c.get("op") == "count_target")
             result["applied"].append({"id": c.get("id"), "op": "count_target", "done": True,
                                       "note": f"every size scaled by {best_f:.3g} to reach {best_n:,} elements "
@@ -774,6 +813,16 @@ def _build(job: dict[str, Any]) -> None:
             if order >= 2:
                 TINY.curve_midsides(gmsh, merges)
             TINY.fold_in(gmsh, merges)
+        if cusp_rows and not filled:
+            from meshpipeline.engines.gmsh import fea_cusp as CUSP
+
+            if cusps_done and order >= 2 and not gmsh.option.getNumber("Mesh.SecondOrderLinear"):
+                CUSP.curve_midsides(gmsh, cusps_done)
+            rec = CUSP.record(cusp_rows, cusps_done)
+            result["cusps"] = rec
+            said = CUSP.words(rec)
+            if said:
+                result["notes"].append(said)
         _structured_built(gmsh, structured, result["applied"])
         facts, arrays = GF.mesh_facts(gmsh, fea=True)
         facts["order"] = order
