@@ -58,7 +58,7 @@ def test_the_reply_streams_word_by_word_paced_and_says_how_long_it_thought():
     live.ended()
     assert sent[-1]["lines"] == ["Reading the question"]
     ph = live.phases()
-    assert ph == [{"wait_s": 3.0, "think_s": 4.0, "write_s": 0.9}]
+    assert ph == [{"open_s": 0.0, "wait_s": 3.0, "think_s": 4.0, "write_s": 0.9}]
 
 
 def test_the_page_is_told_when_the_words_kept_are_not_the_words_that_streamed():
@@ -166,6 +166,8 @@ def test_a_talk_turn_streams_its_thinking_and_reply_and_keeps_its_phases(tmp_pat
     rows = [json.loads(x) for x in s.timings.read_text().splitlines()]
     ph = [r for r in rows if r.get("role") == "talk_phases"]
     assert len(ph) == 1 and len(ph[0]["calls"]) == 1 and ph[0]["check_s"] is not None
+    # the way to the model on its own (18 Dec: 15 s of a first call were a failed try's pause, and no phase said so)
+    assert ph[0]["open_s"] == ph[0]["calls"][0]["open_s"] >= 0
     assert {"wait_s", "think_s", "write_s", "tools_s", "pictures_s", "total_s"} <= set(ph[0])
 
 

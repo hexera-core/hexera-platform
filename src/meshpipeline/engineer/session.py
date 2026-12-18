@@ -886,6 +886,7 @@ class EngineerSession:
         try:
             calls = self._live.phases()
             keep_row({"role": "talk_phases", "total_s": round(total_s, 2), "calls": calls,
+                      "open_s": round(sum(c["open_s"] for c in calls), 2),
                       "wait_s": round(sum(c["wait_s"] for c in calls), 2),
                       "think_s": round(sum(c["think_s"] for c in calls), 2),
                       "write_s": round(sum(c["write_s"] for c in calls), 2),
@@ -903,6 +904,8 @@ class EngineerSession:
         for _attempt in range(2):
             t0 = time.monotonic()
             reply = None
+            if self._live is not None:
+                self._live.asked()
             try:
                 with live_reply.watching(self._live):
                     reply = await self.engineer(self.live, tools, **extra)
