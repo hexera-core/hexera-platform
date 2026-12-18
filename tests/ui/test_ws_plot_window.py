@@ -440,3 +440,42 @@ def test_one_build_picked_of_many_shows_its_own_spread(live):
     assert "2 builds ticked" in live.evaluate("document.querySelector('#t-host .wsp-head').textContent")
     assert len(plots(live)) == 1
     assert_clean(live, "one build picked")
+
+
+def test_a_bar_lights_its_faces_on_the_viewer_and_the_cross_puts_the_mesh_back(live):
+    got = live.evaluate("""(async () => {
+      const host = __PRELUDE__;
+      const { createLighter } = await import('/static/js/workspace/plot/light.js');
+      const key = document.createElement('div'); host.appendChild(key);
+      const sel = [], cols = [], vals = { scaled_jacobian: [0.08, 0.1, 0.14, 0.2, NaN, 0.9], size: [0.001, 0.0021, 0.004] };
+      const api = { build: 3, keyHost: key, surf: { quality_fields: { patches: {}, metrics: { size: { unit: 'm' } } } },
+                    values: (k) => vals[k] ? Float32Array.from(vals[k]) : null, selectFaces: (i, rgb) => { sel.push(i); if (i) cols.push(rgb); } };
+      let wait = null; const open = [];
+      const light = createLighter({ openViewers: () => open, onViewer: (fn) => { wait = fn; return () => { wait = null; }; } });
+      const bar = { measure: 'scaled_jacobian', label: 'Element shape', unit: '', noun: 'element', from: 0.1, to: 0.2 };
+      const chip = () => host.querySelector('.pl-lit span').textContent;
+      light(3, bar);                                   // the viewer is not open yet: it waits for build 3's
+      wait({ ...api, build: 2 }); const early = sel.length;
+      wait(api); const first = chip(); open.push(api);
+      light(3, { ...bar, first: true }); const below = chip();
+      light(3, { ...bar, measure: 'size', label: 'Element size', unit: 'mm', from: 2, to: 3 }); const size = chip();
+      light(3, { ...bar, from: 0.5, to: 0.6 }); const none = chip();
+      light(3, { ...bar, measure: 'warp', label: 'Warp' }); const held = chip();
+      const inside = [[40, 28], [40, 40], [40, 0]].map(([count, seen]) => {
+        light(3, seen ? { ...bar, count, seen } : { ...bar, from: 0.5, to: 0.6, count, seen }); return chip(); });
+      sel.splice(-3); cols.splice(-2);
+      light(3, { ...bar, past: true }); host.querySelector('.pl-lit button').click();
+      return { inside, cols, early, first, below, size, none, held, sel: sel.map((x) => x && [...x]), chips: host.querySelectorAll('.pl-lit').length };
+    })()""".replace("__PRELUDE__", PRELUDE))
+    assert got["early"] == 0
+    # the elements inside the part are said: they cannot be shown
+    assert got["inside"] == ["Element shape 0.10 to 0.20: 12 of 40 are inside", "Element shape 0.10 to 0.20: 40 elements",
+                             "Element shape 0.50 to 0.60: all 40 are inside, so none can be shown"], got
+    assert got["first"] == "Element shape 0.10 to 0.20: 2 faces on the surface", got
+    assert got["sel"] == [[1, 2], [0, 1, 2], [1], None, None, [1, 2], None], got
+    assert got["size"] == "Element size 2 to 3 mm: 1 face on the surface", got
+    assert got["none"].endswith("none on the surface, so none can be shown") and "does not hold" in got["held"], got
+    assert got["chips"] == 0
+    # in the bar's own colour: green, and red only for a bar past the limit
+    assert len(got["cols"]) == 4 and got["cols"][0] == got["cols"][2] != got["cols"][3], got["cols"]
+    assert got["cols"][0][1] > got["cols"][0][0] and got["cols"][3][0] > got["cols"][3][1], got["cols"]
