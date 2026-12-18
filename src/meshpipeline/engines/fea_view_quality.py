@@ -751,6 +751,8 @@ def remap(fields: Mapping, full: Mapping, shown: Mapping) -> dict:
     shown_p = np.asarray(shown["points"], dtype=np.float64)
     full_by = dict(full["patches"])
     metrics = fields.get("metrics") or {}
+    # the workspace's measures beside them (render/surface_extras.WS_METRICS: a CAD distance by its worst, as these)
+    metrics = {**metrics, **{k: v for k, v in (fields.get("workspace_metrics") or {}).items() if k not in metrics}}
     out_patches: dict[str, dict] = {}
     for name, polys in shown["patches"]:
         src = (fields.get("patches") or {}).get(name)
@@ -788,9 +790,15 @@ def attach(resp: dict, mesh: Mapping | None, workspace, *, shell: bool, keep: di
         if not resp or not mesh or not mesh.get("patches"):
             return
         fields = mesh.get("quality_fields")
+        kept = keep if keep is not None else {}
         if not fields:
             names = [str(p["name"]) for p in (resp.get("patches") or []) if isinstance(p, dict) and p.get("name")]
-            fields = fields_for(mesh, workspace, shell=shell, names=names, keep=keep)
+            fields = fields_for(mesh, workspace, shell=shell, names=names, keep=kept)
+        if fields and "summary" not in fields:
+            # the workspace's size-type measures (render/surface_extras): new keys only, never a reason to lose the map
+            from meshpipeline.render import surface_extras
+            surface_extras.fea(fields, mesh, workspace, shell=shell, unit=str(resp.get("mesh_units") or "m"),
+                               element_sizes=(kept.get("values") or {}).get("size"))
         if fields:
             # RESULT-7: the elements counted against each solver's own default limits, for "Check against"
             if "solver_checks" not in fields:
