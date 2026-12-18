@@ -133,12 +133,13 @@ def test_replay_0d0fc370_delivers_attempt_1_under_snappy(tmp_path, snappy_non_or
     # THE UPLOAD THAT REFUSED THREE TIMES now passes its engine check
     assert resolve_engine(Path(picked["openfoam_workspace"]), picked["engine"]).name == "snappy"
 
-    # delivered, with the review's concern listed - never failed, never called a pass
+    # delivered, the measured limits deciding and the review's point kept as a note - never failed
     outcome = fr.RunOutcome.from_graph_state(picked)
     assert fr.derive_terminal_status(outcome, job_id=JOB, jlog=jlog).succeeded
-    concerns = fr.review_concerns_caveat(outcome)
-    assert concerns and [i["axis_key"] for i in concerns["items"]] == ["prism_layer_coverage"]
-    assert not fr.review_blocking(outcome)
+    assert fr.measured_verdict_caveat(outcome) is not None
+    notes = fr.reviewer_notes_caveat(outcome)
+    assert notes and [i["axis_key"] for i in [*notes["items"], *notes.get("settled", [])]] == [
+        "prism_layer_coverage"]
 
     # the closing record: attempt 3 stays filed under cfMesh, the delivery under snappyHexMesh
     rec = lad.final_record(picked, succeeded=True, system_failure=False)
@@ -180,8 +181,7 @@ def quiet(monkeypatch):
     monkeypatch.setattr(bcfg, "MAX_BUILDER_RETRIES", 1)
 
 
-def test_replay_0d0fc370_attempt_1_stays_on_snappy_and_its_concern_buys_one_retry(quiet,
-                                                                                  tmp_path):
+def test_replay_0d0fc370_a_concern_ends_the_run_and_never_moves_the_engine(quiet, tmp_path):
     from meshpipeline.pipeline.graph import route_after_reviewer
     ws1 = _workspace(tmp_path, 1, engine="snappy", cells=2_345_056,
                      quality={"skew_fraction": 0.0, "max_non_ortho": 50.0,
@@ -197,19 +197,13 @@ def test_replay_0d0fc370_attempt_1_stays_on_snappy_and_its_concern_buys_one_retr
                "review_history": [_entry(1, ws1, "snappy", REVIEW_1)],
                "builder_deadline_epoch": 0.0, "pipeline_deadline_epoch": 0.0,
                "engine_ladder": {}}
-    # the review asked for an improvement: one same-engine retry...
-    assert route_after_reviewer(after_1) == "node_classifier"
+    # the review only adds notes (VER-5): the run ends on attempt 1 and its mesh is delivered
+    assert route_after_reviewer(after_1) == "__end__"
+    # and the one rebuild a review can precede - a user's dispute - stays on snappyHexMesh
     out = asyncio.run(lad.node_engine_fallback(after_1))
     assert "engine" not in out, "the review moved the run off snappyHexMesh again"
     assert out["engine_ladder"]["attempts"][-1]["kind"] == lad.REVIEW
     assert not out["engine_ladder"]["switches"]
-    # ...and when attempt 2's review again leaves only concerns, the run ends and delivers the
-    # better of the two (application/review_delivery)
-    after_2 = {**after_1, "retry_count": 2, "engine_ladder": out["engine_ladder"],
-               "reviewer_axis_findings": [dict(f, attempt=2) for f in REVIEW_1],
-               "review_history": [*after_1["review_history"],
-                                  _entry(2, str(tmp_path / "attempt_2"), "snappy", REVIEW_1)]}
-    assert route_after_reviewer(after_2) == "__end__"
 
 
 # #
@@ -278,14 +272,14 @@ def test_rule_6_the_earlier_attempt_wins_a_tie(tmp_path):
     assert _delivered(_cand_state(tmp_path, [dict(OK), dict(OK)])) == 1
 
 
-def test_the_reviews_concerns_are_listed_never_ranked(tmp_path):
+def test_the_reviews_points_are_noted_never_ranked(tmp_path):
     many = [{"axis_key": k, "passed": False, "blocking": "", "improve": True}
             for k in ("prism_layer_coverage", "wake_resolution", "surface_capture")]
     st = _cand_state(tmp_path, [dict(OK, findings=many), dict(OK, max_non_ortho=55.0)])
     picked = select(st)
     assert _delivered(st) == 1, "the mesh with fewer AI concerns won over the better-measured one"
-    concerns = fr.review_concerns_caveat(fr.RunOutcome.from_graph_state(picked))
-    assert concerns and len(concerns["items"]) == 3          # every concern is still said
+    notes = fr.reviewer_notes_caveat(fr.RunOutcome.from_graph_state(picked))
+    assert notes and len([*notes["items"], *notes.get("settled", [])]) == 3   # every point is still said
 
 
 def test_a_broken_or_failed_attempt_is_never_a_candidate(tmp_path):
@@ -302,7 +296,7 @@ def test_a_broken_or_failed_attempt_is_never_a_candidate(tmp_path):
 def test_rank_key_is_measured_facts_and_order_only(tmp_path):
     st = _cand_state(tmp_path, [dict(OK)])
     (c,) = candidates(st)
-    assert rank_key(c) == (False, False, 0, 0, 50, True, 50.0, 2.0, -80.0, 1)
+    assert rank_key(c) == (False, False, 0, 0, 50, False, 50.0, 2.0, -80.0, 1)
 
 
 def test_no_valid_mesh_fails_with_each_attempts_reason_and_the_users_options():
@@ -329,21 +323,23 @@ def test_no_valid_mesh_fails_with_each_attempts_reason_and_the_users_options():
         purpose="external_cfd", dimensionality="3D", approved_snapshot_id="",
         executor_success=False, reviewer_verdict="", failed_gate="quality_floor",
         api_failure="", attempts=2, attempts_max=3, required_ready=False, delivered_types=[],
-        optional_warnings=[], requirement_caveats=[], review_blocking=[]), rec)
+        optional_warnings=[], requirement_caveats=[]), rec)
     msg = fr.render_message(result)
     assert "What each attempt did:" in msg
     assert msg.count("Attempt 1 (snapped cube mesh)") == 1 and "Attempt 2 (snapped cube mesh)" in msg
     assert rec["offer"] and rec["offer"]["text"] in msg            # the user's way on
 
 
-def test_a_passed_review_breaks_a_tie_measured_to_the_whole_degree(tmp_path):
-    # job 35d86388: attempt 2 (55.79 deg) had a review concern, attempt 3 (55.80 deg) passed review
+def test_a_passed_review_breaks_no_tie(tmp_path):
+    # job 35d86388: attempt 2 (55.79 deg) had a review concern, attempt 3 (55.80 deg) passed review.
+    # A review ranks nothing (DEL-6 retired): measured the same to the whole degree, then exactly,
+    # the better-shaped mesh wins whatever either review said
     st = _cand_state(tmp_path, [dict(OK, max_non_ortho=55.7914), dict(OK, max_non_ortho=55.8017)],
                      reviewer_verdict="PASS", reviewer_axis_findings=[])
     st["review_history"][-1]["verdict"] = "PASS"
-    assert _delivered(st) == 2
+    assert _delivered(st) == 1
     why = select(st)["engine_ladder"]["delivered_from"]["why"]
-    assert "its review passed" in why
+    assert "review" not in why
     # a whole degree apart is a measured difference: the better-shaped mesh wins, concerns or not
     st2 = _cand_state(tmp_path / "b", [dict(OK, max_non_ortho=54.5), dict(OK, max_non_ortho=55.8)],
                       reviewer_verdict="PASS", reviewer_axis_findings=[])

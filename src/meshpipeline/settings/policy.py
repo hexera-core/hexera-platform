@@ -195,13 +195,6 @@ CFD_RUN_TIME_CEILING_S: int = int(optional_env("CFD_RUN_TIME_CEILING_S", "5400")
 # the hex core's WRAPPED attempt (engines/bodyfit/wrapped_run.py, LAD-cfd-30): at most this long of a user's time, on
 # top of its 60% share of the job, unless the user asked for the detail or said to wait
 BODYFIT_WRAPPED_ATTEMPT_MAX_S: int = int(optional_env("BODYFIT_WRAPPED_ATTEMPT_MAX_S", "3600"))
-# THE VERDICT BY MEASURED LIMITS (docs/RULES.md VER-1..4, engines/verdict_limits.py). Off = SHADOW:
-# the review-led verdict still decides, and the limits verdict is worked out beside it, logged and
-# written into the run's why record so the two can be compared. On = the measured limits decide
-# pass, delivered with concerns or fail; the AI reviewer only adds notes, shown to the customer as
-# notes - it can no longer change a status, start a rebuild or a bonus attempt, or fail a job.
-VERDICT_BY_LIMITS: bool = optional_env("VERDICT_BY_LIMITS", "false").lower() == "true"
-
 # the CAD fidelity checks (engines/cad_fidelity.py): a sound mesh that is not the part - its
 # boundary off the CAD, part of the CAD missing, the volume far off - is rebuilt (off = every
 # miss is only said beside the delivered mesh; the numbers are recorded either way)

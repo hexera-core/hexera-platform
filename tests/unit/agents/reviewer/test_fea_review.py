@@ -23,7 +23,6 @@ from meshpipeline.contracts.evidence_ledger import EvidenceLedger, InspectionTar
 from meshpipeline.contracts.review_evidence import TargetKind
 from meshpipeline.engines import fea_review
 from meshpipeline.engines.quality_criteria import compose_review_rubric
-from meshpipeline.settings import policy as polcfg
 
 jlog = logging.getLogger(__name__)
 
@@ -124,24 +123,15 @@ def _state(quality: dict, purpose: str = "structural") -> dict:
             "mesh_manifest": {"quality": quality, "patch_types": {"free": "free"}}}
 
 
-@pytest.fixture
-def shadow(monkeypatch):
-    # dev-areen today: the review-led verdict decides (VERDICT_BY_LIMITS off)
-    monkeypatch.setattr(polcfg, "VERDICT_BY_LIMITS", False)
-
-
-def test_a_review_recorded_as_blocking_cannot_fail_a_valid_fea_run(shadow):
+def test_a_review_recorded_as_blocking_cannot_fail_a_valid_fea_run():
     outcome = fr.RunOutcome.from_graph_state(_state(_quality()))
-    assert fr.fea_measured_valid(outcome)
-    assert fr.review_blocking(outcome) == []
     assert fr.derive_terminal_status(outcome, job_id="j", jlog=jlog).succeeded
 
 
-def test_an_invalid_fea_mesh_or_a_cfd_run_keeps_the_review_led_rule(shadow):
-    bad = fr.RunOutcome.from_graph_state(_state(_quality(fea_inverted=1)))
-    assert not fr.fea_measured_valid(bad) and fr.review_blocking(bad)
+def test_a_review_recorded_as_blocking_cannot_fail_a_valid_cfd_run_either():
+    # the measured limits decide every run: a wrong-problem claim is a note, never a failure
     cfd = fr.RunOutcome.from_graph_state(_state({"regions": 1}, purpose="internal_cfd"))
-    assert not fr.fea_measured_valid(cfd) and fr.review_blocking(cfd)
+    assert fr.derive_terminal_status(cfd, job_id="j", jlog=jlog).succeeded
 
 
 # ------------------------------------------------------------------- the FEA checklist ----

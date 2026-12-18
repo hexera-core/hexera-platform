@@ -523,7 +523,7 @@ async def _outcome_from(result, policy: ReviewLoopPolicy, messages: list[dict], 
         findings = settle(policy.accepted_findings, measured)
         if verdict is ReviewVerdict.failed and review_passes(findings, measured):
             # AN FEA MESH THE MEASUREMENTS CALL VALID PASSES ITS REVIEW: its points stand as concerns, the
-            # verdict is the measurements' (application/final_result.limits_decide_for) - and a review whose
+            # verdict is the measurements' (application/final_result.derive_terminal_status) - and a review whose
             # only failed points a measurement settled has nothing left that did not pass
             verdict = ReviewVerdict.passed
         # WHICH of the findings that did not pass may ask for a rebuild, and which are concerns.

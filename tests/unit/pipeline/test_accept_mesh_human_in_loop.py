@@ -20,8 +20,9 @@ def test_accept_mode_honours_the_verdict_it_does_not_force_a_rebuild():
     assert _route({"mode": "accept"}, "PASS") == END
 
 
-def test_accept_mode_still_fails_when_the_re_review_fails():
-    assert _route({"mode": "accept"}, "FAIL") == "node_classifier"
+def test_accept_mode_never_rebuilds_on_a_failing_re_review():
+    # the review only adds notes (docs/RULES.md VER-5): the measured limits decide the mesh
+    assert _route({"mode": "accept"}, "FAIL") == END
 
 
 def test_rebuild_mode_keeps_forcing_the_rebuild():

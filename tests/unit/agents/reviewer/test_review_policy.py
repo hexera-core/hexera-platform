@@ -15,7 +15,6 @@ from meshpipeline.agents.reviewer.eligibility import AxisFinding
 from meshpipeline.agents.reviewer.review_policy import (
     LEVERS,
     WRONG_PROBLEM,
-    asks_for_rebuild,
     blocking_findings,
     brief_quote_found,
     builder_levers,
@@ -267,12 +266,7 @@ def test_a_passing_axis_is_not_judged(ledger):
 
 # what the recorded findings mean downstream
 
-def test_recorded_findings_ask_for_a_rebuild_only_when_judged_to():
-    assert asks_for_rebuild([{"axis_key": "a", "passed": False, "improve": True}])
-    assert not asks_for_rebuild([{"axis_key": "a", "passed": False, "improve": False}])
-    # an unjudged record (in flight across the deploy) keeps the old meaning
-    assert asks_for_rebuild([{"axis_key": "a", "passed": False}])
-    assert asks_for_rebuild([])
+def test_recorded_findings_name_the_wrong_problem_only_from_a_known_class():
     assert blocking_findings([{"axis_key": "a", "passed": False, "blocking": "wrong_scale"},
                               {"axis_key": "b", "passed": False, "blocking": ""},
                               {"axis_key": "c", "passed": False, "blocking": "made_up"}]) == [

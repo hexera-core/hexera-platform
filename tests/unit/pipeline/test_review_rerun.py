@@ -1,9 +1,11 @@
-# Responsibility: Prove a review that ends without a verdict on a validated mesh is started again on the same mesh, and only when that can help.
+# Responsibility: Prove a review that ends without a verdict is never rerun on a mesh the gates passed (the measured limits decide, VER-5), and that a user's dispute review is started again on the same mesh only when that can help.
 # Boundaries: the graph's routing, the rerun node and the compiled wiring; the review itself is stubbed.
 # The live failure (Windsor body, job 53bbce4b, 2026-09-30): a 28-minute snappyHexMesh run produced a
 # 2.49M-cell mesh that passed every gate and a trial solve; the review stalled after seven rounds,
 # route_after_reviewer sent every api_failure to the failure sink, and the job failed on attempt 1
-# of 3 with the mesh thrown away. Nothing about the mesh was ever judged.
+# of 3 with the mesh thrown away. Nothing about the mesh was ever judged. Today such a run ends at
+# once and the measured limits decide; only a user's dispute, whose review feeds the rebuild the
+# user asked for, still looks again.
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +17,9 @@ import pytest
 import meshpipeline.agents.reviewer.settings as rcfg
 from meshpipeline.pipeline import graph as G
 
-_VALIDATED = {"job_id": "j-windsor", "executor_success": True, "retry_count": 1}
+#: a user's dispute of a validated mesh - the one review the run still waits for
+_VALIDATED = {"job_id": "j-windsor", "executor_success": True, "retry_count": 1,
+              "user_dispute": {"mode": "rebuild"}}
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +29,15 @@ def _budget():
         yield
 
 
-# which non-verdicts are looked at again
+# a mesh the gates passed: the review only adds notes, so it is never looked at again (VER-5)
+
+@pytest.mark.parametrize("marker", ["reviewer_stalled", "reviewer_timeout", "reviewer_non_transient"])
+def test_a_review_of_a_gate_passed_mesh_that_did_not_finish_ends_the_run(marker):
+    state = {**_VALIDATED, "user_dispute": {}, "api_failure": marker}
+    assert G.route_after_reviewer(state) == G.END
+
+
+# which non-verdicts of a dispute's review are looked at again
 
 @pytest.mark.parametrize("marker", [
     "reviewer_stalled",               # the conversation stalled (job 53bbce4b)

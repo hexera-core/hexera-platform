@@ -87,10 +87,11 @@ def test_engine_resolution_runs_on_real_code_without_crashing(monkeypatch):
                                               es.engine_choice_words(default_engine(), "default")], announced
 
 
-def test_a_stalled_review_is_reviewed_again_and_its_verdict_ends_the_run(monkeypatch):
+def test_a_stalled_review_of_a_mesh_the_gates_passed_ends_the_run(monkeypatch):
     # The REAL compiled graph with every node stubbed: the Windsor run's shape (job 53bbce4b) - a
-    # validated mesh whose first review stalls - now ends on the second review's verdict instead of
-    # in the failure sink. The rerun rebuilds nothing: retry_count is the executor's, unchanged.
+    # validated mesh whose first review stalls. The review only adds notes and the measured limits
+    # decide (VER-5): the run ends at once, never in the failure sink and never on a review rerun.
+    # Terminal assembly delivers it with the review marked as not concluded.
     import asyncio
 
     import meshpipeline.agents.reviewer.settings as rcfg
@@ -119,22 +120,20 @@ def test_a_stalled_review_is_reviewed_again_and_its_verdict_ends_the_run(monkeyp
     monkeypatch.setattr(rcfg, "REVIEWER_RERUN_BACKOFF_S", 0)
 
     g = G.build_graph(checkpointer=MemorySaver())
-    assert "node_review_retry" in set(g.get_graph().nodes)
     final = asyncio.run(g.ainvoke(
         {"job_id": "j-windsor", "retry_count": 0, "api_failure": ""},
         config={"configurable": {"thread_id": "t-windsor"}}))
-    assert reviews == [0, 1], "the second review must know it is a rerun"
-    assert final["reviewer_verdict"] == "PASS" and not final.get("api_failure")
-    assert final["review_rerun_count"] == 1 and final["retry_count"] == 1
+    assert reviews == [0], "a review that cannot change the outcome is not run again"
+    assert final["api_failure"] == "reviewer_stalled" and final["retry_count"] == 1
 
 
 def test_a_rebuilt_mesh_is_not_reviewed_as_a_rerun_of_the_last_one(monkeypatch):
-    # The rerun count belongs to ONE mesh. Attempt 1's review stalls and is rerun, that rerun FAILs
-    # asking for a change, and the builder makes attempt 2: its review is a first look at a new
-    # mesh - not "reviewing the same mesh again", and not excluded from the same-mesh reuse.
+    # The rerun count belongs to ONE mesh. A user's dispute (rebuild mode) reviews the mesh they
+    # disputed: that review stalls and is rerun, the rerun names what to change, and the builder
+    # makes the rebuild the user asked for: its review is a first look at a new mesh - not
+    # "reviewing the same mesh again", and not excluded from the same-mesh reuse.
     import asyncio
 
-    import meshpipeline.agents.reviewer.review_policy as RP
     import meshpipeline.agents.reviewer.settings as rcfg
     from meshpipeline.agents.builder.turn_patch import TurnPatch
     from meshpipeline.pipeline import graph as G
@@ -167,14 +166,14 @@ def test_a_rebuilt_mesh_is_not_reviewed_as_a_rerun_of_the_last_one(monkeypatch):
     monkeypatch.setattr(G, "node_builder", _builder)
     monkeypatch.setattr(G, "node_executor", _executor)
     monkeypatch.setattr(G, "node_reviewer", _reviewer)
-    monkeypatch.setattr(RP, "asks_for_rebuild", lambda findings: True)
     monkeypatch.setattr(rcfg, "REVIEWER_RERUN_MAX", 2)
     monkeypatch.setattr(rcfg, "REVIEWER_RERUN_BACKOFF_S", 0)
 
     g = G.build_graph(checkpointer=MemorySaver())
     final = asyncio.run(g.ainvoke(
-        {"job_id": "j-rebuilt", "retry_count": 0, "api_failure": ""},
+        {"job_id": "j-rebuilt", "retry_count": 0, "api_failure": "", "executor_success": True,
+         "user_dispute": {"mode": "rebuild"}},
         config={"configurable": {"thread_id": "t-rebuilt"}}))
-    assert reviews == [(1, 0), (1, 1), (2, 0)], (
-        "attempt 2 is a new mesh: its review must not be counted as a rerun of attempt 1's")
+    assert reviews == [(0, 0), (0, 1), (1, 0)], (
+        "the rebuild is a new mesh: its review must not be counted as a rerun of the disputed one's")
     assert final["reviewer_verdict"] == "PASS"

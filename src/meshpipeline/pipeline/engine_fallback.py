@@ -1142,9 +1142,9 @@ def classify(state: Mapping) -> Failure | None:
             return Failure(NEVER, "requirements_near_miss", near_miss_words(state.get("requirement_caveats")),
                            StopClass.CHECK_FAILED.value)
         if str(state.get("reviewer_verdict", "") or "").upper() == "FAIL":
-            # a validated mesh the review did not pass: never the engine's own failing. With no
-            # wrong-problem finding it is not a failure at all - the mesh is delivered with the
-            # review's concerns listed (application/final_result.review_concerns_caveat)
+            # a validated mesh the review did not pass (a user's dispute is the only rebuild that
+            # follows a review): never the engine's own failing. The measured limits decide the
+            # mesh; the review's points are notes (application/final_result.reviewer_notes_caveat)
             from meshpipeline.agents.reviewer.review_policy import blocking_findings
             wrong = blocking_findings(list(state.get("reviewer_axis_findings") or []))
             return Failure(REVIEW, "review", _REASON_REVIEW if wrong else _REASON_CONCERNS,

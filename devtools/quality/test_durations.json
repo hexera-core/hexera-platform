@@ -504,7 +504,6 @@
 "tests/unit/deploy/test_schema_and_scaling_stages.py": 0.8,
 "tests/unit/deploy/test_setup_is_self_contained.py": 0.3,
 "tests/unit/deploy/test_uninstall_scope.py": 3.2,
-"tests/unit/deploy/test_verdict_by_limits_plumbing.py": 0.0,
 "tests/unit/deploy/test_web_ci_lane.py": 0.1,
 "tests/unit/deploy/test_worker_mesh_grants.py": 0.0,
 "tests/unit/deploy/test_worker_roll_update_policy.py": 1.5,

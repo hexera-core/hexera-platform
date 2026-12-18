@@ -153,7 +153,6 @@ def review_state(monkeypatch, tmp_path, child_on):
 def test_a_renderer_segfault_skips_the_review_and_the_run_delivers_saying_so(monkeypatch, review_state,
                                                                               caplog):
     import meshpipeline.agents.reviewer.visual as visual
-    import meshpipeline.settings.policy as polcfg
     from meshpipeline.application.final_result import _review_caveat_line
     from meshpipeline.contracts import model_inference as llm_router
     from meshpipeline.pipeline.graph import route_after_reviewer
@@ -174,7 +173,6 @@ def test_a_renderer_segfault_skips_the_review_and_the_run_delivers_saying_so(mon
     assert any("picture review could not run" in t for t in said)
 
     # the review only adds notes (VER-5): the measured limits decide, and the run ends - delivered
-    monkeypatch.setattr(polcfg, "VERDICT_BY_LIMITS", True)
     assert route_after_reviewer({**review_state, **out}) == "__end__"
 
     # and the delivery says, in plain words, that the picture review could not be done
