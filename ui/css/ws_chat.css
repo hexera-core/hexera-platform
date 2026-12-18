@@ -1,0 +1,84 @@
+/* Responsibility: Package 02's chat pieces (spec F2): build and step cards, kept step lines, the answer under its
+   question, the "About" line, Stop / Send now and the queued message. */
+/* Boundaries: theme tokens only (tokens.css); no new colours. Status colour only on a failed check's word. Motion
+   150-200 ms ease-out, none under prefers-reduced-motion. */
+
+/* ------------------------------------------------------------------ the card */
+.im-card .wsx-card{max-width:min(460px,100%);border:1px solid var(--border);border-radius:var(--r-md);
+  background:var(--surface-1);padding:10px 12px 8px;animation:wsx-in .18s ease-out both}
+.wsx-title{display:flex;align-items:baseline;gap:8px;min-width:0;margin-bottom:6px;
+  font-family:var(--mono);font-size:var(--fs-xs);letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)}
+.wsx-head{color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.wsx-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.wsx-status::before{content:"·";margin-right:8px;color:var(--text-faint)}
+.wsx-rows{display:flex;flex-direction:column;margin:0}
+.wsx-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:baseline;padding:4px 0;
+  border-top:1px solid var(--divider);font-size:var(--fs-md);line-height:1.45}
+.wsx-row:first-child{border-top:0}
+.wsx-row dt{color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.wsx-row dd{margin:0;color:var(--text);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.wsx-fail{color:var(--danger);font-family:var(--mono);font-size:var(--fs-xs);letter-spacing:.06em;text-transform:uppercase;
+  margin-left:6px}
+.wsx-foot{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--divider);
+  flex-wrap:wrap}
+.wsx-more{font-size:var(--fs-sm);color:var(--text-faint);background:none;border:0;padding:0;font:inherit;
+  font-size:var(--fs-sm);cursor:default}
+button.wsx-more{cursor:pointer;text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}
+button.wsx-more:hover{color:var(--text-muted)}
+.wsx-btns{display:flex;gap:6px;margin-left:auto}
+.wsx-btn{font:inherit;font-size:var(--fs-sm);color:var(--text);background:transparent;border:1px solid var(--border-strong);
+  border-radius:var(--radius);padding:3px 10px;cursor:pointer;transition:background-color .15s ease-out,border-color .15s ease-out}
+.wsx-btn:hover{background:var(--hover);border-color:var(--border-bright)}
+.wsx-btn:focus-visible,button.wsx-more:focus-visible,.wsx-ctl-btn:focus-visible,.wsx-unqueue:focus-visible,
+.wsx-fold>summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* ------------------------------------------------------------------ the step lines */
+.wsx-steps{margin:0 0 8px;font-size:12.5px;color:var(--text-faint)}
+.wsx-steps:not(.wsx-fold){display:flex;flex-direction:column;gap:3px}
+.wsx-step{display:flex;align-items:flex-start;gap:8px;line-height:1.5;min-width:0}
+.wsx-step>span{min-width:0;overflow-wrap:anywhere}
+.wsx-mark{flex:none;width:11px;height:11px;margin-top:4px;fill:none;stroke:var(--stone-muted);stroke-width:1.4;
+  stroke-linecap:round;stroke-linejoin:round}
+.wsx-fold>summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:0;max-width:100%;user-select:none}
+.wsx-fold>summary::-webkit-details-marker{display:none}
+.wsx-fold>summary::after{content:"";flex:none;width:6px;height:6px;margin-left:8px;border-right:1px solid currentColor;
+  border-bottom:1px solid currentColor;transform:rotate(-45deg);transition:transform .15s ease-out}
+.wsx-fold[open]>summary::after{transform:rotate(45deg)}
+.wsx-fold>summary:hover{color:var(--text-muted)}
+.wsx-first{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.wsx-count{white-space:nowrap}
+.wsx-lines{display:flex;flex-direction:column;gap:3px;margin-top:6px;padding-left:12px;border-left:1px solid var(--border-strong)}
+.wsx-fold[open]>.wsx-lines{animation:wsx-in .16s ease-out both}
+
+/* ------------------------------------------------------------------ the answer, the "About" line */
+.wsx-answered{margin-top:8px;font-size:var(--fs-md);color:var(--text-muted);animation:wsx-in .16s ease-out both}
+.wsx-label{font-family:var(--mono);font-size:var(--fs-xs);letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint)}
+.wsx-answer{color:var(--text)}
+.qc.wsx-picked{padding-top:0}
+.wsx-about{font-family:var(--mono);font-size:var(--fs-xs);letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);
+  margin:0 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.im.user .wsx-about{text-align:right}
+
+/* ------------------------------------------------------------------ Stop / Send now, and the queued message */
+.wsx-ctl{display:none;align-items:center;gap:6px;flex:none}
+.wsx-ctl.wsx-on{display:inline-flex;animation:wsx-fade .15s ease-out both}
+.wsx-ctl-btn[hidden]{display:none}
+.wsx-ctl-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;font:inherit;font-size:var(--fs-sm);
+  color:var(--text);background:transparent;border:1px solid var(--border-strong);border-radius:var(--radius);cursor:pointer;
+  white-space:nowrap;transition:background-color .15s ease-out,border-color .15s ease-out}
+.wsx-ctl-btn:hover:not(:disabled){background:var(--hover);border-color:var(--border-bright)}
+.wsx-ctl-btn:disabled{color:var(--text-faint);cursor:default}
+.wsx-ctl-btn svg{width:14px;height:14px;fill:currentColor}
+.wsx-queued{opacity:.5;position:relative}
+.wsx-queued .wsx-wait{font-weight:400;color:var(--text-faint)}
+.wsx-unqueue{position:absolute;top:0;right:0;width:22px;height:22px;border:0;background:none;color:var(--text-faint);
+  font-size:16px;line-height:1;cursor:pointer;border-radius:var(--radius-tight)}
+.wsx-unqueue:hover{color:var(--text)}
+
+@keyframes wsx-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+@keyframes wsx-fade{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){
+  .im-card .wsx-card,.wsx-fold[open]>.wsx-lines,.wsx-answered,.wsx-ctl.wsx-on{animation:none}
+  .wsx-fold>summary::after,.wsx-btn,.wsx-ctl-btn{transition:none}
+}

@@ -25,6 +25,12 @@ router = APIRouter()
 svc = JobService()
 
 
+class ChatMessageWithContext(ChatMessageIn):
+    """A chat message as the workspace sends it (contract workspace-v1 8.3): what the "About #N" chip said it is
+    about rides along, every field optional. Kept beside the message and read into Opus's turn as a fact."""
+    context: dict | None = None
+
+
 def _fea(purpose) -> bool:
     from meshpipeline.engines import fea_review
     return bool(purpose) and bool(fea_review.is_fea(purpose))
@@ -125,6 +131,10 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
                                                    organization_id=organization_id)
         if not session:
             raise HTTPException(404, "Session not found")
+    if await _keep_unasked(session_id, session_repo, session.messages):
+        # (a turn nobody typed - a study round's - ended while no page watched: its reply is in the conversation now)
+        async with get_db() as db:
+            session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     from meshpipeline.agents.intake.measured_choice import choice_payload
     from meshpipeline.contracts.user_notes import for_browser, system_written
     return {
@@ -132,7 +142,9 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
         # a turn the APPLICATION sent in the user's name (the stage's Proceed handing back to the
         # intake) is never shown as the user's words: the "Confirmed" card already says it. An attached
         # file's read text stays on the server (the file opens from its own route).
-        "messages": [for_browser(m) for m in session.messages or []
+        # (each Opus message with its turn's steps, cards and answered question, each user message with the context it
+        # was sent with, the cards shown outside a turn where they began: application/chat_extras, contract 8.8)
+        "messages": [for_browser(m) for m in await _decorated(session_id, session.messages)
                      if not (isinstance(m, dict) and m.get("role") == "user"
                              and system_written(m.get("content")))],
         # the open engine question's choice, so a reload draws it again
@@ -149,6 +161,42 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
         "job_id": str(session.job_id) if session.job_id else None,
     }
 
+
+
+async def _keep_unasked(session_id, session_repo, messages) -> int:
+    """The replies of turns nobody typed that ended, kept in the conversation now (never an error: they wait)."""
+    from meshpipeline.application import engineer_chat as EC
+    try:
+        return await EC.keep_unasked(session_id, session_repo=session_repo, db_factory=get_db, messages=messages)
+    except Exception:  # noqa: BLE001
+        logger.warning("chat: the unasked replies were not kept - session=%s", session_id, exc_info=True)
+        return 0
+
+
+async def _keep_unasked_before(session_id, session_repo, owner_id: str, organization_id) -> None:
+    from meshpipeline.application import chat_extras as CX
+    try:
+        import asyncio
+        if not await asyncio.to_thread(CX.unasked_done, str(session_id)):
+            return
+        async with get_db() as db:
+            mine = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        if mine is not None:
+            await _keep_unasked(session_id, session_repo, mine.messages)
+    except Exception:  # noqa: BLE001 - the message goes all the same
+        logger.warning("chat: the unasked replies were not kept - session=%s", session_id, exc_info=True)
+
+
+async def _decorated(session_id, messages) -> list:
+    """The stored conversation with the workspace's extras; as stored when they cannot be read (never an error)."""
+    import asyncio
+
+    from meshpipeline.application import chat_extras as CX
+    try:
+        return await asyncio.to_thread(CX.decorate, str(session_id), list(messages or []))
+    except Exception:  # noqa: BLE001 - the words are what matter
+        logger.warning("chat history: the extras were not read - session=%s", session_id, exc_info=True)
+        return list(messages or [])
 
 
 def _last_choices(messages) -> list[dict]:
@@ -310,7 +358,8 @@ async def _history_brief(session, owner_id: str) -> dict | None:
 
 
 async def _engineer_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str, faces=(),
-                          session=None, first: bool = False, attachments=(), job_id=None) -> ChatResponse | None:
+                          session=None, first: bool = False, attachments=(), job_id=None,
+                          context: dict | None = None) -> ChatResponse | None:
     """ADDENDUM 1: an FEA solid's message at the plan step or after a run goes to the AI mesh engineer, who answers
     from the job record on the geometry worker; the send answers at once with the key the console polls. The plan
     stays offered, so Proceed builds what the engineer told them. None when this is not the engineer's session (or,
@@ -335,13 +384,18 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
     from meshpipeline.application import chat_attachments as ca
     images = [r for r in ca.resolve(session, attachments or ()) if r.get("kind") == "image"]
     key = await asyncio.to_thread(EC.ask, session, owner_id=owner_id, text=text, faces=list(faces or ()),
-                                  images=images, running=running,
+                                  images=images, running=running, context=None if first else context,
                                   **({"job_id": str(job_id)} if running else {}))
     async with get_db() as db:
         if not key:
             await session_repo.append_message(db, session_id, "assistant", EC.NO_ANSWER)
             await db.commit()
         held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    if context and not first and held is not None:
+        # THE CONTEXT STAYS WITH ITS MESSAGE (8.3): this message is the conversation's latest user message
+        from meshpipeline.application import chat_extras as CX
+        users = sum(1 for m in getattr(held, "messages", None) or [] if isinstance(m, dict) and m.get("role") == "user")
+        await asyncio.to_thread(CX.keep_context, str(session_id), users, context)
     if running:
         # a run is going: the engineer answers from the record as it stands; the run's own box is untouched
         return ChatResponse(session_id=session_id, reply="" if key else EC.NO_ANSWER, reply_later=bool(key),
@@ -351,6 +405,27 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
                             brief=await _brief(held, owner_id))
     return ChatResponse(session_id=session_id, reply="", reply_later=True, engineer_reply=key,
                         awaiting_confirmation=True, brief=await _brief(held, owner_id))
+
+
+@router.post("/engineer/{session_id}/stop")
+async def engineer_stop(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                        organization_id: str = Depends(org_dep)) -> dict:
+    """STOP (spec F2): the talk turn running now ends before Opus's next call, cleanly ("Stopped."), its record
+    valid. {"ok": true} also when no turn was running (nothing to stop)."""
+    import asyncio
+
+    from meshpipeline.application import chat_extras as CX
+    from meshpipeline.persistence.repositories.session_repository import SessionRepository
+    async with get_db() as db:
+        owned = await SessionRepository().get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    if owned is None:
+        raise HTTPException(404, "Session not found")
+    try:
+        stopping = await asyncio.to_thread(CX.request_stop, str(session_id))
+    except Exception:  # noqa: BLE001 - said plainly: the turn goes on
+        logger.warning("engineer stop: not asked - session=%s", session_id, exc_info=True)
+        raise HTTPException(503, "Opus could not be stopped just now. Please try Stop again.") from None
+    return {"ok": True, "stopping": bool(stopping)}
 
 
 @router.get("/engineer/{session_id}/{key}")
@@ -544,7 +619,7 @@ def _require_session(session, session_id):
 @router.post("/message", response_model=ChatResponse,
              description="Hand the message to the intake authority and render what "
                          "it decided; this function owns no gate.")
-async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
+async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(owner_dep),
                        organization_id: str = Depends(org_dep), plan: str = Depends(plan_dep)):
     """One chat turn, start to finish: the message is accepted, the authority settles what it can
     without a model (the units question, a deferred approval, the geometry check's hold while
@@ -556,6 +631,8 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
 
     session_repo = SessionRepository()
     session_id = body.session_id
+    # (a reply of a turn nobody typed that ended goes in before these words: the conversation stays in time order)
+    await _keep_unasked_before(session_id, session_repo, owner_id, organization_id)
     faces = await _picked_faces(session_id, getattr(body, "faces", None), owner_id, organization_id)
     inbound = msg.InboundMessage(session_id=session_id, owner_id=owner_id,
                                  content=body.content, organization_id=organization_id,
@@ -579,7 +656,8 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     if outcome.status in (msg.MessageStatus.requirement, msg.MessageStatus.plan_question):
         # ADDENDUM 1: an FEA solid's words at the plan step are the AI mesh engineer's to answer
         mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
-                                     faces=faces, session=outcome.session, attachments=getattr(body, "attachments", None) or ())
+                                     faces=faces, session=outcome.session, attachments=getattr(body, "attachments", None) or (),
+                                     context=body.context)
         if mine is not None:
             return mine
     if outcome.status is msg.MessageStatus.requirement:
@@ -591,7 +669,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
         # ONE VOICE: on an FEA solid the engineer answers while its run is going, from the record as it stands
         mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
                                      faces=faces, session=outcome.session, attachments=getattr(body, "attachments", None) or (),
-                                     job_id=outcome.job_id)
+                                     job_id=outcome.job_id, context=body.context)
         if mine is not None:
             return mine
         reply = await _while_running_reply(session_repo, owner_id, session_id, organization_id,
@@ -627,7 +705,8 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     # ADDENDUM 1: after a run (or at the plan step), an FEA solid's words go to the AI mesh engineer - never the old
     # intake's change replies
     mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content, faces=faces,
-                                 session=session, attachments=getattr(body, "attachments", None) or ())
+                                 session=session, attachments=getattr(body, "attachments", None) or (),
+                                 context=body.context)
     if mine is not None:
         return mine
     previous_run = outcome.previous_run
