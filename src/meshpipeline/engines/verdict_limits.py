@@ -458,10 +458,10 @@ def gating_rows(engine: str, manifest: Mapping) -> list[dict]:
     # AN FEA MESH is held to validity only (PLAN-fea-8): its quality floor is the NOTE floor, a row
     # of fea_limits, never a gate - the gmsh floor row gating it refused a valid assembly whose 7
     # curved slivers sat under SICN 0.01 (dev-areen, 24 Oct). "No degenerate elements" still gates.
-    raw = manifest.get("quality")
-    q: Mapping = raw if isinstance(raw, Mapping) else {}
-    fea = isinstance(q.get("fea"), Mapping) and bool(q["fea"].get("plan"))
-    skip = FEA_NOTE_ONLY if fea else ()
+    # NODE-4: an FEA mesh by purpose, whichever route built it (the plan-keyed test refused the engineer's valid
+    # 664,428-element mesh for 24 elements under the shape limit, job 0402ab09, 18 Dec)
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    skip = FEA_NOTE_ONLY if is_fea_mesh(manifest.get("quality")) else ()
     return [{"key": c.key, "label": c.label, "op": c.op, "limit": c.threshold,
              "measured": measured.get(c.key)}
             for c in crit if c.gating and c.key not in BUILD_TIME_KEYS and c.key not in skip]
@@ -557,8 +557,8 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
     for row in _declared_advisory(engine):
         limits.append({**row, "measured": _plain(quality.get(row["key"]))})
     limits.extend(fea_limits(quality))
-    fea = quality.get("fea") if isinstance(quality.get("fea"), Mapping) else {}
-    if not (fea or {}).get("plan"):
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    if not is_fea_mesh(quality):
         # CFDREQ-6: a flow mesh's rows for the user's own requirements (engines/cfd_requirements), notes like every
         # other row here - a missed one is "delivered with notes", never a blocker; none with no requirement
         from meshpipeline.engines.mesh_requirements import asked_rows
@@ -650,12 +650,16 @@ def limit_num(v: Any) -> str:
 
 
 def fea_limits(quality: Mapping) -> list[dict]:
-    """THE FEA ROWS (VER-2), for a mesh built from an FEA plan only (quality.fea.plan): the element
-    quality limits - the strictest of the version-1 solvers (engines/fea_quality.LIMITS) - and the
-    plan's rules as met on the mesh. Engine-neutral: any engine's FEA adapter reports the same keys."""
-    fea = quality.get("fea") if isinstance(quality.get("fea"), Mapping) else {}
-    if not (fea or {}).get("plan"):
+    """THE FEA ROWS (VER-2), for every FEA mesh whichever route built it (NODE-4,
+    contracts/mesh_purpose.is_fea_mesh): the element quality limits - the strictest of the version-1 solvers
+    (engines/fea_quality.LIMITS) - and, for a mesh built from an FEA plan, the plan's rules as met on the mesh.
+    Every row is a note (a caveat on a delivered mesh), never a gate. Engine-neutral: any engine's FEA adapter
+    reports the same keys."""
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    if not is_fea_mesh(quality):
         return []
+    fea = quality.get("fea") if isinstance(quality.get("fea"), Mapping) else {}
+    planned_mesh = bool((fea or {}).get("plan"))
     if (fea or {}).get("shell"):
         # A DELIVERED SHELL: the shell's own rows (engines/shell_delivery), never a solid's walls or SICN
         from meshpipeline.engines.shell_delivery import limits as shell_limits
@@ -676,11 +680,13 @@ def fea_limits(quality: Mapping) -> list[dict]:
     rows = [{"key": "elements_under_floor", "op": "==", "limit": 0,
              "label": f"Elements past the shape limit (scaled Jacobian {limit_num(float(shape_limit or 0.1))})",
              "measured": _plain(quality.get("elements_under_floor")),
-             "source": "contracts/quality_limits.FEA_SCALED_JACOBIAN_LIMIT (the corner scaled Jacobian, #1130)"},
-            {"key": "through_wall_min", "op": ">=", "limit": wall_floor if wall_why else FEA_WALL_FLOOR,
-             "label": f"Elements through the thinnest wall ({planned} planned{wall_why}; read to within 10%)",
-             "measured": _plain(fea_m.get("through_wall_min")),
-             "source": "docs/RULES.md PLAN-fea-3 (engines/fea_checks.py)"}]
+             "source": "contracts/quality_limits.FEA_SCALED_JACOBIAN_LIMIT (the corner scaled Jacobian, #1130)"}]
+    if planned_mesh or fea_m.get("through_wall_min") is not None:
+        # the walls are judged where they were planned or measured; a mesh with neither gets no "not measured" row
+        rows.append({"key": "through_wall_min", "op": ">=", "limit": wall_floor if wall_why else FEA_WALL_FLOOR,
+                     "label": f"Elements through the thinnest wall ({planned} planned{wall_why}; read to within 10%)",
+                     "measured": _plain(fea_m.get("through_wall_min")),
+                     "source": "docs/RULES.md PLAN-fea-3 (engines/fea_checks.py)"})
     held = through_wall_held(fea_m)
     if held:
         # PLAN-fea-45: the walls held under 2 through by the size the user typed - judged above on what that size
@@ -693,7 +699,7 @@ def fea_limits(quality: Mapping) -> list[dict]:
                      "label": "Thin walls", "said": f"Thin walls: {said}",
                      "source": "docs/RULES.md PLAN-fea-45 (engines/fea_plan.held_walls)"})
     rows += [{"key": k, "label": lab, "op": op, "limit": lim, "measured": _plain(quality.get(k)),
-              "source": src} for k, lab, op, lim, src in (*fea_rows, FEA_RULES_ROW)]
+              "source": src} for k, lab, op, lim, src in (*fea_rows, *((FEA_RULES_ROW,) if planned_mesh else ()))]
     coarse = fea_m.get("coarsened") if isinstance(fea_m.get("coarsened"), Mapping) else None
     if coarse:
         # PLAN-fea-8: the rules needed more than the element limit, so the finest zones were made

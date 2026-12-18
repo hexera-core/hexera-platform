@@ -17,15 +17,15 @@ from meshpipeline.sandbox.safe_exec import (
 
 logger = logging.getLogger(__name__)
 
-SICN_FLOOR = 0.1   # the gate + criteria threshold of the legacy gmsh solid route (not an FEA plan's or engineer's mesh)
+SICN_FLOOR = 0.1   # the shape note floor of a gmsh solid (a note on an FEA mesh, never a refusal: NODE-4)
 
 
 def quality_shortfalls(q: dict) -> list[dict]:
     """The bars this mesh misses, by the bar its quality report says it is judged by: a FLOW mesh
     ("cfd") by a near-flat-cell floor and face non-orthogonality (driver.CFD_SICN_FLOOR,
-    driver.CFD_MAX_NON_ORTHO), a solid ("fea", or a report that does not say) by SICN_FLOOR - except an FEA plan's
-    or the AI engineer's solid, which fails only on an invalid element (#1130).
-    [] when it clears them; each miss is {key, label, measured, op, threshold}."""
+    driver.CFD_MAX_NON_ORTHO); an FEA mesh (contracts/mesh_purpose.is_fea_mesh, whichever route built it) fails only
+    on an invalid element (#1130, NODE-4). [] when it clears them; each miss is {key, label, measured, op, threshold}."""
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
     from meshpipeline.engines.gmsh.driver import CFD_MAX_NON_ORTHO, CFD_SICN_FLOOR
     cfd = str(q.get("quality_bar") or "") == "cfd"
     floor = CFD_SICN_FLOOR if cfd else SICN_FLOOR
@@ -36,11 +36,11 @@ def quality_shortfalls(q: dict) -> list[dict]:
         bad = int(q.get("fea_inverted") or 0)
         return [{"key": "fea_inverted", "label": "folded or flat shell elements", "measured": bad, "op": "==",
                  "threshold": 0}] if bad else []
-    if (q.get("fea") or {}).get("made_by") == "engineer" and not cfd:
-        # AN FEA SOLID THE AI ENGINEER DELIVERED (#1130, 16 Dec): only an invalid element fails it - gmsh minSICN not
+    if not cfd and is_fea_mesh(q):
+        # AN FEA SOLID, WHICHEVER ROUTE BUILT IT (#1130, NODE-4): only an invalid element fails it - gmsh minSICN not
         # above 0, or an element the solver measure finds inverted (a 10-node tet invalid when curved included).
-        # Elements past the shape limit (the corner scaled Jacobian under contracts/quality_limits.
-        # FEA_SCALED_JACOBIAN_LIMIT) are counted, shown and worked on in the engineer's loop - never a refusal
+        # Elements past the shape limit (contracts/quality_limits.FEA_SCALED_JACOBIAN_LIMIT, the 0.1 SICN floor) are
+        # counted and told on the delivery (engines/verdict_limits.fea_limits) - never a refusal
         if sicn is not None and float(sicn) <= 0.0:
             out.append({"key": "min_sicn", "label": "element quality (SICN)", "measured": float(sicn),
                         "op": ">", "threshold": 0.0})
@@ -48,13 +48,6 @@ def quality_shortfalls(q: dict) -> list[dict]:
         if bad:
             out.append({"key": "fea_inverted", "label": "inverted elements", "measured": bad, "op": "==",
                         "threshold": 0})
-        return out
-    if (q.get("fea") or {}).get("plan") and sicn is not None:
-        # AN FEA PLAN'S MESH fails only when it is not valid (a degenerate element); under the 0.1
-        # floor is a note on the delivery (Areen, 21 Oct)
-        if float(sicn) <= 0.0:
-            out.append({"key": "min_sicn", "label": "element quality (SICN)", "measured": float(sicn),
-                        "op": ">", "threshold": 0.0})
         return out
     if sicn is None or float(sicn) < floor:
         out.append({"key": "min_sicn", "label": "element quality (SICN)",

@@ -1,5 +1,5 @@
 # A gmsh mesh delivered for FLOW is judged the way a CFD solver integrates it - over faces - and a
-# solid for FEA keeps the 0.1 SICN floor. On the lab's 13 gmsh meshes (2026-10-05) the 0.1 floor
+# solid for FEA fails only on an invalid element (NODE-4). On the lab's 13 gmsh meshes (2026-10-05) the 0.1 floor
 # refused a volute at SICN 0.074 whose worst face was 80.2 degrees (10 faces over 70) while
 # passing a wing at 0.110 whose worst face was 81.0 (154 over 70).
 from __future__ import annotations
@@ -62,8 +62,10 @@ def test_an_empty_mesh_measures_nothing():
     ({"quality_bar": "cfd", "min_sicn": 0.0743, "max_non_ortho": 80.19}, []),
     ({"quality_bar": "cfd", "min_sicn": 0.0033, "max_non_ortho": 89.79}, ["min_sicn", "max_non_ortho"]),
     ({"quality_bar": "cfd", "min_sicn": 0.0109, "max_non_ortho": 86.74}, ["max_non_ortho"]),
-    # a solid keeps the FEA floor, and a report that does not say is a solid
-    ({"quality_bar": "fea", "min_sicn": 0.0743}, ["min_sicn"]),
+    # an FEA mesh fails only when an element is invalid: under the 0.1 floor is a note on the
+    # delivery (NODE-4), whichever route built it; a report that does not say keeps the floor
+    ({"quality_bar": "fea", "min_sicn": 0.0743}, []),
+    ({"quality_bar": "fea", "min_sicn": 0.0}, ["min_sicn"]),
     ({"min_sicn": 0.0743, "max_non_ortho": 10.0}, ["min_sicn"]),
     ({"min_sicn": 0.2}, []),
 ])
@@ -83,5 +85,7 @@ def test_the_gate_lets_a_sound_flow_mesh_through_and_names_the_failing_bar(tmp_p
     assert ok
     ok, why = _gate(tmp_path, {"quality_bar": "cfd", "min_sicn": 0.0109, "max_non_ortho": 86.7})
     assert not ok and "non-orthogonality" in why
-    ok, why = _gate(tmp_path, {"quality_bar": "fea", "min_sicn": 0.0743})
+    ok, _ = _gate(tmp_path, {"quality_bar": "fea", "min_sicn": 0.0743})
+    assert ok                                   # under the floor on FEA is a note, not a refusal (NODE-4)
+    ok, why = _gate(tmp_path, {"quality_bar": "fea", "min_sicn": -0.01})
     assert not ok and "SICN" in why

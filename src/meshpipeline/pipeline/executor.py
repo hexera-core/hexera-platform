@@ -42,7 +42,7 @@ def _fea_past_limits(q) -> list[str] | None:
     """The FEA rows (VER-2) a mesh's quality record misses, read exactly as the verdict and the result
     screen read them (engines/verdict_limits.fea_limits, contracts/decision_record.limit_met), so the
     live quality line never calls a mesh good that the verdict then lists. None for a record that is
-    not an FEA plan's (a CFD mesh keeps its own line)."""
+    not an FEA mesh's (a CFD mesh keeps its own line)."""
     if not isinstance(q, dict):
         return None
     try:
@@ -64,9 +64,9 @@ def _cfd_past_limits(manifest, state=None) -> list[str] | None:
     when the manifest cannot be read (the line then says the mesh is built, and no more)."""
     if not isinstance(manifest, dict) or not isinstance(manifest.get("quality"), dict):
         return None
-    fea = manifest["quality"].get("fea")
-    if isinstance(fea, dict) and fea.get("plan"):
-        return None
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    if is_fea_mesh(manifest["quality"]):
+        return None   # NODE-4: an FEA mesh, whichever route built it, keeps its own line (_fea_past_limits)
     try:
         from meshpipeline.contracts.decision_record import missed_limits
         from meshpipeline.engines.verdict_limits import inputs_for
