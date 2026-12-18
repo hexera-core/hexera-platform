@@ -44,7 +44,7 @@ export function install(reg) {
       if (api.menuHost) {
         own.bands = mountMenu(api.menuHost, {
           label: "Bands", cls: "ws-menu--bands", value: bands(),
-          items: [{ value: 0, label: "Continuous" }].concat(BAND_CHOICES.map((n) => ({ value: n, label: `${n} bands` }))),
+          items: [{ value: 0, label: "Continuous", short: "Smooth" }].concat(BAND_CHOICES.map((n) => ({ value: n, label: `${n} bands`, short: String(n) }))),
           onPick: (v) => setBands(v),
         });
         own.bands.el.hidden = !activeOn(api);
