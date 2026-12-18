@@ -70,6 +70,8 @@ export function renderStartCard(el, card, deps = {}) {
   const title = (card && card.title) || "Start a study?";
   const f = cardFrame(el, "ws-study-card", title);
   f.card.dataset.study = ref ?? "";
+  // a card drawn as "replaced" (one card waits: a newer one took its place) no longer waits: its line under the chat box goes too
+  if (card && card.state === "replaced") release(`study:${ref}`);
   let study = deps.study || null;
   let replaced = false;
   // deps.defer: no Proceed until the record has been read (a card from the history must not flash a stale Proceed)

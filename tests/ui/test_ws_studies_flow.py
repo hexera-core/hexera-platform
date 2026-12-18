@@ -301,6 +301,26 @@ def test_a_message_replaces_the_waiting_proceed(live):
     assert got["proceed"] is False and got["state"] == "Replaced by your message" and got["hint"] is True, got
 
 
+def test_a_replaced_card_drops_its_wait_and_the_line_under_the_box(live):
+    # the one-card rule (05, B1 18 Dec): a newer card took its place; B1 redraws the old one in place as "replaced",
+    # with no buttons
+    setup(live)
+    got = live.evaluate("""(async () => {
+      const T = window.__T, ev = T.twoRoundStudy();
+      await T.play(ev.slice(0, 2)); await T.settle();
+      const before = { proceed: !!document.querySelector('.ws-study-card .ws-proceed'),
+                       hint: !document.querySelector('.ws-wait-hint').hidden };
+      const was = document.querySelector('.ws-study-card').closest('.im');
+      const el = document.createElement('div'); el.className = 'im assistant im-card';
+      was.replaceWith(el);
+      T.frameDraw(el, { ...ev[0].card, state: 'replaced', buttons: [] }); await T.settle();
+      return { before, proceed: !!document.querySelector('.ws-study-card .ws-proceed'),
+               hint: document.querySelector('.ws-wait-hint').hidden, cards: document.querySelectorAll('.ws-study-card').length };
+    })()""")
+    assert got["before"] == {"proceed": True, "hint": True}, got
+    assert got["proceed"] is False and got["hint"] is True and got["cards"] == 1, got
+
+
 def test_a_row_opens_its_step_lines_and_shows_its_build(live):
     setup(live)
     got = live.evaluate("""(async () => {
