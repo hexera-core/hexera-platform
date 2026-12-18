@@ -136,10 +136,14 @@ def test_a_build_s_facts_come_from_the_engineer_s_record_and_leave_out_what_was_
     assert facts_of_record({}, [])["facts"] == {}
 
 
-def test_the_cell_cap_says_the_count():
+def test_the_cell_cap_says_the_count_and_still_delivers():
+    # NODE-1: a valid mesh past the ceiling is delivered with notes, its count said - never thrown away
     from meshpipeline.application.study_workers import held_to_ceiling
     out = held_to_ceiling({"status": "passed", "facts": {"cells": 21_000_000}}, 20_000_000)
-    assert out["status"] == "not_delivered" and "21,000,000 cells" in out["reason"]
+    assert out["status"] == "notes" and "21,000,000 cells" in out["caveat"]
+    assert out["facts"]["past_ceiling"] == 20_000_000 and out["facts"]["cells"] == 21_000_000
+    under = {"status": "passed", "facts": {"cells": 19_000_000}}
+    assert held_to_ceiling(under, 20_000_000) == under
     same = {"status": "not_delivered", "facts": {"cells": 21_000_000}, "reason": "x"}
     assert held_to_ceiling(same, 20_000_000) == same
 

@@ -3765,6 +3765,38 @@ async def _deliver_surface(ws: Path, rec: dict, *, job_id: str, run, target: dic
     return False, BUILD_FAILED, outcome
 
 
+#: NODE-2: the state key that marks a run already handed to the solid engineer after a shell-route stop (never twice)
+SOLID_INSTEAD = "fea_solid_instead"
+
+
+def solid_instead_words(why: str) -> str:
+    """NODE-2's line when the shell route stops before meshing: what stopped it, and that the part is meshed as one
+    solid by Opus instead - the next best, said (never a dead end)."""
+    return (f"The shell mesh could not be planned: {why}. So Opus meshes the part as a solid instead, and the result "
+            "says how it went. To try the shell again, tell me what to change first.")
+
+
+async def solid_instead(ws: Path, state, *, why: str, job_id: str, publish, run, source_path: str = ""):
+    """NODE-2 (no dead end): the shell or shell + solid route stopped before meshing (the part or its walls could not
+    be measured, the assembly could not be staged) - the AI mesh engineer meshes the staged part as a solid instead,
+    said. None when it cannot (already handed once, or no staged solid): the caller's stop stands."""
+    if (state or {}).get(SOLID_INSTEAD) or staged_solid(ws) is None:
+        return None
+    from meshpipeline.contracts import narration as _N
+    from meshpipeline.contracts.user_notes import record_remark
+    from meshpipeline.engines import fea_engineer as FE
+    words = solid_instead_words(why)
+    _cite(job_id, [{"stage": "fea_plan", "decided": "meshed as a solid instead", "rule": "NODE-2", "value": "solid",
+                    "inputs": {"why": why, "asked": mesh_as_of(state)}, "words": words}])
+    try:
+        record_remark(ws, words, by=SOLID_INSTEAD, whole=True)
+        await _N.asay(publish, words, op_id="fea:solid_instead")
+    except Exception:  # noqa: BLE001 - the words are a courtesy; the hand-over is the out
+        logger.warning("fea driver: the solid-instead line was not said - job_id=%s", job_id, exc_info=True)
+    return await FE.drive(ws, {**(state or {}), "fea_mesh_as": "solid", SOLID_INSTEAD: why}, job_id=job_id,
+                          publish=publish, run=run, source_path=source_path)
+
+
 async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublisher,
                 run: BuilderDriverRun, source_path: str = ""):
     from meshpipeline.contracts.failure_cause import FailureCause
@@ -3888,6 +3920,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             record = named_as_cad(record, surface, skins)
     except Exception as exc:  # noqa: BLE001 - recorded as the attempt's reason
         logger.exception("fea driver: the staged solid could not be measured - job_id=%s", job_id)
+        got = await solid_instead(ws, state, why=f"the part could not be measured ({type(exc).__name__})",
+                                  job_id=job_id, publish=publish, run=run, source_path=source_path)
+        if got is not None:
+            return got
         _refuse(ws, cause=FailureCause.NOT_BUILT.value, text=f"the part could not be measured ({exc})",
                 reason=f"the part could not be measured ({type(exc).__name__})")
         await run.fence("deliver builder outcome")
@@ -3920,6 +3956,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                              pairs=pairs_of(state))
         except Exception as exc:  # noqa: BLE001 - recorded as the attempt's reason
             logger.exception("fea driver: the assembly could not be staged - job_id=%s", job_id)
+            got = await solid_instead(ws, state, why=f"the assembly could not be staged ({type(exc).__name__})",
+                                      job_id=job_id, publish=publish, run=run, source_path=source_path)
+            if got is not None:
+                return got
             _refuse(ws, cause=FailureCause.NOT_BUILT.value, text=f"the assembly could not be staged ({exc})",
                     reason=f"the assembly could not be staged ({type(exc).__name__})")
             await run.fence("deliver builder outcome")
@@ -3967,6 +4007,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         # PLAN-fea-3 cannot be planned on walls nobody measured: stop before meshing rather than
         # deliver a mesh whose walls were never held to the rule
         why = "the part's walls could not be measured, so the elements through them cannot be planned"
+        got = await solid_instead(ws, state, why=why, job_id=job_id, publish=publish, run=run,
+                                  source_path=source_path)
+        if got is not None:
+            return got
         _refuse(ws, cause=FailureCause.NOT_BUILT.value, text=why, reason=why)
         await run.fence("deliver builder outcome")
         outcome = run.outcome(produced_deliverable=False, failure_marker=BUILD_FAILED)
@@ -4727,7 +4771,7 @@ def driver_for(state):
     return FE.drive if mesh_as_of(state) == "solid" else drive
 
 
-__all__ = ["rate_on", "FILL_RATE_CPUS", "WHOLE_RUN_SPEEDUP", "speedup_on", "shell_run_limits", "shell_env", "FEA_USUAL_FILL_RATES", "kept_plans", "memory_measured", "size_choice", "MIXED_GATE", "SHELL_RUN_LIMIT_S", "mesh_as_of", "tell_mesh_as", "shell_pass", "connection_of", "element_target", "target_plan", "prepare_assembly", "restage_tied", "BYTES_PER_ELEMENT", "MESH_JOB_MEMORY_GIB", "limit_facts", "memory_elements", "FILL_RATES", "FLOOR_STEPS", "WORKSPACE_BYTES_PER_ELEMENT", "memory_need", "MESH_JOB_LIMIT_S", "VM_CEILING_S", "attempt_left_s", "ceiling_for", "planned_seconds", "choose_plan",
+__all__ = ["SOLID_INSTEAD", "solid_instead", "solid_instead_words", "rate_on", "FILL_RATE_CPUS", "WHOLE_RUN_SPEEDUP", "speedup_on", "shell_run_limits", "shell_env", "FEA_USUAL_FILL_RATES", "kept_plans", "memory_measured", "size_choice", "MIXED_GATE", "SHELL_RUN_LIMIT_S", "mesh_as_of", "tell_mesh_as", "shell_pass", "connection_of", "element_target", "target_plan", "prepare_assembly", "restage_tied", "BYTES_PER_ELEMENT", "MESH_JOB_MEMORY_GIB", "limit_facts", "memory_elements", "FILL_RATES", "FLOOR_STEPS", "WORKSPACE_BYTES_PER_ELEMENT", "memory_need", "MESH_JOB_LIMIT_S", "VM_CEILING_S", "attempt_left_s", "ceiling_for", "planned_seconds", "choose_plan",
            "complexity", "element_limit", "fill_rate", "watchdog_words", "BUILD_FAILED", "GUARD_TRIP", "NO_SOURCE", "QUALITY_GATE", "applies", "drive",
            "driver_for", "SOLIDIFY_LIMIT_S", "SOLIDIFY_RULE", "solidify_unfinished_words",
            "NOT_RUN", "NOT_RUN_GATE", "not_run", "not_run_words", "ladder_facts", "ladder_words", "make_plan", "measure_staged", "planned_work", "write_plan"]

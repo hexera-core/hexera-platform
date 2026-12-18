@@ -1795,12 +1795,13 @@ def _passages_offer(st: Mapping, engine: str, head: str, *, tried: set[str]) -> 
 
 
 def offer(state: Mapping, record: Mapping) -> dict | None:
-    """THE ONE THING TO OFFER when a run ends without a mesh, or None. In order: another engine
+    """THE ONE THING TO OFFER when a run ends without a mesh (None only for a stop no engine or setting changes, or a
+    user's dispute: their own words already say the way on). In order: another engine
     that delivers the approved mesh (it could not be switched to - it was the user's engine, or
     the attempts or the time ran out), the same engine with fewer layers, then another engine
     with the differences stated, then - when the only engines left would refuse the case's
-    separate passages - one file per passage or the same engine again. Never a switch the user
-    did not ask for. A stop that carries its own way forward (INT-tmp45: the user's to settle - the openings, a hole,
+    separate passages - one file per passage or the same engine again; last, what the user can
+    change (NODE-2). Never a switch the user did not ask for. A stop that carries its own way forward (INT-tmp45: the user's to settle - the openings, a hole,
     the part's CAD - which no engine changes) offers that way, before any engine."""
     failure = classify(state)
     if failure is None:
@@ -1876,7 +1877,12 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
                 "reply": "",
                 "text": (f"{who_can(flow, form, able=[], takers=other)} "
                          f"{way_on(flow, form, able=[], takers=other)}")}
-    return None
+    # NODE-2: EVERY ENGINE THAT TAKES THIS REQUEST WAS TRIED - the run still ends with a way on, never with nothing:
+    # what the user can change, said once (the next run is set up from the reply)
+    return {"kind": "change", "engine": "", "same_contract": False, "changes": [], "reply": "",
+            "text": (f"{head} No other engine takes this request as approved. To go on, say in this chat what to "
+                     "change - coarser sizes, fewer boundary layers, or a simpler setup - and the next run is "
+                     "set up from it.").strip()}
 
 
 def final_record(state: Mapping, *, succeeded: bool, system_failure: bool) -> dict:

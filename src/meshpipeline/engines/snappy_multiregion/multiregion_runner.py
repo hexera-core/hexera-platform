@@ -872,8 +872,9 @@ def configure_mesh(workspace, *, strategy: dict, wall_patch: str = "",
             (ws / "system" / "snappyHexMeshDict").unlink(missing_ok=True)
             return {"success": False, "code": "thermal_model_beyond_engine",
                     "error": thermal_plan.refusal,
-                    "next": ("STOP - no setting of this engine meshes this model faithfully within "
-                             "its limits. Do not retry; report this reason.")}
+                    "next": ("No setting of this engine meshes this model faithfully within its limits. "
+                             "Tell the user this reason with the way on it names (fewer regions, a coarser "
+                             "model, or another engine).")}
         region_refinement = {**region_refinement, **{
             d: lv for d, lv in thermal_plan.levels.items()
             if lv != [int(v) for v in (region_refinement.get(d) or surface_level)]}}

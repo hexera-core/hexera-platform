@@ -56,8 +56,8 @@ REFUSAL_GUIDANCE = (
     "same turn with the corrected payload, then tell the user in one sentence what you changed "
     "and why. If the USER declared it, do not change it: tell them plainly what the engine cannot "
     "do and what that means for them, propose the ONE revision that would pass (see "
-    "what_would_pass) and ask whether to apply it, so that 'ok' is a complete answer. Name no "
-    "engine other than the selected one; if they want alternatives they will ask."
+    "what_would_pass) and ask whether to apply it, so that 'ok' is a complete answer. If another "
+    "engine meshes the setup as the user declared it, name it as the other way on."
 )
 
 
