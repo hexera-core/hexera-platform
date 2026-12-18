@@ -379,9 +379,9 @@ INVENTORY: list[Group] = [
     Group("Product modes", vars=[
         EnvVar("DATA_COLLECTION_ENABLED", "false",
                help="Save redacted run data for training and corpus export. Opt-in (docs/compliance)."),
-        EnvVar("PUBLIC_TRACE_MODE", "raw",
+        EnvVar("PUBLIC_TRACE_MODE", "safe",
                help="Control technical details shown through the UI: safe or raw."),
-        EnvVar("ALLOW_PUBLIC_RAW_TRACE", "true",
+        EnvVar("ALLOW_PUBLIC_RAW_TRACE", "false",
                help="Required when PUBLIC_TRACE_MODE=raw to prevent accidental disclosure."),
     ]),
     Group("Optional: Langfuse tracing (leave blank to disable)", vars=[
@@ -719,11 +719,11 @@ INVENTORY: list[Group] = [
         EnvVar("SHELL_AI_FIX_MAX_CALLS", "60", kind="int", help="the most model calls one run's tidy may make (answers replayed from the decision record are free)"),
     ]),
 
-    Group("FEA local change", note="A change asked at marks on a delivered solid FEA mesh made there, on that mesh (engines/fea_local_rework.py, docs/RULES.md VER-mark24): only the marked area is re-meshed and every other element stays as it was. Off by default; off, every change re-meshes the whole part.", vars=[
+    Group("FEA local change", note="A change asked at marks on a delivered solid FEA mesh made there, on that mesh (engines/fea_local_rework.py, docs/RULES.md VER-mark24): only the marked area is re-meshed and every other element stays as it was. On by default; off, every change re-meshes the whole part.", vars=[
         EnvVar("FEA_REGION_OPT", "Relocate3D,,Netgen", exposure="internal", help="the gmsh optimisers, comma-separated, run in turn over a local re-mesh's new elements (engines/gmsh/fea_region_tools; an empty entry is gmsh's default); a lab knob"),
         EnvVar("FEA_REGION_TRACE", "", exposure="internal", help="any value: the local re-mesh's surface pass prints each round's steps to stderr (lab tracing)"),
         EnvVar("FEA_REGION_DEBUG", "", kind="path", exposure="internal", help="a file path: the local re-mesh's fill child saves its input surface there and prints gmsh's log (lab debugging)"),
-        EnvVar("FEA_LOCAL_REWORK", "off", help="off | on: a change run whose every note is a mark asking finer, coarser, a size or better shapes re-meshes only the marked area of the delivered solid mesh; anything else, or nothing made there, re-meshes the whole part as before"),
+        EnvVar("FEA_LOCAL_REWORK", "on", help="on (default) | off: a change run whose every note is a mark asking finer, coarser, a size or better shapes re-meshes only the marked area of the delivered solid mesh; anything else, or nothing made there, re-meshes the whole part as before"),
     ]),
 
     Group("Shell mark change", note="A change asked by marks on a finished shell mesh (engines/shell_mark.py, docs/RULES.md VER-shmark1..4). Off: every change meshes the part again, keeping the finished run's plan and sizing each mark from what stood there. On: a change whose every note is a mark asking finer, coarser, a size or better shapes is made on the finished mesh itself, only round the marks, everything else kept as it was.", vars=[

@@ -132,10 +132,18 @@ def test_only_safe_and_raw_are_disclosure_modes(monkeypatch, bad):
         load_product_modes()
 
 
+def test_the_shipped_trace_is_safe_and_raw_is_not_acknowledged(monkeypatch):
+    # D21, the owner's decision: an unconfigured deployment publishes activity without content.
+    for n in ("PUBLIC_TRACE_MODE", "ALLOW_PUBLIC_RAW_TRACE"):
+        monkeypatch.delenv(n, raising=False)
+    catalogue = {v.name: v.default for v in all_vars()}
+    assert (catalogue["PUBLIC_TRACE_MODE"], catalogue["ALLOW_PUBLIC_RAW_TRACE"]) == ("safe", "false")
+    assert load_product_modes().trace_disclosure is TraceDisclosure.SAFE
+
+
 def test_raw_disclosure_still_requires_the_acknowledgement(monkeypatch):
-    # Both switches default on, so the acknowledgement no longer guards the DEFAULT. It still
-    # guards the disagreement: a deployment that withdrew it and left the mode at raw is refused
-    # rather than quietly publishing content.
+    # Raw takes both switches: naming the mode alone, with the acknowledgement withdrawn, is refused
+    # rather than quietly publishing content. Both set, raw is reached.
     monkeypatch.setenv("PUBLIC_TRACE_MODE", "raw")
     monkeypatch.setenv("ALLOW_PUBLIC_RAW_TRACE", "false")
     with pytest.raises(ConfigurationError, match="ALLOW_PUBLIC_RAW_TRACE"):

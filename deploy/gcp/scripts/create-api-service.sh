@@ -318,6 +318,9 @@ fi
 [ -z "${FEA_LOCAL_REWORK:-}" ] || API_ENV_PAIRS+=("FEA_LOCAL_REWORK=${FEA_LOCAL_REWORK}")
 # ...and the shell local change (VER-shmark3/4), for a reply that may promise the rest only when it is used.
 [ -z "${SHELL_LOCAL_REWORK:-}" ] || API_ENV_PAIRS+=("SHELL_LOCAL_REWORK=${SHELL_LOCAL_REWORK}")
+# What the live page may show (D21). The API projects the trace it serves, so it is given both switches.
+[ -z "${PUBLIC_TRACE_MODE:-}" ] || API_ENV_PAIRS+=("PUBLIC_TRACE_MODE=${PUBLIC_TRACE_MODE}")
+[ -z "${ALLOW_PUBLIC_RAW_TRACE:-}" ] || API_ENV_PAIRS+=("ALLOW_PUBLIC_RAW_TRACE=${ALLOW_PUBLIC_RAW_TRACE}")
 # THE AI MODEL OF EVERY ROLE, only when stated - the same names the worker fleet is given
 # (create-worker-fleet.sh), from the workflow's <ROLE>_PROVIDER/_MODEL/_EFFORT_<SLUG> variables or
 # AI_MODEL_ALL_<SLUG> (resolve_ai_models, lib.sh). The API writes the chat (intake + chat writer) and
@@ -368,6 +371,8 @@ OPT_IN_DROPPABLE=()
 [ -n "${CAD_REPAIR_INVESTIGATION_TRACE:-}" ] || OPT_IN_DROPPABLE+=(CAD_REPAIR_INVESTIGATION_TRACE)
 [ -n "${FEA_LOCAL_REWORK:-}" ] || OPT_IN_DROPPABLE+=(FEA_LOCAL_REWORK)
 [ -n "${SHELL_LOCAL_REWORK:-}" ] || OPT_IN_DROPPABLE+=(SHELL_LOCAL_REWORK)
+[ -n "${PUBLIC_TRACE_MODE:-}" ] || OPT_IN_DROPPABLE+=(PUBLIC_TRACE_MODE)
+[ -n "${ALLOW_PUBLIC_RAW_TRACE:-}" ] || OPT_IN_DROPPABLE+=(ALLOW_PUBLIC_RAW_TRACE)
 # an AI model setting no longer stated goes back to the shipped route
 for _name in "${AI_MODEL_SETTINGS[@]}"; do
   [ -n "${!_name:-}" ] || OPT_IN_DROPPABLE+=("${_name}")
@@ -428,6 +433,14 @@ SECRET_BEARING=(POSTGRES_PASSWORD DATABASE_URL REDIS_PASSWORD MINIO_SECRET_KEY M
                 USER_TOKEN_SECRET LANGFUSE_SECRET_KEY TAVILY_API_KEY SENTRY_DSN
                 DEEPSEEK_API_KEY DEEPINFRA_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY
                 STRIPE_API_KEY STRIPE_WEBHOOK_SECRET ADMIN_API_KEY)
+# The behaviour flags (deploy/gcp/behaviour_flags.txt). Each is stated once, in the deploy, for the API and the
+# workers alike, so API_EXTRA_ENV may not state one a second time (D5).
+BEHAVIOUR_FLAGS=()
+while IFS= read -r _line; do
+  _line="${_line%%#*}"
+  _line="$(printf '%s' "${_line}" | tr -d '[:space:]')"
+  if [ -n "${_line}" ]; then BEHAVIOUR_FLAGS+=("${_line}"); fi
+done < "$(dirname "$0")/../behaviour_flags.txt"
 if [ -n "${API_EXTRA_ENV:-}" ]; then
   IFS='|' read -r -a _extra_pairs <<<"${API_EXTRA_ENV}"
   for pair in ${_extra_pairs[@]+"${_extra_pairs[@]}"}; do
@@ -448,6 +461,11 @@ if [ -n "${API_EXTRA_ENV:-}" ]; then
       [ "${name}" != "${_name}" ] || [ -z "${!_name:-}" ] || die "API_EXTRA_ENV sets ${name}, which this
    deployment also states as an AI model setting (${name}_<SLUG> or AI_MODEL_ALL_<SLUG>). State it once,
    in the per-role variable, so the API and the workers run the same model."
+    done
+    for _flag in "${BEHAVIOUR_FLAGS[@]}"; do
+      [ "${name}" != "${_flag}" ] || die "API_EXTRA_ENV sets ${name}, which is a behaviour flag
+   (deploy/gcp/behaviour_flags.txt). State it once, in the deploy's provision env or its per-slug variable,
+   so the API and the workers run the same value."
     done
     API_ENV_PAIRS+=("${pair}")
   done

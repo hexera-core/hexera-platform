@@ -131,18 +131,9 @@ on:
         required: false
         default: true
         type: boolean
-      # A MESH THAT SHOWS ITSELF WHILE IT BUILDS. Snappy's serial path publishes one decimated
-      # frame of the castellated mesh, which the viewer draws instead of holding the CAD part. It
-      # changes how snappy is invoked (the phase meshes are kept rather than overwritten), so tick
-      # `fleet` with it: the worker holds the decision and passes it to the mesher per execution.
-      # Off everywhere by default, including shared dev and production.
-      # NOT A TICK: the in-progress mesh frame is a repository variable, see
-      # MESH_PROGRESSIVE_SNAPSHOT_ENABLED in the provision job's env. It was a checkbox and is not
-      # one any more, for two reasons. The dispatch input budget is a hard ceiling that GitHub
-      # enforces by refusing the WHOLE workflow, naming neither the cap nor the field that
-      # breached it (tests/unit/deploy/test_personal_environments.py guards it); and a tick that
-      # cannot switch the feature on by itself is a lie told in a UI - a frame needs
-      # MESH_SNAPPY_RANKS=1 beside it, which is not a checkbox either.
+      # THE IN-PROGRESS MESH FRAME IS NOT A TICK. It is stated 'false' on every environment in the provision
+      # job's env (NODE-5): a mesh is shown only when it is done. The dispatch input budget is a hard ceiling
+      # that GitHub enforces by refusing the WHOLE workflow (tests/unit/deploy/test_personal_environments.py).
       # The review rides the cad_repair tick by default. Unticking THIS while cad_repair is ticked
       # leaves the review at its shipped default (off), so the loop repairs autonomously under its
       # caps - the posture a demonstration of the autonomous pass needs, and nothing else changes.
@@ -267,10 +258,7 @@ jobs:
       # `live` (see their branches below). The provision job derives every v3 repair posture from
       # this one value.
       crs_v3: ${{ steps.pick.outputs.crs_v3 }}
-      # THE IN-PROGRESS MESH FRAME: 'true' on shared dev and every personal environment, unstated
-      # on prod (its shipped default, off, stays in force) until it is cut there deliberately. The
-      # rank pin travels beside it because the feature is unreachable without both.
-      mesh_snapshots: ${{ steps.pick.outputs.mesh_snapshots }}
+      # The snappy rank pin. The in-progress mesh frame it once served is 'false' everywhere (provision env).
       mesh_snappy_ranks: ${{ steps.pick.outputs.mesh_snappy_ranks }}
       outreach_enabled: ${{ steps.pick.outputs.outreach_enabled }}
       outreach_worker_job: ${{ steps.pick.outputs.outreach_worker_job }}
@@ -612,12 +600,8 @@ jobs:
                 shadow|live) _crs_v3="${DISPATCH_CRS_V3}" ;;
               esac
               echo "crs_v3=${_crs_v3}"
-              # THE IN-PROGRESS MESH FRAME is OFF (2026-11-14, the founder): the viewer holds the part
-              # until the mesh is finished and checked, as FEA does, and snappyHexMesh runs on every
-              # core of the mesh job (rank count from its CPU quota). The frame only ever worked on a
-              # serial run, so having it on cost every dev mesh its parallel speed. A repository
-              # variable of either name still wins.
-              echo "mesh_snapshots=false"
+              # snappyHexMesh runs on every core of the mesh job (rank count from its CPU quota). The
+              # in-progress mesh frame is 'false' everywhere (the provision job's env).
               echo "mesh_snappy_ranks="
               # THE OBJECT STORE. Every field is pinned EXCEPT the access id, and the exception is
               # the point.
@@ -789,8 +773,7 @@ jobs:
               # Production states the same `live` (its target below). To turn shared dev off
               # again, revert this one line to `crs_v3=`.
               echo "crs_v3=live"
-              # the in-progress mesh frame is off here too, and snappyHexMesh runs on every core
-              echo "mesh_snapshots=false"
+              # snappyHexMesh runs on every core
               echo "mesh_snappy_ranks="
               # THE OBJECT STORE DEV ALREADY OWNS. Everything below RESTATES live configuration -
               # the bucket, the HMAC key and the secret container all exist and the worker fleet
@@ -1583,26 +1566,14 @@ jobs:
       # deploy, merge, tag or dispatch alike: a push carries no
       # inputs, and these settings are declarative, so anything short of keying on the target would
       # be dropped by the next merge. Personal environments keep the cad_repair tick, ON by default (NODE-5,
-      # 18 Dec: dev-areen ran with repair off because no input set it), and a v3 posture turns it on too - a crs_v3
-      # run with the master switch off repaired nothing. ALWAYS STATED: unticked is 'false', never empty.
-      CAD_REPAIR_ENABLED: ${{ (needs.target.outputs.deployment_id == 'prod' || needs.target.outputs.deployment_id == 'dev' || inputs.cad_repair || needs.target.outputs.crs_v3 != '') && 'true' || 'false' }}
-      # THE IN-PROGRESS MESH FRAME. A repository variable rather than a dispatch tick: the input
-      # budget is a hard ceiling GitHub enforces by refusing the whole workflow, and this feature
-      # needs TWO levers set together (MESH_SNAPPY_RANKS=1 beside it, or a frame is never read),
-      # which a single checkbox cannot honestly express. Empty means not stated, which leaves
-      # whatever the environment already carries, as every declarative flag here does.
-      #
-      # ON IN EVERY DEV ENVIRONMENT, unstated on prod, which is the posture every optional feature
-      # here takes while it is still being proven: shared dev and the personal environments run it
-      # so it is exercised, and production keeps its shipped default (off) until it is cut there
-      # deliberately. A repository variable of the same name still WINS, so an environment that
-      # wants it off - or prod, if it is ever turned on early - says so without editing this file.
-      MESH_PROGRESSIVE_SNAPSHOT_ENABLED: ${{ vars.MESH_PROGRESSIVE_SNAPSHOT_ENABLED || needs.target.outputs.mesh_snapshots || '' }}
-      # The rank pin that makes the frame reachable at all. Also a variable, for the same reason:
-      # it is only ever set beside the flag above, and forcing a mesh serial is a performance
-      # decision an environment makes once, not something to re-tick per deploy. Flagged in the
-      # spec: on Cloud Run the workspace lives in memory, so a serial snapshotting run there
-      # belongs on a small case or on the big-VM route.
+      # 18 Dec: dev-areen ran with repair off because no input set it). ALWAYS STATED: unticked is 'false', never
+      # empty.
+      CAD_REPAIR_ENABLED: ${{ (needs.target.outputs.deployment_id == 'prod' || needs.target.outputs.deployment_id == 'dev' || inputs.cad_repair) && 'true' || 'false' }}
+      # THE IN-PROGRESS MESH FRAME: 'false' on every environment, prod included (NODE-5, D20). Product rule: a mesh
+      # is shown only when it is done. Stated here, so no repository variable or saved worker.env decides it.
+      MESH_PROGRESSIVE_SNAPSHOT_ENABLED: "false"
+      # The snappy rank pin. A repository variable: forcing a mesh serial is a performance decision an
+      # environment makes once, not something to re-tick per deploy.
       MESH_SNAPPY_RANKS: ${{ vars.MESH_SNAPPY_RANKS || needs.target.outputs.mesh_snappy_ranks || '' }}
       # THE REVIEW IS STATED EITHER WAY once repair is on, and this is the one flag here that
       # cannot ride the "empty means not stated" convention. Unticking it is a POSITIVE choice -
@@ -1657,11 +1628,11 @@ jobs:
       # closed on a typo, a call that times out or returns nothing leaves the rule planner's choice
       # standing, and every directive still answers to the session caps and the progress rule.
       CAD_REPAIR_LLM_PLANNER: ${{ inputs.llm_planner != 'off' && inputs.llm_planner || (needs.target.outputs.deployment_id == 'prod' || needs.target.outputs.deployment_id == 'dev') && 'live' || '' }}
-      # THE SHELL AI FIX (AILOOP-11), per PERSONAL environment only and off unless stated: repository
-      # variables SHELL_AI_FIX_<SLUG> (on | off) and, to move its model, SHELL_FIXER_PROVIDER_<SLUG> /
-      # SHELL_FIXER_MODEL_<SLUG> / SHELL_FIXER_EFFORT_<SLUG>. Shared dev and prod (no slug) never read one.
-      # NODE-5: a slug with no variable states the shipped default, 'off', rather than nothing.
-      SHELL_AI_FIX: ${{ github.event.inputs.slug != '' && (vars[format('SHELL_AI_FIX_{0}', github.event.inputs.slug)] || 'off') || '' }}
+      # THE SHELL AI FIX (AILOOP-11): 'on' on every environment, a slug, shared dev and prod (owner decision D10,
+      # NODE-5). A personal environment may still override it with repository variable SHELL_AI_FIX_<SLUG>
+      # (on | off), and move its model with SHELL_FIXER_PROVIDER_<SLUG> / SHELL_FIXER_MODEL_<SLUG> /
+      # SHELL_FIXER_EFFORT_<SLUG>. Shared dev and prod (no slug) never read one.
+      SHELL_AI_FIX: ${{ github.event.inputs.slug != '' && vars[format('SHELL_AI_FIX_{0}', github.event.inputs.slug)] || 'on' }}
       SHELL_FIXER_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
       SHELL_FIXER_MODEL: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_MODEL_{0}', github.event.inputs.slug)] || '' }}
       SHELL_FIXER_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_EFFORT_{0}', github.event.inputs.slug)] || '' }}
@@ -1690,15 +1661,18 @@ jobs:
       PLANNER_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('PLANNER_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
       PLANNER_MODEL: ${{ github.event.inputs.slug != '' && vars[format('PLANNER_MODEL_{0}', github.event.inputs.slug)] || '' }}
       PLANNER_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('PLANNER_EFFORT_{0}', github.event.inputs.slug)] || '' }}
-      # THE FEA LOCAL CHANGE (VER-mark24), per PERSONAL environment only and off unless stated: repository variable
-      # FEA_LOCAL_REWORK_<SLUG> (on | off). The worker makes the change; the API's reply before the run says "the rest
-      # stays as it is" only when it is on. Shared dev and prod (no slug) never read one.
-      # NODE-5: a slug with no variable states the shipped default, 'off', rather than nothing.
-      FEA_LOCAL_REWORK: ${{ github.event.inputs.slug != '' && (vars[format('FEA_LOCAL_REWORK_{0}', github.event.inputs.slug)] || 'off') || '' }}
-      # THE SHELL LOCAL CHANGE (VER-shmark3), the same way: repository variable SHELL_LOCAL_REWORK_<SLUG> (on | off).
-      # The worker reads it and hands it to the shell run with the marks (the mesh machine carries no settings).
-      # NODE-5: a slug with no variable states the shipped default, 'on', rather than nothing.
-      SHELL_LOCAL_REWORK: ${{ github.event.inputs.slug != '' && (vars[format('SHELL_LOCAL_REWORK_{0}', github.event.inputs.slug)] || 'on') || '' }}
+      # THE FEA LOCAL CHANGE (VER-mark24): 'on' on every environment (NODE-5, D20). A personal environment may override
+      # it with repository variable FEA_LOCAL_REWORK_<SLUG> (on | off). The worker makes the change; the API's reply
+      # before the run says "the rest stays as it is" only when it is on.
+      FEA_LOCAL_REWORK: ${{ github.event.inputs.slug != '' && vars[format('FEA_LOCAL_REWORK_{0}', github.event.inputs.slug)] || 'on' }}
+      # THE SHELL LOCAL CHANGE (VER-shmark3), the same way: 'on' everywhere, repository variable
+      # SHELL_LOCAL_REWORK_<SLUG> (on | off) may override it on a slug. The worker reads it and hands it to the shell
+      # run with the marks (the mesh machine carries no settings).
+      SHELL_LOCAL_REWORK: ${{ github.event.inputs.slug != '' && vars[format('SHELL_LOCAL_REWORK_{0}', github.event.inputs.slug)] || 'on' }}
+      # WHAT THE LIVE PAGE MAY SHOW (owner decision D21): 'safe' and 'false' on every environment. Safe shows the
+      # activity without reasoning text, tool names, arguments or images. The API and the workers both get them.
+      PUBLIC_TRACE_MODE: "safe"
+      ALLOW_PUBLIC_RAW_TRACE: "false"
       # The Anthropic key's Secret Manager CONTAINER NAME (never a value), from the repository variable
       # ANTHROPIC_API_KEY_SECRET_<SLUG> - set only once the container holds a version, since a worker
       # named a secret it cannot read refuses to start. Personal environments only for now (prod's
@@ -1774,11 +1748,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # NO HIDDEN OFF-SWITCH (NODE-5): every behaviour flag in deploy/gcp/behaviour_flags.txt carries a value. A
-      # personal environment that leaves one empty stops here, naming it; shared dev and prod are only warned,
-      # because their values change by a person's decision, never by this check.
+      # NO HIDDEN OFF-SWITCH (NODE-5): every behaviour flag in deploy/gcp/behaviour_flags.txt carries a value on
+      # every environment. A deploy that leaves one empty stops here, naming it (D20).
       - name: Every behaviour flag is stated
-        run: bash deploy/gcp/scripts/check-behaviour-flags.sh "${{ github.event.inputs.slug != '' && 'true' || 'false' }}"
+        run: bash deploy/gcp/scripts/check-behaviour-flags.sh
 
       # envsubst (gettext-base) is a hard requirement of deploy.sh - it stops with one instruction
       # without it, three stages in. Installed up front so the run fails on the runner image, not
@@ -1819,6 +1792,14 @@ jobs:
       # changed what the deploy did. Thirteen seconds of `--help` ahead of a two-hour job.
       - name: The deploy's gcloud arguments still exist (devtools/quality/check_gcloud_flags.py)
         run: python3 devtools/quality/check_gcloud_flags.py
+
+      # THE API AND THE WORKERS RUN THE SAME FLAGS (D5). The API takes the stated values on every app deploy; the
+      # workers only when `fleet` is ticked. Without `fleet`, this reads the worker group's current template and
+      # fails, naming each flag whose value would differ. With `fleet` the workers roll onto the same values.
+      - name: The API and the workers state the same behaviour flags
+        env:
+          DEPLOY_COMPONENTS: ${{ needs.target.outputs.components }}
+        run: bash deploy/gcp/scripts/check-worker-flags-agree.sh
 
       # A PARTIAL ROLL, SAID OUT LOUD. `images` without `workers` (every merge to main, and a manual
       # app run without fleet) moves the API and the mesh job to this build and leaves the worker
