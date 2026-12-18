@@ -78,9 +78,13 @@ def test_thickness_paints_each_faces_wall_and_says_it(live):
     assert on["pressed"] is True and on["skinShown"] is False and on["marks"] == 1, on
     assert "Wall" in on["legend"] and "1.52 mm – 10 mm" in on["legend"], on
     assert "1 face: wall not measured" in on["legend"] and "Thinnest spots, from 1.2 mm" in on["legend"], on
-    # thin is the ramp's dark end, thick its light end; a face with no wall keeps the part's grey
+    # thin is the ramp's dark end, thick its light end; a face with no wall keeps the part's own colour (--part-body:
+    # olive grey since the 16 Dec refit, no longer a neutral grey)
     thin, thick, none = _h(live, "thickColour('Face_1')"), _h(live, "thickColour('Face_2')"), _h(live, "thickColour('Face_6')")
-    assert sum(thin) < sum(thick) and abs(none[0] - none[1]) < 8 and abs(none[1] - none[2]) < 12, (thin, thick, none)
+    part = live.evaluate("""(() => { const v = getComputedStyle(document.documentElement).getPropertyValue('--part-body').trim();
+      const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(v); return m ? m.slice(1).map((h) => parseInt(h, 16)) : v; })()""")
+    assert sum(thin) < sum(thick) and isinstance(part, list) and all(abs(a - b) <= 2 for a, b in zip(none, part)), \
+        (thin, thick, none, part)
 
     x, y = _h(live, "screenOf([0.06, 0.03, 0.1])")
     assert _h(live, f"thickLineAt({x}, {y})") == "1.52 mm wall, 1.2 mm at its thinnest spot"

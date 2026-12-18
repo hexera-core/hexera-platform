@@ -920,12 +920,14 @@ async function send() {
   await sendText(typed, { extra: chips.payload("chat") });
 }
 
-/* THE ONE SEND is ready when there are words, a picked face or an attached picture. */
+/* THE ONE SEND is ready when there are words, a picked face or an attached picture - a picture still going up too:
+   Send pressed then waits for it (send), as Enter does, so a picture sent on its own is never a click that does
+   nothing. */
 export function syncSend() {
   const btn = $("send-btn"), inp = $("chat-input");
   if (!btn || !inp || inp.disabled) return;
   const p = chips.payload("chat");
-  btn.disabled = !(inp.value.trim() || p.attachments.length || p.faces.length);
+  btn.disabled = !(inp.value.trim() || p.attachments.length || p.faces.length || chips.busy("chat"));
 }
 
 /* `extra`: what the message carries beside its words - the files attached and faces picked under the box
