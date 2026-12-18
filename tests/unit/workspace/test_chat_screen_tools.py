@@ -1,7 +1,7 @@
 # Responsibility: Verify Opus's screen tools (spec F2, F8): "show me the worst build" gives exactly one build card whose
 #   rows equal the ledger's facts and one view command; a card never carries a number missing from the record; show
 #   and plot refuse what the record does not hold; the numbers are said in the chat's words.
-# Boundaries: the seam and the ledger are stood in for (test_chat_fakes); no model, no store beyond the in-memory one.
+# Boundaries: the real seam with the in-memory ledger (test_chat_fakes); no model, no store beyond the in-memory one.
 from __future__ import annotations
 
 import re
@@ -150,6 +150,6 @@ def test_the_three_tools_are_the_leads_and_allowed_while_a_run_goes(screen):
     reg, _, _ = screen
     assert set(reg.tools) == {"show", "show_card", "plot"}
     for t in reg.tools.values():
-        assert t["roles"] == ("lead",) and "running" in t["lists"] and "talk" in t["lists"]
-    assert reg.prompts and "Opus" not in reg.prompts[0] or True
+        assert t["roles"] == frozenset({"lead"}) and "running" in t["lists"] and "talk" in t["lists"]
+    assert reg.prompts and reg.prompts[0].startswith("SHOWING THINGS")
     assert {"turn_context", "between_calls", "card_emitted", "turn_end"} <= set(reg.hooks)

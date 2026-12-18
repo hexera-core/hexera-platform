@@ -543,6 +543,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
                 running: bool = False, on_tool=None, into: str = "",
                 on_reply=None, purpose: str = "fea", on_live=None,
                 context: dict | None = None) -> tuple[str, str, dict | None, bool]:
+    from meshpipeline.application.build_ledger import read_builds
     from meshpipeline.application.engineer_part import talk_part
     from meshpipeline.engineer.ports import router_checker, router_engineer
     from meshpipeline.engineer.session import EngineerSession
@@ -556,15 +557,11 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
                               engineer=router_engineer(session_id, owner_id),
                               checker=router_checker(session_id, owner_id), final_check=check,
                               # (the workspace's tools and hooks know whose chat this is: engineer/ws_registry)
-                              **({"session_id": session_id} if _takes(EngineerSession, "session_id") else {}))
+                              session_id=session_id)
     session.on_tool = on_tool
     session.on_live = on_live
     # THE PART'S BUILDS (workspace A1): look_builds / look_build read the ledger's copy beside the record
-    try:
-        from meshpipeline.application.build_ledger import read_builds
-        session.builds_of = lambda: read_builds(session_id)
-    except ImportError:  # (before the workspace ledger lands)
-        pass
+    session.builds_of = lambda: read_builds(session_id)
     if on_reply is not None:
         # (the reply with what the plan card shows, as the turn's end would write it)
         session.on_reply = lambda text: on_reply(text, str(session.s.get("card_plan") or ""),
@@ -573,21 +570,12 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK
     # (the message's context: what the workspace's chip said it is about, kept in the turn as session.t["context"])
-    ctx = {"context": context} if context and _takes(session.talk, "context") else {}
+    ctx = {"context": context} if context else {}
     out = await session.talk(words, picks=_picks(faces, text), images=images, running=running, into=into, **ctx)
     session.save()
     reply = "\n\n".join(m for m in out.messages if m.strip())
     return (reply, str(session.s.get("card_plan") or ""), (session.midrun_note() if running else None),
             bool(session.s.get("plan_to_build")))
-
-
-def _takes(fn, name: str) -> bool:
-    """Whether `fn` takes keyword `name` (the workspace seam adds session_id and context to the engineer session)."""
-    import inspect
-    try:
-        return name in inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return False
 
 
 __all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "TALK_LIMIT_S", "applies", "ask", "collect", "keep_unasked", "offer_plan_again",

@@ -657,7 +657,7 @@ async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(own
         # ADDENDUM 1: an FEA solid's words at the plan step are the AI mesh engineer's to answer
         mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
                                      faces=faces, session=outcome.session, attachments=getattr(body, "attachments", None) or (),
-                                     context=body.context)
+                                     context=getattr(body, "context", None))
         if mine is not None:
             return mine
     if outcome.status is msg.MessageStatus.requirement:
@@ -669,7 +669,7 @@ async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(own
         # ONE VOICE: on an FEA solid the engineer answers while its run is going, from the record as it stands
         mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
                                      faces=faces, session=outcome.session, attachments=getattr(body, "attachments", None) or (),
-                                     job_id=outcome.job_id, context=body.context)
+                                     job_id=outcome.job_id, context=getattr(body, "context", None))
         if mine is not None:
             return mine
         reply = await _while_running_reply(session_repo, owner_id, session_id, organization_id,
@@ -706,7 +706,7 @@ async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(own
     # intake's change replies
     mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content, faces=faces,
                                  session=session, attachments=getattr(body, "attachments", None) or (),
-                                 context=body.context)
+                                 context=getattr(body, "context", None))
     if mine is not None:
         return mine
     previous_run = outcome.previous_run

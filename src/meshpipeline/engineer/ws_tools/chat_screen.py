@@ -48,9 +48,10 @@ OWN = ("seconds", "engine", "fails")
 def label(key: str) -> str:
     if key in LABELS:
         return LABELS[key][0]
-    words = key.removesuffix("_mm").removesuffix("_pct").replace("_est", " estimate").replace("y_plus", "y+")
-    words = words.replace("_", " ").strip()
-    return words if words.startswith("y+") else words[:1].upper() + words[1:]
+    name = key.removesuffix("_mm").removesuffix("_pct").replace("_est", " estimate").replace("y_plus", "y+")
+    name = name.replace("_", " ").strip()
+    # (a key that starts "y+" stays lower case: "y+ estimate")
+    return name if name[:2] == "y+" else name[:1].upper() + name[1:]
 
 
 def _unit(key: str) -> str:

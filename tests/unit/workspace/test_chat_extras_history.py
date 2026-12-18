@@ -1,7 +1,7 @@
 # Responsibility: Verify the chat history keeps what a reply carries (workspace-v1 8.8): each Opus message keeps its
 #   turn's steps, cards and answered question; each user message its context; cards shown outside a turn stay where
 #   they began; Stop between Opus calls ends only the turn it was asked for; the context reaches the turn's input.
-# Boundaries: the in-memory object store; the seam is stood in for (test_chat_fakes); no model.
+# Boundaries: the in-memory object store; the real seam with the in-memory ledger (test_chat_fakes); no model.
 from __future__ import annotations
 
 import pytest

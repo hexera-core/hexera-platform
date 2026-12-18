@@ -1,15 +1,16 @@
-# Responsibility: Stand in for the workspace seam (engineer/ws_registry, application/build_ledger) in package 02's unit
-#   tests until the seam lands, recording every push and hook they check; and the build records they read (the
-#   contract's example build 8.2, and more of the same part: one failing a check, one still building).
-# Boundaries: test doubles and data only (no test here); once the real seam is in, the doubles still record the pushes,
-#   so the tests check package 02's behaviour, not the seam's.
+# Responsibility: Put package 02's unit tests on the real workspace seam (engineer/ws_registry, and application/
+#   build_ledger with package 00's in-memory ledger), recording every card and view push they check; and the build
+#   records they read (the contract's example build 8.2, and more of the same part: one failing a check, one building).
+# Boundaries: test helpers and data only (no test here); the registry's state is put back after each test, and pushes
+#   stop at chat_push.publish_event (no socket).
 from __future__ import annotations
 
 import copy
 import importlib
 import sys
-import types
 from typing import Any
+
+from tests.unit.workspace.conftest import MemoryLedger
 
 B14 = {
     "number": 14, "id": "b_7f3a", "job_id": "1d2c", "parent": 9, "study_id": "st_41", "round": 2,
@@ -51,33 +52,50 @@ B15 = _b(15, status="building", status_words="Building", facts={}, checks=[], st
 
 BUILDS = [B6, B9, B14, B15]
 
+SCREEN = "meshpipeline.engineer.ws_tools.chat_screen"
+
+
+class OnePart(MemoryLedger):
+    """Package 00's in-memory ledger holding one part's builds, whatever session id a test reads them with."""
+
+    PART = "part"
+
+    def __init__(self, builds) -> None:
+        super().__init__()
+        self.rows[self.PART] = {b["number"]: copy.deepcopy(b) for b in builds}
+        self.top[self.PART] = max(self.rows[self.PART], default=0)
+
+    def list_builds(self, session_id: str, *, study_id: str | None = None):
+        return super().list_builds(self.PART, study_id=study_id)
+
+    def get_build(self, session_id: str, number: int):
+        return super().get_build(self.PART, number)
+
 
 class Registry:
-    """ws_registry's names (README 5.1), recording what package 02 registers and emits."""
+    """The real ws_registry read back for package 02: its tools, hooks and prompt, and every card and view pushed."""
 
-    def __init__(self):
-        self.tools: dict[str, dict[str, Any]] = {}
-        self.hooks: dict[str, list] = {}
-        self.prompts: list[str] = []
+    def __init__(self, wr):
+        self.wr = wr
         self.cards: list[tuple[str, dict]] = []
         self.views: list[tuple[str, dict]] = []
 
-    def tool(self, spec, *, lists=("talk",), roles=("lead",)):
-        def deco(fn):
-            self.tools[spec["function"]["name"]] = {"spec": spec, "fn": fn, "lists": lists, "roles": roles}
-            return fn
-        return deco
+    @property
+    def tools(self) -> dict[str, dict[str, Any]]:
+        return {n: {"spec": e.spec, "fn": e.handler, "lists": e.lists, "roles": e.roles}
+                for n, e in self.wr._tools.items() if e.module == SCREEN}
 
-    def prompt(self, text, *, roles=("lead",)):
-        self.prompts.append(text)
+    @property
+    def hooks(self) -> dict[str, list]:
+        return {name: [fn for m, _n, fn in sorted(held, key=lambda h: h[1]) if m == SCREEN]
+                for name, held in self.wr._hooks.items() if any(h[0] == SCREEN for h in held)}
 
-    def hook(self, name):
-        def deco(fn):
-            self.hooks.setdefault(name, []).append(fn)
-            return fn
-        return deco
+    @property
+    def prompts(self) -> list[str]:
+        return [t for m, _n, t, _r in self.wr._prompts if m == SCREEN]
 
     def run_hooks(self, name, *args):
+        """Package 02's own hooks of this point; one that raises gives None (the seam skips it)."""
         out = []
         for fn in self.hooks.get(name, []):
             try:
@@ -87,25 +105,16 @@ class Registry:
         return out
 
     def emit_card(self, session_id, card):
-        self.cards.append((session_id, card))
-        self.run_hooks("card_emitted", session_id, card)
+        self.wr.emit_card(session_id, card)
 
     def emit_view(self, session_id, show):
-        self.views.append((session_id, show))
-        self.run_hooks("view_emitted", session_id, show)
+        self.wr.emit_view(session_id, show)
 
-
-class Ledger:
-    """build_ledger's reads over a fixed list of builds."""
-
-    def __init__(self, builds=None):
-        self.builds = {b["number"]: b for b in (builds if builds is not None else BUILDS)}
-
-    def list_builds(self, session_id, *, study_id=None):
-        return [{k: v for k, v in b.items() if k not in ("steps", "tries", "pictures")} for b in self.builds.values()]
-
-    def get_build(self, session_id, number):
-        return self.builds.get(int(number))
+    def published(self, session_id, status, body):
+        if status == "card":
+            self.cards.append((session_id, body["card"]))
+        elif status == "view":
+            self.views.append((session_id, body["show"]))
 
 
 class Session:
@@ -115,20 +124,21 @@ class Session:
         self.session_id, self.role, self.t, self.brief = session_id, role, dict(t or {}), None
 
 
-def install(monkeypatch, builds=None) -> tuple[Registry, Ledger, types.ModuleType]:
-    """The registry and ledger doubles in place, and chat_screen loaded fresh against them."""
-    reg, led = Registry(), Ledger(builds)
-    fake = types.ModuleType("meshpipeline.engineer.ws_registry")
-    for name in ("tool", "prompt", "hook", "run_hooks", "emit_card", "emit_view"):
-        setattr(fake, name, getattr(reg, name))
-    monkeypatch.setitem(sys.modules, "meshpipeline.engineer.ws_registry", fake)
-    import meshpipeline.engineer as eng
-    monkeypatch.setattr(eng, "ws_registry", fake, raising=False)
-    lmod = types.ModuleType("meshpipeline.application.build_ledger")
-    lmod.list_builds, lmod.get_build = led.list_builds, led.get_build
-    monkeypatch.setitem(sys.modules, "meshpipeline.application.build_ledger", lmod)
-    import meshpipeline.application as app
-    monkeypatch.setattr(app, "build_ledger", lmod, raising=False)
-    monkeypatch.delitem(sys.modules, "meshpipeline.engineer.ws_tools.chat_screen", raising=False)
-    mod = importlib.import_module("meshpipeline.engineer.ws_tools.chat_screen")
+def install(monkeypatch, builds=None):
+    """The real registry (its state put back after the test), the in-memory ledger holding these builds, the pushes
+    recorded, and chat_screen loaded fresh against them. Returns (registry view, ledger, chat_screen)."""
+    from meshpipeline.application import build_ledger
+    from meshpipeline.contracts import chat_push
+    from meshpipeline.engineer import ws_registry as WR
+
+    monkeypatch.setattr(WR, "_tools", dict(WR._tools))
+    monkeypatch.setattr(WR, "_prompts", list(WR._prompts))
+    monkeypatch.setattr(WR, "_hooks", {k: list(v) for k, v in WR._hooks.items()})
+    monkeypatch.setattr(WR, "_loaded", set(WR._loaded))
+    reg = Registry(WR)
+    monkeypatch.setattr(chat_push, "publish_event", reg.published)
+    led = OnePart(builds if builds is not None else BUILDS)
+    monkeypatch.setattr(build_ledger, "_backend", led)
+    monkeypatch.delitem(sys.modules, SCREEN, raising=False)
+    mod = importlib.import_module(SCREEN)
     return reg, led, mod
