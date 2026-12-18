@@ -132,13 +132,16 @@ class HexCore(GmshCfd):
             return BuildResult(build_id=build_id, ok=False, seconds=round(time.monotonic() - t0, 1), engine=self.name,
                                applied=list(res.get("applied") or []), notes=list(res.get("notes") or []), error=why)
 
-        # LAD-cfd-tmp96: reworks run on their base build's mesh, every cell outside their areas kept; when the base
-        # cannot be reworked the part is meshed from the CAD as usual and each rework's row says why
+        # LAD-cfd-tmp96: reworks run on their base build's mesh, every cell outside their areas kept. A base that
+        # cannot be reworked stops this build with the reason and the ways on (NODE-2): a rework Opus asked for never
+        # turns quietly into a whole remesh from the CAD
         refused = rework_case(run_dir, out, controls) if any(c.get("op") == "rework" for c in controls) else None
         if refused:
-            job["rework_refused"] = refused
+            return BuildResult(build_id=build_id, ok=False, seconds=round(time.monotonic() - t0, 1), engine=self.name,
+                               applied=[{"id": c.get("id"), "op": "rework", "done": False, "note": refused}
+                                        for c in controls if c.get("op") == "rework"], notes=[], error=refused)
         write_json(out / "job.json", job)
-        if refused is None or refused:
+        if refused is None:
             code, _s, tail = run_child(self.module, ["plan", str(out / "job.json")], stall_s=stall_s,
                                        log=out / "plan.log", watch=out)
             res = _result(out)
@@ -170,7 +173,7 @@ class HexCore(GmshCfd):
 def rework_case(run_dir: Path, out: Path, controls: list[dict[str, Any]]) -> str:
     """A build that reworks areas of its base build's mesh: the base's case copied into this build with the reworks
     to run (engines/bodyfit/local_rework.REWORK_FILE, faces turned into points spread over them). '' when the case is
-    ready (the mesh machine runs the reworks, never a new mesh); else why not, and the part is meshed from the CAD."""
+    ready (the mesh machine runs the reworks, never a new mesh); else why not and the ways on - nothing is built."""
     import numpy as np
 
     from meshpipeline.engineer.routes.gmsh_fea import _plain
@@ -181,12 +184,15 @@ def rework_case(run_dir: Path, out: Path, controls: list[dict[str, Any]]) -> str
     try:
         base_job = json.loads((bdir / "job.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return f"there is no build {base} to rework, so the part was meshed from the CAD"
+        return (f"there is no build {base} to rework, so nothing was built. To go on: rework a build that exists, "
+                "or rebuild the whole part from the CAD without the rework")
     if _plain(base_job.get("controls") or []) != _plain(controls):
-        return (f"the commands changed since {base}, so the part was meshed again from the CAD; mark the area again "
-                "on this mesh to rework it")
+        return (f"the commands changed since {base}, so its mesh no longer matches them and nothing was built. To go "
+                f"on: rebuild the whole part with the new commands and rework that mesh, or remove the new commands "
+                f"and rework {base}")
     if not (bdir / "case" / "constant" / "polyMesh" / "owner").is_file() or not (bdir / "plan.json").is_file():
-        return f"{base} left no mesh to rework, so the part was meshed from the CAD"
+        return (f"{base} left no mesh to rework, so nothing was built. To go on: rework a build that has a mesh, "
+                "or rebuild the whole part from the CAD")
     ws = out / "case"
     shutil.rmtree(ws, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -465,9 +471,13 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
                      "moved, and cells past the limits rebuilt locally), so this asks nothing more of it", ok=False)
         elif op == "mesh_faces_as_one":
             faces = [str(f) for f in c.get("faces") or [] if str(f) in {x["id"] for x in scene["faces"]}]
-            plan.setdefault("_as_one", []).append({"id": cid, "faces": faces})
-            done(f"{', '.join(faces)} meshed as one surface on the wall (gmsh compound): no cells forced along the "
-                 "curves between them; the built wall says whether gmsh took it")
+            if len(faces) < 2:
+                done("not applied: fewer than two of those faces are on the part "
+                     f"({', '.join(faces) or 'none found'}), so there is nothing to mesh as one", ok=False)
+            else:
+                plan.setdefault("_as_one", []).append({"id": cid, "faces": faces})
+                done(f"{', '.join(faces)} asked to mesh as one surface on the wall (gmsh compound): no cells forced "
+                     "along the curves between them; the built wall confirms whether gmsh took it")
         elif op == "auto_refinement":
             if not c.get("on", True):
                 what = {str(k) for k in c.get("what") or ("curvature", "sharp_edges", "thin")}
@@ -1025,9 +1035,6 @@ def _plan(job: dict[str, Any]) -> None:
     scene = json.loads(scene_path.read_text(encoding="utf-8"))
     result: dict[str, Any] = {"ok": False, "planned": False, "engine": "bodyfit", "applied": [], "notes": [],
                               "error": ""}
-    if job.get("rework_refused"):
-        result["applied"] += [{"id": c.get("id"), "op": "rework", "done": False, "note": str(job["rework_refused"])}
-                              for c in controls if c.get("op") == "rework"]
     try:
         from meshpipeline.engines.bodyfit import plan as P
         from meshpipeline.engines.bodyfit.driver import GroundUnusable, plan_case
@@ -1639,6 +1646,13 @@ def _built_marks(ws: Path, plan: dict[str, Any], applied: list[dict[str, Any]],
         from meshpipeline.engines.bodyfit.runner import REPORT_FILE
         rep = json.loads((ws / REPORT_FILE).read_text())
     except (OSError, ValueError, ImportError):
+        # no wall report: a group of faces asked to mesh as one is not known to be one - never said as done
+        for mk in plan.get("marks") or []:
+            row = next((r for r in applied if str(r.get("id")) == str(mk.get("id"))), None)
+            if mk.get("what") == "as_one" and row is not None and row.get("done"):
+                row["done"] = False
+                row["note"] += (" - but the wall stage left no report, so it is not known that gmsh set them as one; "
+                                "take them as meshed as drawn")
         return
     found = {str(m.get("id")): m for m in _find(rep, "marks_found") or []}
     joined = {str(g.get("id")): g for g in _find(rep, "as_one") or []}
