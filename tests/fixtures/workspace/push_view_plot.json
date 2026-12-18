@@ -1,0 +1,4 @@
+{"status": "view",   "show": {"window": "plot", "builds": [5, 6, 7, 8],
+                              "plot": {"kind": "scatter", "x": "base_size_mm", "y": "worst_shape",
+                                       "colour_by": "growth", "lines_by": null, "builds": [5, 6, 7, 8],
+                                       "checks": true}}}

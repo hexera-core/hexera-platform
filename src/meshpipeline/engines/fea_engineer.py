@@ -700,7 +700,9 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
 
     session = EngineerSession(here, purpose=kind.purpose, routes={kind.route_name: route},
                               engineer=router_engineer(job_id, user), checker=router_checker(job_id, user),
-                              final_check=kind.final_check)
+                              final_check=kind.final_check, session_id=sid)
+    # (the job this run's builds belong to: the workspace's after_build hook reads it)
+    session.job_id = str(job_id or "")
     if read_again:
         session.s["scene_from"] = read_again
     words, picks = turn_input(state, list(session.s.get("said") or []))

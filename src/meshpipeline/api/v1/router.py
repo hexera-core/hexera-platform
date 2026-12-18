@@ -19,6 +19,7 @@ from meshpipeline.api.v1 import (
     stripe_webhook,
     upload,
     upload_direct,
+    workspace,
     ws,
 )
 
@@ -33,6 +34,8 @@ router.include_router(simulation.router, prefix="/simulation", tags=["simulation
 router.include_router(repair_review.router, prefix="/simulation", tags=["simulation"])
 router.include_router(ws.router,         prefix="/ws",         tags=["stream"])
 router.include_router(chat.router,       prefix="/chat",       tags=["chat"])
+# THE WORKSPACE (contract workspace-v1): every route module in api/v1/workspace/, with full paths, so no prefix here.
+router.include_router(workspace.router, tags=["workspace"])
 router.include_router(credits.router,    prefix="/credits",    tags=["credits"])
 router.include_router(organization.router, prefix="/organization", tags=["organization"])
 # THE DATA-SUBJECT ROUTES: export and erasure of the caller's own account (privacy_service).
