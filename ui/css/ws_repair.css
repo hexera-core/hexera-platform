@@ -24,3 +24,11 @@
 
 /* a repair that changed nothing: one plain line under the mesh's numbers */
 .v-bar .rp-repair{margin:8px 0 0;font:var(--fs-sm)/1.5 var(--sans);color:var(--text-muted)}
+
+/* THE MESH | REPAIR TABS BELONG TO THE WINDOW, NOT THE FRAME'S TOP ROW (01, 18 Dec: the row is crumbs left, window icons
+   right; tabs centred between them ran into a long part name at 2000 px). With the workspace frame on they are the
+   window's own first row, under the top row, their words in the open gap beside the chat. Without the frame (the plain
+   page) refit.css keeps them where they were. */
+#app.wb:not(.wb-collapsed):not(.intake)>#workbench.ws-on>.rr-tabs{margin-top:0;height:40px;
+  padding-left:calc(var(--chat-w) + 12px);background:none}
+#app.wb.wb-collapsed:not(.intake)>#workbench.ws-on>.rr-tabs{margin-top:0;height:40px;padding-left:12px;background:none}
