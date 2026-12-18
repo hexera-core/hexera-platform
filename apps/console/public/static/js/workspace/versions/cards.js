@@ -14,6 +14,8 @@ export function renderVersionCard(el, card, deps = {}) {
   const ref = card && card.ref;
   const f = cardFrame(el, "ws-version-card", (card && card.title) || "Save as version?");
   f.card.dataset.version = ref ?? "";
+  // a card drawn as "replaced" (one card waits: a newer one took its place) no longer waits: its line under the chat box goes too
+  if (card && card.state === "replaced") release(`version:${ref}`);
   const rows = card && Array.isArray(card.rows) ? card.rows : [];
   f.body.innerHTML = rows.length ? rowsHtml(rows) : `<div class="ws-quiet">Opus is writing the version.</div>`;
   let saved = false;
@@ -63,6 +65,8 @@ export function renderFamilyCard(el, card, deps = {}) {
   const ref = card && card.ref;
   const f = cardFrame(el, "ws-family-card", (card && card.title) || "Mesh family");
   f.card.dataset.study = ref ?? "";
+  // a card drawn as "replaced" (one card waits: a newer one took its place) no longer waits: its line under the chat box goes too
+  if (card && card.state === "replaced") release(`study:${ref}`);
   const rows = card && Array.isArray(card.rows) ? card.rows : [];
   f.body.innerHTML = rows.length ? rowsHtml(rows, 12) : `<div class="ws-quiet">Opus is choosing the three meshes.</div>`;
   const wantsProceed = Array.isArray(card && card.buttons) && card.buttons.includes("proceed");
