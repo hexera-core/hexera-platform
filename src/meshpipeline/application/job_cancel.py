@@ -60,6 +60,9 @@ async def cancel_job(job_id: uuid.UUID, *, owner_id: str, organization_id: str =
         row = await job_repo.lock_for_owner(db, job_id, owner_id, organization_id=organization_id)
         if row is None:
             return CancelOutcome(CancelResult.not_found, None)
+        # (the part this job belongs to, read now: the row is not read again after the commit)
+        _payload = getattr(row, "dispatch_payload", None)
+        part_id = str(_payload.get("session_id") or "") if isinstance(_payload, dict) else ""
         if row.status == JobStatus.cancelled:
             return CancelOutcome(CancelResult.already_cancelled, row.status, row.cancel_reason)
         if row.status in TERMINAL_STATES:
@@ -132,6 +135,9 @@ async def cancel_job(job_id: uuid.UUID, *, owner_id: str, organization_id: str =
     # and go into the next run - the same step every other ending takes (the stopped worker is fenced and says nothing)
     from meshpipeline.application.engineer_followup import after_run
     await after_run(str(row_id), db_factory=session_factory)
+    # THE WORKSPACE'S JOB END (engineer/ws_registry hook job_end): the build is recorded as stopped
+    from meshpipeline.engineer.ws_registry import job_ended
+    await job_ended(str(row_id), part_id)
     return CancelOutcome(CancelResult.cancelled, JobStatus.cancelled, reason or None)
 
 

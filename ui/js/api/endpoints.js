@@ -98,10 +98,12 @@ function storageRefusal(status) {
 
 /* WHAT A MESSAGE OR NOTE CARRIES BESIDE ITS WORDS (shell/chips.js payload): the ids of the files attached and the
    faces picked on the model, {id, label}. Sent only when there are some, so a plain message is as before. */
-function carried({ attachments = [], faces = [] } = {}) {
+function carried({ attachments = [], faces = [], context = null } = {}) {
   const out = {};
   if (attachments.length) out.attachments = attachments;
   if (faces.length) out.faces = faces.map((f) => ({ id: f.id, label: f.label || "" }));
+  // what the message is about ("About #7": contract workspace-v1 Context), sent only when the chip is set
+  if (context && Object.keys(context).length) out.context = context;
   return out;
 }
 

@@ -1,0 +1,395 @@
+# Responsibility: Verify the workspace UI seam (spec Part 5.2) in a real browser: the registry's names, a package
+#                 dropped in ui/js/workspace/ registering a window, a card and a Colour by row that each show, the
+#                 api/workspace.js functions answering from the contract's examples on ?mock=1, mock_push reaching
+#                 onPush, history cards and answers, the "About" context going with a message, and the shape heatmap
+#                 unchanged by a registered row.
+# Boundaries: the page is the shipped one; only ?mock=1 (the shipped mock layer) or a stood-in surface stands in for
+#             the server. The dummy package lives in a temporary folder removed after its test.
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from conftest import REPO, assert_clean
+
+pytestmark = pytest.mark.ui
+
+MOCK_DATA = REPO / "ui" / "js" / "api" / "mock_data"
+FIXTURES = REPO / "tests" / "fixtures" / "workspace"
+WORKSPACE_JS = REPO / "ui" / "js" / "workspace"
+DUMMY = "_seam_dummy"
+
+REGISTRY_NAMES = ["registerWindow", "openWindow", "registerCard", "registerSidePanel", "onPush", "onHistoryMessage",
+                  "onChoice", "setContext", "getContext", "onContext", "chat", "registerColourBy", "onViewer", "css",
+                  "currentPart"]
+CHAT_NAMES = ["send", "turnRunning", "onTurnState", "stopTurn", "interceptSend", "controlsHost"]
+API_NAMES = ["listBuilds", "getBuild", "buildSurface", "gridSurface", "buildOutputs", "fields", "series", "histogram",
+             "listStudies", "getStudy", "stopStudy", "listVersions", "getVersion", "versionDiff", "versionBundle",
+             "deleteVersion", "sendMessage", "stopTurn", "history"]
+
+
+def _fixture(name: str):
+    return json.loads((MOCK_DATA / f"{name}.json").read_text())
+
+
+def _mock(page, base_url):
+    page.open(f"{base_url}/ui?mock=1", ready="document.getElementById('stage').children.length > 0")
+    page.wait_for("(async () => { const m = await import('/static/js/api/mock_workspace.js'); await m.ready; "
+                  "return !!m.installed(); })()", timeout=30, what="the mock layer")
+    # the frame opens the demo part on its own: its conversation, build #14 in the viewer
+    page.wait_for("document.documentElement.dataset.wsDemo === 'ready'", timeout=90, what="the demo part")
+
+
+def _session(page):
+    """The demo part's conversation is this page's (as a reload of it would make it)."""
+    page.evaluate("""(async () => {
+      const { resumeSession } = await import('/static/js/shell/composer.js');
+      const { history } = await import('/static/js/api/workspace.js');
+      resumeSession('mock-wing', await history('mock-wing'), {watch: false});
+    })()""")
+    page.wait_for("!document.getElementById('chat-input').disabled", what="the chat box to open")
+
+
+# ---------------------------------------------------------------- the contract's examples
+
+
+def test_mock_data_is_the_contracts_examples():
+    names = sorted(p.stem for p in MOCK_DATA.glob("*.json"))
+    assert names, "ui/js/api/mock_data is empty"
+    if not FIXTURES.is_dir():
+        pytest.skip("tests/fixtures/workspace has not landed in this branch yet (A1's seam)")
+    want = sorted(p.stem for p in FIXTURES.glob("*.json"))
+    assert names == want, f"mock_data files {names} differ from the fixtures {want}"
+    for n in names:
+        assert json.loads((MOCK_DATA / f"{n}.json").read_text()) == json.loads((FIXTURES / f"{n}.json").read_text()), \
+            f"mock_data/{n}.json is not the fixture word for word"
+
+
+# ---------------------------------------------------------------- the registry
+
+
+def test_the_registry_has_every_name_of_the_seam(live):
+    got = live.evaluate(f"""(async () => {{
+      const r = await import('/static/js/workspace/registry.js');
+      const api = await import('/static/js/api/workspace.js');
+      const push = await import('/static/js/api/mock_push.js');
+      await import('/static/js/workspace/plugins.js');
+      return {{
+        missing: {json.dumps(REGISTRY_NAMES)}.filter((n) => !(n in r)),
+        chat: {json.dumps(CHAT_NAMES)}.filter((n) => typeof r.chat[n] !== 'function'),
+        api: {json.dumps(API_NAMES)}.filter((n) => typeof api[n] !== 'function'),
+        play: typeof push.play,
+        controls: !!r.chat.controlsHost() && r.chat.controlsHost().id,
+        part: r.currentPart(),
+      }};
+    }})()""")
+    assert got["missing"] == [], f"registry.js lacks {got['missing']}"
+    assert got["chat"] == [], f"registry.chat lacks {got['chat']}"
+    assert got["api"] == [], f"api/workspace.js lacks {got['api']}"
+    assert got["play"] == "function"
+    assert got["controls"] == "chat-controls"
+    assert got["part"] == {"sid": None, "build": None}
+    assert_clean(live, "the page with the workspace seam")
+
+
+# ---------------------------------------------------------------- a package dropped in
+
+
+DUMMY_INDEX = """
+import { registerWindow, registerCard, registerColourBy, registerSidePanel, onViewer, css } from "../registry.js";
+const seen = (globalThis.__dummy = { mounts: 0, shows: [], buttons: [], applied: 0, cleared: 0, viewers: 0 });
+registerWindow({ id: "plot", label: "Plot", icon: null, order: 40,
+  mount(el) { seen.mounts += 1; el.innerHTML = '<p class="dummy-win">Dummy plot window</p>'; },
+  show(args) { seen.shows.push(args); } });
+registerCard("dummy", {
+  render(el, card) { el.innerHTML = `<p class="dummy-card">${card.title}</p><button data-button="poke">Poke</button>`
+    + '<button data-button="show_in_viewer">Show</button>'; },
+  onButton(name, card) { seen.buttons.push([name, card.ref]); } });
+registerSidePanel("dummy", { when: () => true, mount(el) { el.textContent = "dummy facts"; } });
+registerColourBy({ key: "dummy_gap", label: "Dummy gap", family: "size",
+  available: (surf) => !!(surf && surf.patches && surf.patches.length),
+  apply(v) { seen.applied += 1; const rgb = new Uint8Array(v.faceCount * 3).fill(200); v.setFaceColours(rgb);
+    v.keyHost.innerHTML = '<b class="dummy-key">Dummy gap key</b>'; },
+  clear(v) { seen.cleared += 1; v.setFaceColours(null); } });
+onViewer(() => { seen.viewers += 1; });
+"""
+
+
+@pytest.fixture
+def dummy_package():
+    folder = WORKSPACE_JS / DUMMY
+    folder.mkdir(exist_ok=True)
+    (folder / "index.js").write_text(DUMMY_INDEX)
+    try:
+        yield DUMMY
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _open_mock_viewer(page, build: int = 14):
+    """Build #`build`'s viewer (the demo part already shows #14)."""
+    page.evaluate(f"""(async () => {{
+      if (document.getElementById('viewer-mockjob-{build}')) return;
+      const {{ openViewer }} = await import('/static/js/viewer/viewer.js');
+      const {{ Stage }} = await import('/static/js/render/stage.js');
+      const api = await import('/static/js/api/workspace.js');
+      await openViewer('mockjob-{build}', Stage.col(), {{ metrics: {{pass: true}}, sid: 'mock-wing', build: {build},
+        loadSurface: () => api.buildSurface('mock-wing', {build}) }});
+    }})()""", timeout=60)
+    page.wait_for(f"window._vdbg && window._vdbg['mockjob-{build}:heat']", timeout=90, what="the mock viewer")
+
+
+def test_a_package_dropped_in_registers_a_window_a_card_and_a_colour_by_row(page, base_url, dummy_package):
+    _mock(page, base_url)
+    loaded = page.evaluate(f"""(async () => {{
+      const p = await import('/static/js/workspace/plugins.js');
+      return await p.loadPackage('{dummy_package}');
+    }})()""")
+    assert loaded == dummy_package
+
+    # the window: openWindow mounts it once, shows it with its arguments, every time
+    _open_mock_viewer(page)
+    page.evaluate("(async () => { const r = await import('/static/js/workspace/registry.js'); "
+                  "r.openWindow('plot', {builds: [3, 5]}); r.openWindow('plot', {builds: [7]}); })()")
+    win = page.evaluate("""(() => {
+      const pane = document.querySelector('#workbench > .ws-pane[data-w="plot"]');
+      const v = document.querySelector('#workbench > .viewer');
+      return { shown: !!pane && !pane.hidden && pane.getBoundingClientRect().height > 100,
+               text: pane && pane.textContent, viewerHidden: !v || getComputedStyle(v).display === 'none',
+               seen: window.__dummy };
+    })()""")
+    assert win["shown"] and "Dummy plot window" in win["text"]
+    assert win["viewerHidden"], "the viewer still showed under the window"
+    assert win["seen"]["mounts"] == 1 and win["seen"]["shows"] == [{"builds": [3, 5]}, {"builds": [7]}]
+
+    # back to the viewer: a `view` push routes there and colours by the package's row
+    page.evaluate("(async () => { const r = await import('/static/js/workspace/registry.js'); "
+                  "r.emitPush({status: 'view', show: {window: 'viewer', builds: [14], colour_by: 'dummy_gap', "
+                  "range: [0, 1], parts: null, camera: null, step: null}}); })()")
+    page.wait_for("window.__dummy.applied === 1", what="the Colour by row to apply")
+    row = page.evaluate("""(() => {
+      const a = document.querySelector('#v-heatctl-mockjob-14 a[data-ext="dummy_gap"]');
+      const key = document.querySelector('#viewer-mockjob-14 .ws-key');
+      const menu = document.querySelector('#v-colour-mockjob-14 [data-ext="dummy_gap"]');
+      return { line: a && a.textContent, pressed: a && a.getAttribute('aria-pressed'), menu: !!menu,
+               key: key && key.textContent, keyShown: !!key && key.getBoundingClientRect().height > 0,
+               viewers: window.__dummy.viewers };
+    })()""")
+    assert row == {"line": "Dummy gap", "pressed": "true", "menu": True, "key": "Dummy gap key", "keyShown": True,
+                   "viewers": 1}
+    # a built-in measure picked after it clears the row first
+    page.evaluate("document.querySelector('#v-heatctl-mockjob-14 a[data-metric]').click()")
+    after = page.evaluate("({cleared: window.__dummy.cleared, key: document.querySelector('#viewer-mockjob-14 .ws-key').textContent,"
+                          " active: window._vdbg['mockjob-14:heat'].active()})")
+    assert after["cleared"] == 1 and after["key"] == "" and after["active"]
+
+    # the card: a pushed card of the package's kind is drawn by it, its buttons reach it, B1's own go to B1
+    page.evaluate("(async () => { const r = await import('/static/js/workspace/registry.js'); "
+                  "r.emitPush({status: 'card', card: {kind: 'dummy', ref: 9, title: 'Dummy card #9', rows: [], "
+                  "more: 0, buttons: []}}); })()")
+    page.wait_for("!!document.querySelector('.im-card .dummy-card')", what="the dummy card")
+    page.evaluate("document.querySelector('.im-card [data-button=poke]').click()")
+    assert page.evaluate("window.__dummy.buttons") == [["poke", 9]]
+    assert_clean(page, "a page with a package dropped in")
+
+
+# ---------------------------------------------------------------- the API on ?mock=1
+
+
+def test_every_api_function_answers_from_the_contracts_examples(page, base_url):
+    _mock(page, base_url)
+    got = page.evaluate("""(async () => {
+      const a = await import('/static/js/api/workspace.js');
+      const sid = 'mock-wing';
+      const builds = await a.listBuilds(sid), b14 = await a.getBuild(sid, 14);
+      const versions = await a.listVersions(sid), study = (await a.listStudies(sid)).studies[0];
+      const v = versions.versions.find((x) => x.number === '1.2'), v0 = versions.versions.find((x) => x.number === '1.1');
+      const keys = (o) => o ? Object.keys(o).sort() : null;
+      const surf = await a.buildSurface(sid, 14), grid = await a.gridSurface(sid, 14);
+      return {
+        builds: keys(builds), build0: keys(builds.builds.find((b) => b.number === 14)), build: keys(b14),
+        b14facts: b14.facts, b14steps: b14.steps, b14summary: b14.summary,
+        outputs: keys((await a.buildOutputs(sid, 14)).outputs[0]),
+        fields: keys((await a.fields(sid)).fields[0]),
+        fieldKeys: (await a.fields(sid)).fields.map((f) => f.key),
+        series: keys(await a.series(sid, {kind: 'scatter', x: 'base_size_mm', y: 'worst_shape', colour_by: 'growth',
+                                         lines_by: null, builds: [5, 6, 7, 8, 9, 10, 11, 12], checks: true})),
+        histogram: keys(await a.histogram(sid, 14, 'scaled_jacobian')),
+        studies: keys(await a.listStudies(sid)), study: keys(await a.getStudy(sid, study.id)),
+        round: keys(study.rounds[0]), worker: keys(study.rounds[0].workers[0]),
+        stop: await a.stopStudy(sid, study.id),
+        versions: keys(versions), version: keys(await a.getVersion(v.id)),
+        diff: keys(await a.versionDiff(v.id, v0.id)), bundle: keys(await a.versionBundle(v.id)),
+        surface: !!(surf && surf.patches && surf.patches.length), grid: !!(grid && grid.patches.length),
+        gridSmaller: grid.patches[0].face_count < surf.patches[0].face_count,
+        history: (await a.history(sid)).messages.filter((m) => m.cards).length,
+        sent: await a.sendMessage(sid, 'hello', {build: 14}),
+        sentContext: window.__wsMock.sent.at(-1).context,
+        stopTurn: await a.stopTurn(sid),
+        deleted: await a.deleteVersion(v0.id), afterDelete: (await a.listVersions(sid)).versions.length,
+        missing: await a.getBuild(sid, 999),
+      };
+    })()""", timeout=60)
+    k = lambda name: sorted(_fixture(name).keys())  # noqa: E731
+    assert got["builds"] == ["builds"]
+    assert got["build0"] == sorted(_fixture("builds")["builds"][0].keys())
+    assert got["build"] == k("build")
+    assert got["b14facts"] == _fixture("build")["facts"], "build #14 is the contract's own example"
+    assert got["b14steps"] == _fixture("build")["steps"] and got["b14summary"] == _fixture("build")["summary"]
+    assert got["outputs"] == k("output")
+    assert got["fields"] == sorted(_fixture("field")[0].keys()) or set(got["fields"]) >= {"key", "label", "unit", "kind"}
+    assert {f["key"] for f in _fixture("field")} <= set(got["fieldKeys"])
+    assert got["series"] == ["limits", "points", "spread"] or got["series"] == ["limits", "points"]
+    assert got["histogram"] == k("histogram")
+    assert got["studies"] == ["studies"] and got["study"] == k("study")
+    assert got["round"] == k("round") and got["worker"] == k("worker")
+    assert got["stop"] == {"ok": True}
+    assert got["versions"] == ["versions"] and got["version"] == k("version")
+    assert got["diff"] == k("version_diff") and got["bundle"] == ["bytes", "url"]
+    assert got["surface"] and got["grid"] and got["gridSmaller"]
+    assert got["history"] == 1
+    assert got["sent"] and got["sentContext"] == {"build": 14}
+    assert got["stopTurn"] == {"ok": True}
+    assert got["deleted"] == {"ok": True} and got["afterDelete"] == 2
+    assert got["missing"] is None, "a build the server does not have is null, not an error"
+    assert_clean(page, "the mock API")
+
+
+# ---------------------------------------------------------------- pushes, history, answers
+
+
+def test_mock_push_play_reaches_on_push_and_cards_land_in_the_chat(page, base_url):
+    _mock(page, base_url)
+    events = [_fixture("push_view"), _fixture("push_card"), _fixture("push_study"), _fixture("push_worker")]
+    got = page.evaluate(f"""(async () => {{
+      const r = await import('/static/js/workspace/registry.js');
+      const {{ play }} = await import('/static/js/api/mock_push.js');
+      await import('/static/js/workspace/plugins.js');
+      const heard = [];
+      for (const s of ['view', 'card', 'study', 'worker']) r.onPush(s, (m) => heard.push(m.status));
+      const n = await play({json.dumps(events)}, {{gapMs: 20}});
+      const card = [...document.querySelectorAll('.im-card[data-card-kind="build"]')].at(-1);
+      return {{ n, heard, title: card && card.querySelector('.wsc-title').textContent,
+               rows: card && [...card.querySelectorAll('.wsc-rows > div')].map((d) => d.textContent),
+               more: card && card.querySelector('.wsc-more').textContent,
+               buttons: card && [...card.querySelectorAll('[data-button]')].map((b) => b.textContent) }};
+    }})()""")
+    assert got["n"] == 4 and got["heard"] == ["view", "card", "study", "worker"]
+    assert got["title"] == "Build #14 · Passed"
+    assert got["rows"] == ["Cells3.4 M", "Worst shape0.23 (limit 0.10)"]
+    assert got["more"] == "6 more" and got["buttons"] == ["Open outputs", "Show in viewer"]
+    assert_clean(page, "the chat with a pushed card")
+
+
+def test_history_cards_and_answers_are_drawn_where_the_message_is(page, base_url):
+    _mock(page, base_url)
+    msg = {"role": "assistant", "content": "Here is #14.", **_fixture("history_message")}
+    got = page.evaluate(f"""(async () => {{
+      const r = await import('/static/js/workspace/registry.js');
+      const {{ Stage }} = await import('/static/js/render/stage.js');
+      const {{ intakeOrder }} = await import('/static/js/core/conversation.js');
+      const heard = [], choices = [];
+      r.onHistoryMessage((m, el) => heard.push([m.steps || null, el.classList.contains('im')]));
+      r.onChoice((c, el) => choices.push(c));
+      for (const it of intakeOrder([{{role: 'user', content: 'go'}}, {json.dumps(msg)}]))
+        Stage.chat(it.role, it.text, undefined, it.msg ? {{msg: it.msg}} : null);
+      Stage.chat('assistant', 'And a later line.');
+      const col = [...document.querySelectorAll('#cc > .im')].map((e) =>
+        e.classList.contains('im-card') ? 'card:' + e.dataset.cardRef : (e.classList.contains('user') ? 'user' : 'opus'));
+      return {{ heard, choices, col }};
+    }})()""")
+    assert got["heard"][0] == [_fixture("history_message")["steps"], True]
+    assert got["heard"][1] == [None, True]
+    assert got["choices"] == [_fixture("history_message")["answered"]]
+    assert got["col"][-4:] == ["user", "opus", "card:14", "opus"], f"strict time order broke: {got['col']}"
+    # a live pick says its question and answer too
+    picked = page.evaluate("""(async () => {
+      const r = await import('/static/js/workspace/registry.js');
+      const { Stage } = await import('/static/js/render/stage.js');
+      const out = [];
+      r.onChoice((c) => out.push(c));
+      Stage.chat('assistant', 'Aim for fewest cells or best shape?');
+      Stage.choices([{label: 'Fewest cells'}, {label: 'Best shape'}], () => {});
+      document.querySelectorAll('.qc-btn')[1].click();
+      return out;
+    })()""")
+    assert picked == [{"question": "Aim for fewest cells or best shape?", "choices": ["Fewest cells", "Best shape"],
+                       "answer": "Best shape"}]
+    assert_clean(page, "the chat with history cards")
+
+
+# ---------------------------------------------------------------- the chat: context, sends, intercepts, turn state
+
+
+def test_the_about_chip_goes_with_the_message_as_context(page, base_url):
+    _mock(page, base_url)
+    _session(page)
+    page.evaluate("(async () => { (await import('/static/js/workspace/registry.js')).setContext({build: 14, step: null}); })()")
+    chip = page.evaluate("""(() => { const h = document.querySelector('.box-about');
+      return { shown: !!h && !h.hidden && h.getBoundingClientRect().height > 0, text: h && h.textContent,
+               aboveBox: !!h && h.nextElementSibling && h.nextElementSibling.id === 'input-inner' }; })()""")
+    assert chip == {"shown": True, "text": "About #14✕", "aboveBox": True}
+    states = page.evaluate("""(async () => {
+      const r = await import('/static/js/workspace/registry.js');
+      window.__turns = []; r.chat.onTurnState((s) => window.__turns.push(s));
+      r.chat.interceptSend((t) => t === 'take this');
+      const inp = document.getElementById('chat-input');
+      inp.value = 'take this'; inp.dispatchEvent(new Event('input'));
+      document.getElementById('send-btn').click();
+      await new Promise((res) => setTimeout(res, 200));
+      const kept = window.__wsMock.sent.length;
+      inp.value = 'Mesh it finer at the flap.'; inp.dispatchEvent(new Event('input'));
+      document.getElementById('send-btn').click();
+      return kept;
+    })()""")
+    assert states == 0, "an intercepted message was sent"
+    page.wait_for("window.__wsMock.sent.length === 1 && window.__turns.at(-1) === 'idle'", what="the message to go")
+    sent = page.evaluate("window.__wsMock.sent[0]")
+    assert sent["content"] == "Mesh it finer at the flap." and sent["context"] == {"build": 14}
+    assert page.evaluate("window.__turns") == ["running", "idle"]
+    # a card's Proceed carries its own ref, not the chip's
+    page.evaluate("(async () => { const r = await import('/static/js/workspace/registry.js'); "
+                  "await import('/static/js/workspace/plugins.js'); "
+                  "r.cardButton('proceed', {kind: 'study', ref: 'st_41...'}); })()")
+    page.wait_for("window.__wsMock.sent.length === 2", what="Proceed to go")
+    assert page.evaluate("window.__wsMock.sent[1]") == {"session_id": "mock-wing", "content": "Proceed",
+                                                        "context": {"study": "st_41..."}}
+    # × clears the chip, and the next message carries no context
+    page.evaluate("document.querySelector('.box-about .box-chip-x').click()")
+    assert page.evaluate("document.querySelector('.box-about').hidden") is True
+    page.evaluate("(async () => { const inp = document.getElementById('chat-input'); await new Promise((r) => "
+                  "setTimeout(r, 300)); inp.value = 'Thanks'; inp.dispatchEvent(new Event('input')); "
+                  "document.getElementById('send-btn').click(); })()")
+    page.wait_for("window.__wsMock.sent.length === 3", what="the last message")
+    assert "context" not in page.evaluate("window.__wsMock.sent[2]")
+    assert_clean(page, "the chat with the About chip")
+
+
+# ---------------------------------------------------------------- the shape heatmap stays as it was
+
+
+def test_a_registered_row_leaves_the_shape_heatmap_pixel_identical(page, base_url, dummy_package):
+    """The same mesh coloured by the built-in measure, with and without a package's row registered: the picture of the
+    canvas, the colour key and the measure's card are byte-for-byte the same."""
+    shots = []
+    for with_row in (False, True):
+        _mock(page, base_url)
+        if with_row:
+            page.evaluate(f"(async () => (await import('/static/js/workspace/plugins.js')).loadPackage('{dummy_package}'))()")
+        _open_mock_viewer(page)
+        shots.append(page.evaluate("""(async () => {
+          const h = window._vdbg['mockjob-14:heat'];
+          const v = document.getElementById('viewer-mockjob-14');
+          h.set(h.metrics[0]);
+          await new Promise((r) => setTimeout(r, 400));
+          const s = await window._vdbg['mockjob-14:tools'].snapshot({bg: 'scene', scale: 1, png: true});
+          const key = v.querySelector('.v-legend.v-key:not(.ws-key)'), card = v.querySelector('.v-bar');
+          return { png: s.png, key: key && key.outerHTML,
+                   card: card && [...card.querySelectorAll('.v-hist, .v-areas, .qcard, .v-shape')].map((e) => e.outerHTML).join('') };
+        })()""", timeout=60))
+    a, b = shots
+    assert a["png"] and a["png"] == b["png"], "the heatmap picture changed with a registered row"
+    assert a["key"] and a["key"] == b["key"], "the colour key changed"
+    assert a["card"] == b["card"], "the measure's card changed"
