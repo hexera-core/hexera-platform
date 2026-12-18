@@ -514,7 +514,8 @@ async function bootDemo() {
   const part = await mockReady;
   if (!part) return;
   await until(() => $("cc") || ($("stage") && $("stage").children.length));
-  const h = await api.history(part.session);
+  // the stored conversation is drawn once every package is in, so its cards and step lines are theirs
+  const [h] = await Promise.all([api.history(part.session), import("../plugins.js").then((m) => m.loaded, () => [])]);
   if (!h) return;
   Stage.clearEmpty();
   for (const it of intakeOrder(h.messages)) Stage.chat(it.role, it.text, undefined, it.msg ? { msg: it.msg } : null);
