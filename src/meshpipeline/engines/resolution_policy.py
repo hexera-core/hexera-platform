@@ -188,8 +188,9 @@ def gate_cell_limit(ctx) -> tuple[bool, str]:
     mf = ctx.manifest_or_load() or {}
     n = _num(mf.get("cell_count"))
     q = mf.get("quality") if isinstance(mf.get("quality"), Mapping) else {}
-    if isinstance(q.get("fea"), Mapping) and q["fea"].get("plan"):
-        # AN FEA PLAN'S MESH has its own element limit, planned and machine-sized before meshing (PLAN-fea-8, RUN-19):
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    if is_fea_mesh(q):
+        # AN FEA MESH (NODE-4: by purpose, whichever route built it) has its own element limit, planned and machine-sized before meshing (PLAN-fea-8, RUN-19):
         # the flow route's one-job cell limit is not its rule (a 14 M-element FEA mesh was told "14.1 M cells" and
         # the flow route's 8 M note)
         return True, ""

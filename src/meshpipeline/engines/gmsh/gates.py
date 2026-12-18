@@ -104,8 +104,8 @@ def _gate_resolution_floor(ctx: GateCtx) -> tuple[bool, str]:
     # AN FEA PLAN'S MESH (engines/fea_*.py): the solid's own rule is judged - at least
     # FEA_WALL_FLOOR elements through every wall (PLAN-fea-3), measured on the mesh - not a flow
     # cross-section's count across the narrowest box side
-    fea = q.get("fea") or {}
-    if fea.get("plan"):
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    if is_fea_mesh(q):   # NODE-4: every FEA mesh, whichever route built it
         # A VALID MESH IS THE ONLY BLOCKER (Areen, 21 Oct): the elements through each wall are a note
         # on the delivery (engines/fea_results, the VER-2 rows), never a failure
         return True, ""

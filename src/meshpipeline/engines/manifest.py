@@ -220,11 +220,12 @@ def write_manifest(workspace, *, patch_types: dict, patch_entities: dict,
     # curated citation - so the reviewer/intake can JUSTIFY quality to the
     # user instead of asserting it. Build-time-only keys (rc/timed_out) are absent
     # at manifest time and show as not-evaluated; the build judge already gated them.
-    from meshpipeline.engines.quality_criteria import evaluate as _qc_evaluate
-    from meshpipeline.engines.quality_criteria import measurements_from_manifest
     # CFDREQ-6: on a flow mesh, the user's requirements from their notes, asked against delivered (the result's rows
     # and the verdict's read them). No reading in the workspace: the quality record is exactly what it was
-    if not (isinstance(quality.get("fea"), dict) and quality["fea"].get("plan")):
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    from meshpipeline.engines.quality_criteria import evaluate as _qc_evaluate
+    from meshpipeline.engines.quality_criteria import measurements_from_manifest
+    if not is_fea_mesh(quality):   # NODE-4: by purpose, never by which route built the mesh
         from meshpipeline.engines.cfd_requirements import attach as _asked
         quality = _asked(ws, quality, mesh_mode)
         # VER-26: how evenly the cell size changes, measured on the delivered polyMesh for every flow mesher (a ground
