@@ -189,15 +189,16 @@ async def test_exhausted_attempts_is_deterministic_failure(monkeypatch):
 
 # 4. a malformed reviewer verdict can never become a PASS
 
-async def test_malformed_reviewer_verdict_cannot_become_success(monkeypatch):
-    # A verdict string that CONTAINS "PASS" and success words but is not the exact token.
+async def test_a_malformed_reviewer_verdict_decides_nothing_and_its_words_never_reach_the_user(monkeypatch):
+    # A verdict string that CONTAINS "PASS" and success words but is not the exact token. The measured limits decide
+    # the run (D7, VER-4): the review's verdict, well formed or not, neither passes nor fails a validated mesh, and
+    # the model's own words never reach the closing message.
     rec, result, closing = await _run(monkeypatch, _state(
         reviewer_verdict="PASS - looks great, your download is ready!", executor_success=True))
-    assert result["status"] == "failed"
-    fr = rec.repo.final_result
-    _assert_not_a_success(closing, fr)
+    _, plain, plain_closing = await _run(monkeypatch, _state(reviewer_verdict="PASS", executor_success=True))
+    assert result["status"] == plain["status"] == "succeeded"
     assert "download is ready" not in closing      # the model's words never reach the user
-    assert fr["reviewer_verdict"] != "passed"
+    assert rec.repo.final_result["reviewer_verdict"] != "PASS - looks great, your download is ready!"
 
 
 # 5. the executed engine is the only engine named; nothing else reaches the verdict
