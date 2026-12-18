@@ -226,8 +226,10 @@ class Page:
             # used to outlast this whole 20 s wait, so a single dropped reply read as "the page
             # never became ready". A dropped poll costs a retry, not the wait; the page is still
             # judged only by the expression, and the deadline still ends in the diagnosis below.
+            # The expression is awaited: one that gives a promise (an async check) is judged by what it settles to,
+            # not by the promise, which is always truthy.
             try:
-                last = self.evaluate(f"(() => {{ try {{ return !!({expression}); }} "
+                last = self.evaluate(f"(async () => {{ try {{ return !!(await ({expression})); }} "
                                      f"catch (e) {{ return false; }} }})()",
                                      timeout=min(5.0, max(0.5, deadline - time.time())))
             except BrowserError as exc:
