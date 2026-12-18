@@ -146,7 +146,7 @@ HARNESS = r"""
   const { twoRoundStudy } = await import('/static/js/workspace/studies/mock_events.js');
   waiting._reset();
   T.twoRoundStudy = twoRoundStudy;
-  T.studiesApi = installStudies(reg, T.api, { roundWaitMs: -1 });   // ours at once, as if the lead sent none
+  T.studiesApi = installStudies(reg, T.api);
   T.versionsApi = installVersions(reg, T.api, { download: (u) => T.downloads.push(u) });
   await T.settle();
   return true;
@@ -387,6 +387,53 @@ def test_the_leads_round_cards_and_ours_show_each_round_once(live):
     # round 1: the lead's card came first, ours never drawn; round 2: ours came first, the lead's is the hidden twin
     assert got["order"] == ["msg:Find the best shape under 20 M", "start", "round 1", "round 2", "end"], got
     assert got["rounds"] == 2 and got["twins"] == 1, got
+
+
+def test_the_leads_round_card_3_s_late_updates_ours_in_place(live):
+    setup(live)
+    got = live.evaluate("""(async () => {
+      const T = window.__T, ev = T.twoRoundStudy();
+      await T.play(ev.slice(0, 3)); await T.settle();          // the start card, then round 1 begins
+      const ours = document.querySelector('.ws-swarm-card[data-round="1"]').closest('.im');
+      const at = [...document.querySelectorAll('#t-cc > .im')].indexOf(ours);
+      await T.play(ev.slice(3, 8)); await T.settle();
+      await new Promise(r => setTimeout(r, 3000));             // the lead's card for round 1, 3 s late
+      T.push({ status: 'card', card: { kind: 'study', ref: 'st_41a', round: 1, title: 'Round 1' } });
+      await T.play(ev.slice(8, 11)); await T.settle();
+      const shown = [...document.querySelectorAll('#t-cc > .im:not([data-twin]) .ws-swarm-card[data-round="1"]')];
+      return { shown: shown.length, same: shown[0] && shown[0].closest('.im') === ours,
+               at: [...document.querySelectorAll('#t-cc > .im')].indexOf(ours) === at,
+               rows: [...ours.querySelectorAll('.ws-sw-row')].map(r => r.querySelector('.ws-sw-main').innerText.replace(/\\s+/g, ' ').trim()) };
+    })()""")
+    assert got["shown"] == 1 and got["same"] and got["at"], got
+    # later worker pushes still reach the one card
+    assert got["rows"][0] == "#9 Passed 3.4 M · worst shape 0.21 · y+ estimate 0.9", got
+
+
+def test_the_leads_round_card_first_and_ours_never_drawn(live):
+    setup(live)
+    got = live.evaluate("""(async () => {
+      const T = window.__T, ev = T.twoRoundStudy();
+      await T.play(ev.slice(0, 2)); await T.settle();
+      T.push({ status: 'card', card: { kind: 'study', ref: 'st_41a', round: 1, title: 'Round 1' } });
+      await T.play(ev.slice(2, 11)); await T.settle();
+      return { cards: document.querySelectorAll('#t-cc .ws-swarm-card[data-round="1"]').length,
+               twins: document.querySelectorAll('#t-cc > [data-twin]').length,
+               head: document.querySelector('.ws-swarm-card[data-round="1"] .sv-card-t').textContent };
+    })()""")
+    assert got["cards"] == 1 and got["twins"] == 0, got
+    assert got["head"] == "Study · Best shape under 20 M · round 1 · 4 workers", got
+
+
+def test_a_study_with_no_card_in_this_chat_draws_no_round_card_of_its_own(live):
+    # a study first met mid-way (another page, a reconnect): its round cards come from the lead and the history
+    setup(live)
+    got = live.evaluate("""(async () => {
+      const T = window.__T, ev = T.twoRoundStudy();
+      await T.play(ev.slice(2, 13)); await T.settle();
+      return document.querySelectorAll('#t-cc .ws-swarm-card').length;
+    })()""")
+    assert got == 0, got
 
 
 def test_a_reload_puts_the_leads_round_cards_where_the_history_has_them(live):
