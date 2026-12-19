@@ -105,9 +105,11 @@ def test_a_flow_mesh_is_never_read_as_fea():
     assert not is_fea_mesh({"quality_bar": "cfd", "fea": {"made_by": "engineer"}})
     assert not is_fea_mesh({"max_non_ortho": 60.0})
     assert not is_fea_mesh(None)
-    # and keeps its own gate: the flow floor is commit 2's (CFD caveats), unchanged here
+    # NODE-1 (commit 2): a flow mesh's shape floor is a note too - said, never gated
     rows = vl.gating_rows("gmsh", {"quality": {"quality_bar": "cfd", "elements_under_floor": 3}})
-    assert any(r["key"] == "elements_under_floor" for r in rows)
+    assert not any(r["key"] == "elements_under_floor" for r in rows)
+    notes = vl.demoted_rows("gmsh", {"quality": {"quality_bar": "cfd", "elements_under_floor": 3}})
+    assert any(r["key"] == "elements_under_floor" and r["measured"] == 3 for r in notes)
 
 
 def test_an_engineer_fea_mesh_gets_no_unmeasured_plan_rows():

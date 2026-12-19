@@ -174,8 +174,13 @@ def test_the_cfd_non_orthogonality_row_never_gates_an_fea_mesh():
 
     keys = {r["key"] for r in vl.gating_rows("gmsh", _fea_manifest(max_non_ortho=89.0))}
     assert "max_non_ortho" not in keys and "fatal" in keys
-    flow = {r["key"] for r in vl.gating_rows("gmsh", {"quality": {"max_non_ortho": 89.0, "fatal": []}})}
-    assert "max_non_ortho" in flow
+    # NODE-1: on a flow mesh the engine's own bar is a note; past the solver's hard bar it is validity
+    flow_q = {"quality": {"max_non_ortho": 89.0, "fatal": []}}
+    assert "max_non_ortho" not in {r["key"] for r in vl.gating_rows("gmsh", flow_q)}
+    assert "max_non_ortho" in {r["key"] for r in vl.demoted_rows("gmsh", flow_q)}
+    (hard,) = [r for r in vl.gating_rows("gmsh", flow_q) if r["key"] == "solver_safe_non_ortho"]
+    assert hard["limit"] == 85.0 and hard["measured"] == 89.0
+    assert "solver_safe_non_ortho" not in keys
 
 
 def test_a_mesh_the_limits_refuse_is_told_as_the_check_it_failed():

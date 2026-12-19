@@ -171,7 +171,8 @@ def test_a_port_area_concern_names_the_opening_and_both_areas():
     c = lad.deliverable_refusal("port_areas", {}, facts)
     assert c is not None
     assert "'outlet'" in c["words"] and "3,100 mm2" in c["words"] and "1,200 mm2" in c["words"]
-    assert lad.deliverable_refusal("port_areas", {}, {}) is None
+    # NODE-1: with no misses recorded the refusal still keeps the valid mesh, in plain words
+    assert lad.deliverable_refusal("port_areas", {}, {})["rule"] == lad.RULE_VALID_IS_DELIVERED
 
 
 def test_plain_skew_inside_the_solver_limit_is_deliverable_and_nothing_else_is():
@@ -179,10 +180,13 @@ def test_plain_skew_inside_the_solver_limit_is_deliverable_and_nothing_else_is()
     q = {"max_non_ortho": 72.0, "skew_fraction": 0.002}
     c = lad.deliverable_refusal("quality_floor", q, skew)
     assert c is not None and "72 degrees" in c["words"] and "correctors" in c["way_on"]
-    # LAD-cfd-11: past the solver's hard bar a valid mesh is still the last resort (pinned below)
-    assert lad.deliverable_refusal("quality_floor", {**q, "max_non_ortho": None}, skew) is None
-    for key in ("wall_faces", "rc", "timed_out", "layer_coverage_pct"):
+    # LAD-cfd-11: past the solver's hard bar a flow mesh is solver-unsafe and refused (pinned below)
+    # NODE-1: with no non-orthogonality measured, the skew share is said with its number - never a drop
+    assert "0.002" in lad.deliverable_refusal("quality_floor", {**q, "max_non_ortho": None}, skew)["words"]
+    for key in ("wall_faces", "rc", "timed_out"):       # validity rows still refuse
         assert lad.deliverable_refusal("quality_floor", q, {"checks": [{"key": key}]}) is None
+    # NODE-1: layer cover is a caveat on a valid mesh
+    assert lad.deliverable_refusal("quality_floor", q, {"checks": [{"key": "layer_coverage_pct"}]}) is not None
     # hard validity: broken cells are refused as today
     assert lad.deliverable_refusal("quality_floor", q, {"fatal": ["negative volume cells"]}) is None
     assert lad.deliverable_refusal("cad_fidelity", {"fatal": ["x"], "cad_fidelity": _fidelity()},
@@ -195,9 +199,12 @@ def test_a_trial_solve_concern_says_what_the_trial_found():
     assert c is not None and "did not converge" in c["words"] and "500 iterations" in c["words"]
 
 
-def test_a_gate_outside_the_set_is_never_delivered():
-    for gate in ("patch_contract", "boundary_types", "manifest_valid", "cell_limit"):
+def test_only_a_validity_gate_or_an_unlisted_group_is_never_delivered():
+    # NODE-1: the allow-list is gone - a validity rail, or a group check that cannot show nothing is missing, refuses
+    for gate in ("patch_contract", "manifest_valid", "true_size"):
         assert lad.deliverable_refusal(gate, {}, {"misses": [{"name": "x"}]}) is None
+    for gate in ("boundary_types", "cell_limit"):
+        assert lad.deliverable_refusal(gate, {}, {"misses": [{"name": "x"}]}) is not None
 
 
 # the best by the measured limits, not the last
@@ -439,19 +446,22 @@ def test_an_opening_the_mesh_lost_reaches_the_next_plan(tmp_path):
     assert missed_ports(tmp_path) == set(), "a renamed patch is the contract's, not an opening the mesher lost"
 
 
-# LAD-cfd-11: a checkMesh-valid mesh past the solver's hard non-orthogonality is the last resort, never nothing
+# LAD-cfd-11: a flow mesh past the solver's hard non-orthogonality is solver-unsafe - refused, never delivered
 
 def _past(n: float) -> dict:
     return {"checks": [{"key": "max_non_ortho", "measured": n, "op": "<=", "threshold": 85.0}]}
 
 
-def test_a_valid_mesh_past_the_hard_bar_is_kept_with_its_number_and_the_way_on():
-    c = lad.deliverable_refusal("quality_floor", {"max_non_ortho": 86.56}, _past(86.56))
-    assert c is not None and c["kind"] == lad.GATE_CONCERN and c["past_hard_non_ortho"] == 86.56
-    assert "86.6 degrees" in c["words"] and "85 degrees" in c["words"] and "correctors" in c["way_on"]
-    # broken cells stay refused, past the bar or not
-    assert lad.deliverable_refusal("quality_floor", {"max_non_ortho": 86.5}, {**_past(86.5), "fatal": ["x"]}) is None
-    assert lad.deliverable_refusal("quality_floor", {"max_non_ortho": 86.5, "fatal": ["x"]}, _past(86.5)) is None
+def test_a_flow_mesh_past_the_hard_bar_is_refused_as_solver_unsafe():
+    assert lad.deliverable_refusal("quality_floor", {"max_non_ortho": 86.56}, _past(86.56)) is None
+    assert lad.solver_unsafe({"max_non_ortho": 86.56}, {}) == 86.56
+    # whichever gate refused it, on the mesh's own number
+    assert lad.deliverable_refusal("port_areas", {"max_non_ortho": 86.56}, {}) is None
+    # high but solver-safe is a caveat on a delivered mesh
+    c = lad.deliverable_refusal("quality_floor", {"max_non_ortho": 84.9}, _past(84.9))
+    assert c is not None and c["kind"] == lad.GATE_CONCERN
+    # NODE-4: an FEA mesh is never judged on a CFD measure
+    assert lad.solver_unsafe({"quality_bar": "fea", "max_non_ortho": 86.56}, _past(86.56)) is None
 
 
 def test_past_the_hard_bar_only_an_engine_with_a_lever_retries():
@@ -483,21 +493,6 @@ def test_vmtk_past_the_hard_bar_moves_the_run_to_the_next_engine_at_once():
     assert route_after_executor(s) == "node_classifier"
 
 
-def test_a_mesh_past_the_hard_bar_ranks_under_every_mesh_inside_it(tmp_path):
-    # nearer its own bar and better layered, but past 85: the one inside 85 is delivered, in either order
-    past = _refused(tmp_path, "attempt_1", 1, "vmtk", ratio=0.59, coverage=99.0, non_ortho=86.5)
-    inside = _refused(tmp_path, "attempt_2", 2, "cfmesh", ratio=0.2, coverage=40.0, non_ortho=79.0)
-    assert rp.deliverable_sound({"sound_attempts": [past, inside]})["workspace"] == inside["workspace"]
-    assert rp.deliverable_sound({"sound_attempts": [inside, past]})["workspace"] == inside["workspace"]
-    # ...and another gate's refusal inside 85 beats it too
-    fid = {"attempt": 3, "workspace": _sound_ws(tmp_path, "attempt_3", {"max_non_ortho": 70.0}), "engine": "snappy",
-           "requirement_caveats": [], "refused": "cad_fidelity", "refused_distance": 0.3}
-    past_q = {**past, "refused": "quality_floor", "refused_distance": 86.5}
-    assert rp.deliverable_sound({"sound_attempts": [fid, past_q]})["workspace"] == fid["workspace"]
-    # alone, it is delivered: never nothing
-    assert rp.deliverable_sound({"sound_attempts": [past_q]})["workspace"] == past["workspace"]
-
-
 def test_vmtks_gate_refuses_past_the_hard_bar_and_names_the_number(tmp_path):
     from meshpipeline.engines.gates import GateCtx, facts_of
     from meshpipeline.engines.vmtk import criteria
@@ -511,15 +506,3 @@ def test_vmtks_gate_refuses_past_the_hard_bar_and_names_the_number(tmp_path):
         assert got is ok
         if not ok:
             assert "86.6 degrees" in str(why) and lad.past_hard_non_ortho(facts_of(why)) == 86.56
-
-
-def test_when_no_later_engine_does_better_the_kept_mesh_is_delivered(tmp_path):
-    kept = {"attempt": 1, "workspace": _sound_ws(tmp_path, "attempt_1", {"max_non_ortho": 86.56}), "engine": "vmtk",
-            "requirement_caveats": [lad.deliverable_refusal("quality_floor", {"max_non_ortho": 86.56},
-                                                            _past(86.56))],
-            "refused": "quality_floor", "refused_distance": 86.56}
-    # cfMesh took over and stopped before it finished; nothing is left to try
-    s = _internal_vmtk(engine="cfmesh", executor_failed_gate="", executor_failure_cause="engine_crashed",
-                       executor_failure_facts={}, retry_count=bcfg.MAX_BUILDER_RETRIES + 1, sound_attempts=[kept])
-    assert route_after_executor(s) == "node_deliver_sound"
-    assert rp.deliverable_sound(s)["workspace"] == kept["workspace"]
