@@ -1744,8 +1744,15 @@ class EngineerSession:
         workspace package's turn_facts items - the part's builds as the Builds list holds them (single meshes and study
         workers alike), its studies and their rounds, the card, the check list - each said the first time it exists
         and again when it changes; the record keeps what was said (s["facts_said"]). Every build's #number and count
-        is kept for this turn's checks (part_builds, part_counts). "" when nothing is new."""
+        is kept for this turn's checks (part_builds, part_counts). "" when nothing is new.
+        EVERY ROUND STAYS SAID (fam-modes' block family, 19 Dec: round 1's 2,104 / 3,828 / 6,712 quoted after round 2):
+        every number the part's facts ever showed, every build # and every count, stays in the record (s["facts_seen"])
+        when its build is rebuilt in place or replaced and leaves the Builds list - the check never forgets a figure
+        Opus was shown, whatever the conversation keeps."""
         said = self.s.setdefault("facts_said", {})
+        seen = self.s.setdefault("facts_seen", {})
+        known = set(seen.get("numbers") or [])
+        had = {str(k): list(v) for k, v in (seen.get("counts") or {}).items()}
         lines: list[str] = []
         numbers: list[int] = []
         counts: list[float] = []
@@ -1760,15 +1767,21 @@ class EngineerSession:
                     c = item.get("count")
                     if isinstance(c, int | float) and not isinstance(c, bool) and c > 0:
                         counts.append(float(c))
+                        if float(c) not in had.setdefault(str(n), []):
+                            had[str(n)].append(float(c))
                     if isinstance(item.get("sizes"), dict):
                         sizes[n] = {k: item["sizes"].get(k) for k in ("size_min", "size_max")}
                 text = str(item.get("text") or "").strip()
+                known.update(float(v) for v in NUM.values(text))
                 mark = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
                 if text and said.get(str(item["key"])) != mark:
                     said[str(item["key"])] = mark
                     lines.append(text)
-        self.t["part_builds"] = sorted(set(numbers))
-        self.t["part_counts"] = counts
+        ever = sorted({int(k) for k in had} | set(seen.get("builds") or []) | set(numbers))
+        seen.update(numbers=sorted(known), builds=ever, counts=had)
+        self.t["part_builds"] = ever
+        # (each build's counts, newest build first: now and every count it ever had)
+        self.t["part_counts"] = [c for k in sorted(had, key=int, reverse=True) for c in had[k]] or counts
         self.t["part_sizes"] = sizes
         if not lines:
             return ""
@@ -1819,6 +1832,7 @@ class EngineerSession:
         vals: list[float] = []
         part, own = self._given()
         vals += list(part)
+        vals += [float(v) for v in (self.s.get("facts_seen") or {}).get("numbers") or []]
         if kind != "report":
             vals += list(own)
         for words in self.s["said"]:
@@ -1868,7 +1882,7 @@ class EngineerSession:
                     if isinstance(v, int | float) and isinstance(after, int | float):
                         pairs.append((float(v), float(after)))
         # THE PART'S BUILDS AGAINST EACH OTHER (a family's coarse to medium, a study point against the delivered mesh)
-        theirs = [float(x) for x in (self.t.get("part_counts") or [])[-PAIRED_BUILDS:]]
+        theirs = [float(x) for x in (self.t.get("part_counts") or [])[:PAIRED_BUILDS]]
         mine = [float(builds[k].get("elements") or 0) for k in keep if k and builds.get(k, {}).get("elements")]
         pairs += [(x, y) for x in theirs for y in theirs + mine if x != y]
         return vals + NUM.derived(pairs)
