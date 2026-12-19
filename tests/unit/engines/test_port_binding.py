@@ -14,6 +14,7 @@ from meshpipeline.engines.port_binding import (
     DeclaredPatch,
     apply_binding,
     bind_ports,
+    one_size_form,
 )
 
 
@@ -139,10 +140,24 @@ class TestUnbindableDeclarationsDiePreMesh:
         with pytest.raises(BindError, match="'mystery' has no size and no location"):
             bind_ports(declared, make_t({"inlet": (circle_area_m2(40), (0, 0, 0))}))
 
-    def test_two_sizing_forms_on_one_port_are_refused(self):
+    def test_two_sizing_forms_on_one_port_are_bound_by_the_one_that_matches(self):
+        """INT-tmp49 (19 Dec lab): refused here, the duct's staging fell to the inside wrap; now bound, and said."""
         declared = [WALL, DeclaredPatch("p", "inlet", diameter_mm=40, area_mm2=1257)]
-        with pytest.raises(BindError, match="more than one size form"):
-            bind_ports(declared, make_t({"inlet": (circle_area_m2(40), (0, 0, 0))}))
+        b = bind_ports(declared, make_t({"inlet": (circle_area_m2(40), (0, 0, 0))}))
+        assert b.port_map == {"p": "inlet"} and b.size_forms["p"] in ("diameter", "area") and b.said
+        # a square duct's 30 x 30 mouth typed "30 mm diameter" and "900 mm2": the area is the one that matches
+        t = make_t({"inlet": (900e-6, (0.0, 0.0, 0.0)), "outlet": (900e-6, (0.15, 0.0, 0.0))})
+        declared = [WALL, DeclaredPatch("in", "inlet", diameter_mm=30, area_mm2=900, near_mm=(0.0, 0.0, 0.0)),
+                    DeclaredPatch("out", "outlet", diameter_mm=30, area_mm2=900, near_mm=(150.0, 0.0, 0.0))]
+        b = bind_ports(declared, t)
+        assert b.port_map == {"in": "inlet", "out": "outlet"}
+        assert b.size_forms == {"in": "area", "out": "area"}
+        assert b.said[0] == ("in was given as a 30 mm diameter and a 900 mm² area: a 900 mm² area matches the "
+                             "opening there (900 mm²), so that is the size it was bound by")
+        # with no hint the nearest of all the openings decides
+        p, form, _w = one_size_form(DeclaredPatch("x", "inlet", diameter_mm=30, area_mm2=1200),
+                                    [("a", circle_area_m2(30), (0, 0, 0), None)])
+        assert form == "diameter" and p.area_mm2 is None and p.sizing_forms() == 1
 
     def test_a_declared_port_matching_no_opening_is_an_explicit_error(self):
         t = make_t({"inlet": (circle_area_m2(40), (0.0, 0.0, 0.0)),
