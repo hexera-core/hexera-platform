@@ -228,6 +228,42 @@ def _pick(live, face: str, point=None) -> None:
     assert live.evaluate("window.__t.state().chips") == [*before, face], f"the click on {face} picked another face"
 
 
+# a point on each face the steps below drag into view (the parts model's millimetres): the start end's ring, the bore's
+# lower half at mid-length
+_ON = {"Face_7": [OX, OY, OZ + (R_IN + R_OUT) / 2], "Face_6": [OX + LENGTH / 2, OY, OZ - R_IN]}
+
+
+def _drag_into_view(live, face: str) -> None:
+    """As a user does when a face sits under the see-through chat or off the edge (Areen, 18 Dec: the part stays framed
+    on the whole view; he moves it himself): one right-drag (the pan) on the open part of the model, by as much as
+    brings the face to the middle of the room beside the chat."""
+    _wait_view(live)
+    live.settle(0.3)
+    if live.evaluate(f"!!window.__t.where({json.dumps(face)})"):
+        return
+    at = [1000 * v for v in _ON[face]]
+    g = live.evaluate(f"""(() => {{ const v = window.__t.pv(), cam = v.debug.cam(), host = document.querySelector('.iv-parts');
+      const r = host.getBoundingClientRect(), c = host.querySelector('canvas'), a = c.width / Math.max(c.height, 1);
+      // vtk's own worldToNormalizedDisplay: the view matrix, then the projection (both row-major), the window centre in it
+      const mul = (M, p) => [0, 1, 2, 3].map((i) => M[4 * i] * p[0] + M[4 * i + 1] * p[1] + M[4 * i + 2] * p[2] + M[4 * i + 3] * p[3]);
+      const q = mul(cam.getProjectionMatrix(a, -1, 1), mul(cam.getViewMatrix(), [...{json.dumps(at)}, 1]));
+      const st = document.getElementById('stage').getBoundingClientRect();
+      return {{x: r.left + (q[0] / q[3] + 1) / 2 * r.width, y: r.top + (1 - (q[1] / q[3] + 1) / 2) * r.height,
+               left: Math.max(r.left, st.right), right: r.right, top: r.top, bottom: r.bottom}}; }})()""")
+    tx, ty = (g["left"] + g["right"]) / 2, (g["top"] + g["bottom"]) / 2
+    dx, dy = tx - g["x"], ty - g["y"]
+    x0, y0 = tx - dx / 2, ty - dy / 2                        # the drag's middle is the room's middle: it starts on the model
+    live._send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x0, "y": y0})
+    live._send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x0, "y": y0, "button": "right", "buttons": 2, "clickCount": 1})
+    for k in range(1, 25):
+        live._send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x0 + dx * k / 24, "y": y0 + dy * k / 24,
+                                                "button": "right", "buttons": 2})
+    live._send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x0 + dx, "y": y0 + dy, "button": "right", "buttons": 0,
+                                            "clickCount": 1})
+    _wait_view(live)
+    live.wait_for(f"!!window.__t.where({json.dumps(face)})", timeout=10, what=f"{face} dragged into the room beside the chat")
+
+
 def _wait_view(live) -> None:
     live.wait_for("window.__t.pv() && window.__t.pv().debug.ready()", timeout=40, what="the parts model drawn and its ids taken")
 
@@ -346,6 +382,7 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     _all(seen, ["Face_1", "Face_2"], "quiet")
     _shot(live, "02_second_pick_bright_beside_marks.png")
     _look(live, "end")                    # the near end and the bore in view
+    _drag_into_view(live, "Face_7")       # the bore may sit under the chat: the user drags it out first
     # 3) a requirement whose reply comes later, with the poll: a pick while "Reading…" stands stays for the next one
     live.evaluate("window.__t.type('2 mm here, later is fine')")
     live.wait_for("window.__t.state().pending === 1 && window.__t.state().chips.length === 0", timeout=10, what="Reading…")
@@ -357,6 +394,7 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     # 4) the window resized: still picking; then a reply in the send's answer, and a pick while it is on its way
     _size(live, 1100, 820)
     _wait_view(live)
+    _drag_into_view(live, "Face_6")
     _pick(live, "Face_6")
     live.evaluate("window.__slow = 1500; window.__t.type('and finer on these two')")
     live.wait_for("window.__t.state().pending === 1", timeout=10, what="Reading…")
