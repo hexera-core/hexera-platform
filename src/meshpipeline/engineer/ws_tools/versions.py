@@ -51,8 +51,12 @@ PROPOSE_FAMILY = _tool(
     "build at the same time. When a delivered build of this part should be one of the three, give it as base_build: it "
     "is used as it is and only the other two are built. It becomes the part's one card; call it again to change it. "
     "Only its Proceed button starts it; no words do. You choose the ratio and what stays fixed (for CFD usually the "
-    "first-layer height, so the y+ estimate does not move). When the builds are done you are woken with the real "
-    "counts.",
+    "first-layer height, so the y+ estimate does not move). EVERY LEVEL IS LOOKED AT AND FIXED: each level's worker "
+    "fixes its bad spots with commands every level can take, and the same fix then goes on every level, so the levels "
+    "stay comparable. Untouched, build-once levels (bad spots left as they are) ONLY when the user's own words ask for "
+    "that: give those words as as_set_said, and say plainly that the bad spots stay. One press covers the three "
+    "meshes and up to 3 more builds (one per level) for the shared fix or an uneven step: your message says that in "
+    "words. When the builds are done you are woken with the real counts, each level's bad spots and its fix.",
     {"base_build": {"type": "integer", "description": "only when a delivered build is to be one of the three"},
      "ratio": {"type": "number", "description": "refinement ratio per direction, e.g. 1.3"},
      "commands": {"type": "array", "items": {"type": "object"},
@@ -65,14 +69,17 @@ PROPOSE_FAMILY = _tool(
      "base_as": {"type": "string", "enum": list(VS.ROLES),
                  "description": "which member the commands (or the base build) are (default medium)"},
      "shell": {"type": "boolean", "description": "true for a shell mesh: the ratio then counts in 2D"},
-     "name": {"type": "string", "description": "the part's name for the set, e.g. 'Wing'"}},
+     "name": {"type": "string", "description": "the part's name for the set, e.g. 'Wing'"},
+     "as_set_said": {"type": "string", "description": "ONLY when the user asked for untouched, build-once meshes: "
+                     "their own words from this message. Left out, every level is looked at and fixed"}},
     ["ratio", "commands"])
 
 FIX_FAMILY = _tool(
     "fix_family",
-    "Put a running family right when its real counts miss the ratio or a mesh did not build: the named meshes are "
-    "built again, each one's size scaled from its own real count. It is inside what the user approved (the builds the "
-    "card said), so it needs no new card. Never ask the user to start over.",
+    "Put a running family right: give a level the family's shared fix (the levels were fixed differently), or a step "
+    "that misses the ratio, or a mesh that did not build. The named meshes are built again, each with the shared fix "
+    "(every setting any level's fix added) and its size scaled from its own real count. It is inside what the user "
+    "approved (the builds the card said), so it needs no new card. Never ask the user to start over.",
     {"study": {"type": "string", "description": "the family's study id; left out, this part's open family"},
      "roles": {"type": "array", "items": {"type": "string", "enum": list(VS.ROLES)}},
      "why": {"type": "string", "description": "one line the user reads on the round"}},
@@ -94,7 +101,13 @@ R.prompt(
     "Proceed on its card. With no delivered mesh there is nothing to save: just say so. For a mesh-independence "
     "check, or when the user asks for coarse, medium and fine or several tries of one mesh, propose_family: ONE card "
     "for all of them, straight away, on a fresh part too. Its counts are estimates, so say 'about'; the finished card "
-    "shows the real ones. If they miss the ratio, say so and use fix_family. If the user "
+    "shows the real ones. Say the budget in words: the three meshes, each looked at and fixed, and the builds past "
+    "them ('3 meshes, plus up to 3 more builds to put the same fix on every level or even out a step'). Every level "
+    "is looked at and its bad spots fixed, the same fix on every level; untouched levels only when the user's own "
+    "words ask for that, and then say plainly the bad spots stay. When the round ends, if the levels were fixed "
+    "differently or a step misses the ratio, say so and use fix_family. With no builds left, say plainly what stays "
+    "(which level, where, how many) and what it would take ('one more build per level; say if you want it'); never "
+    "promise to come back to it. If the user "
     "gives one solver result per family mesh, call compute_gci with them; never invent a solver number.",
     roles=("lead",))
 
@@ -127,19 +140,29 @@ async def propose_version(session: Any, args: dict) -> dict:
 
 @R.tool(PROPOSE_FAMILY, lists=("talk",), roles=("lead",))
 async def propose_family(session: Any, args: dict) -> dict:
+    untouched = str(args.get("as_set_said") or "").strip()
+    if untouched:
+        from meshpipeline.engineer.ws_tools.study_lead import untouched_refused
+        refused = untouched_refused(session, untouched)
+        if refused:
+            return _refused(refused)
     try:
         got = await VS.propose_family(session.session_id, base_build=int(args.get("base_build") or 0) or None,
                                       ratio=float(args.get("ratio") or 0), commands=args.get("commands") or [],
                                       keep=args.get("keep") or [], count=int(args.get("count") or 3),
                                       base_as=str(args.get("base_as") or "medium"), name=args.get("name"),
-                                      cells=args.get("cells"), shell=bool(args.get("shell")))
+                                      cells=args.get("cells"), shell=bool(args.get("shell")),
+                                      mode="as_set" if untouched else "fix")
     except (VS.VersionError, ValueError, TypeError) as e:
         return _refused(str(e))
     from meshpipeline.application import study_lead as LEAD
-    LEAD.adopt(str(session.session_id), got["study"], "family")       # (its rounds wake this chat)
+    from meshpipeline.engineer.ws_tools import lead_promises as LP
+    LEAD.adopt(str(session.session_id), got["study"], "family",
+               **({"as_set_said": untouched} if untouched else {}))       # (its rounds wake this chat)
     _card_up(str(session.session_id), "family", got["study"], got["card"])
+    LP.must_say(session, got["budget_words"], spare=got["spare"])
     return {"on_the_card": "the mesh family", "study": got["study"], "rows": got["card"]["rows"],
-            "warnings": got["warnings"], "next": _WAITS}
+            "warnings": got["warnings"], "say": LEAD.say_words(got["mode"], got["budget_words"]), "next": _WAITS}
 
 
 @R.tool(FIX_FAMILY, lists=("talk",), roles=("lead",))

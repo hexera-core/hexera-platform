@@ -30,7 +30,7 @@ LISTS = frozenset({"look", "act", "talk", "running"})
 ROLES = frozenset({"lead", "worker"})
 #: every hook point (spec 5.1); a name outside this set is refused when registered
 HOOKS = frozenset({"turn_context", "between_calls", "after_build", "job_end", "turn_end", "card_emitted",
-                   "view_emitted", "study_round_done", "study_ended"})
+                   "view_emitted", "study_round_done", "study_ended", "reply_check"})
 #: the package load_all imports
 TOOLS_PACKAGE = "meshpipeline.engineer.ws_tools"
 

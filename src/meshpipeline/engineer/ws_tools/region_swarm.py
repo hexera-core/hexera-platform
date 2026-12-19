@@ -178,12 +178,13 @@ def join_reworks(session, args: dict[str, Any]) -> dict[str, Any]:
         passes = RS.join_passes(reworks, pairs)
         n = int(base["number"])
         first = [reworks[i] for i in passes[0]]
-        brief = {"commands": [RS.command(r, n) for r in first], "mode": "as_set",
+        brief = {"commands": [RS.command(r, n) for r in first], "mode": "fix",
                  "report": list(study.get("card_numbers") or []), "parent": n, "rework_of": n,
                  "note": ("Joining build: apply these reworks one after another on #" + str(n) + " ("
                           + ", ".join(RS.label(r, i) for i, r in zip(passes[0], first, strict=True))
-                          + "), each kept only when the check finds no new error, then check the whole mesh. "
-                          "Change nothing else.")}
+                          + "), each kept only when the check finds no new error, then look at the whole mesh "
+                          "and fix any bad spot still left where it is (every build looks and fixes). Change "
+                          "nothing else.")}
         why = str(args.get("why") or ("Joining " + ", ".join(RS.label(r, i) for i, r in zip(passes[0], first,
                                                                                               strict=True))
                                       + f" on #{n}"))

@@ -169,7 +169,7 @@ def test_the_swarm_trial_brief_is_taken_by_04s_worker_onto_its_base(real, tmp_pa
 
 def test_the_users_typed_cell_count_reaches_04s_cell_ceiling(real):
     args = {"name": "Big", "aim": AIM, "limits": LIMITS, "vary": [{"field": "base_size_mm", "from": 1, "to": 2}],
-            "worker_mode": "as_set", "plan": "two builds", "budget": 2, "card_numbers": ["cells"],
+            "worker_mode": "fix", "plan": "two builds", "budget": 2, "card_numbers": ["cells"],
             "points": [{"commands": []}]}
     plain = T.propose_study(real.s, args)["study"]
     typed = T.propose_study(real.s, {**args, "user_cells": 45_000_000})["study"]
@@ -183,7 +183,7 @@ def test_the_samplers_vary_hints_and_a_bad_shape_never_crash_the_card(real):
                                                                          "log": True}]
     assert len(T.look_sample_points(real.s, {"n": 4, "vary": vary})["points"]) == 4
     args = {"name": "Map", "aim": {**AIM, "why": "x"}, "limits": [{**LIMITS[0], "name": "Cells"}], "vary": vary,
-            "worker_mode": "as_set", "plan": "a map of 4", "budget": 4, "card_numbers": ["cells"],
+            "worker_mode": "fix", "plan": "a map of 4", "budget": 4, "card_numbers": ["cells"],
             "points": [{"commands": []}]}
     sid = T.propose_study(real.s, args)["study"]                 # the same vary list the sampler took
     assert [v.model_dump(by_alias=True) for v in SS.get_study(sid).vary] == [

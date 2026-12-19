@@ -56,7 +56,7 @@ async def test_a_family_runs_on_the_real_study_engine(env):
 
     started = await VS.start_family(SID, got["study"])
     workers = env.study_store.rounds(got["study"])[0]["workers"]
-    assert len(workers) == 2 and {w["brief"]["mode"] for w in workers} == {"as_set"}
+    assert len(workers) == 2 and {w["brief"]["mode"] for w in workers} == {"fix"}
     assert all(w["brief"]["held"] == [] for w in workers)
     assert [w["brief"]["commands"][-1]["elements"] for w in workers] == \
         [round(10_000_000 / 1.3 ** 3), round(10_000_000 * 1.3 ** 3)]
@@ -81,8 +81,10 @@ async def test_a_family_on_a_fresh_part_builds_three_at_once_and_is_put_right_in
     rows = {r[0]: r[1] for r in got["card"]["rows"]}
     assert rows["Coarse"] == "5.6 mm \u00b7 about 364 k cells"
     assert rows["Medium"].startswith("4 mm \u00b7 about 1") and rows["Fine"].startswith("2.86 mm \u00b7 about 2.7")
-    assert rows["Builds"] == "3 at once, and up to 2 more if the real counts miss the ratio"
-    assert SS.get_study(got["study"]).budget.builds == 5
+    assert rows["Builds"] == ("3 meshes at once, each looked at and its bad spots fixed, plus up to 3 more builds "
+                              "(one per level) to put the same fix on every level or even out a step")
+    assert rows["Bad spots"] == "Each mesh looked at and fixed, the same fix on every level"
+    assert SS.get_study(got["study"]).budget.builds == 6
 
     started = await VS.start_family(SID, got["study"])
     workers = env.study_store.rounds(got["study"])[0]["workers"]

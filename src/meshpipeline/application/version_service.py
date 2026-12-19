@@ -948,8 +948,21 @@ def _family_name(name: str, rows: Iterable[dict]) -> tuple[str, int]:
 #: the keys of a mesher command that are a size in mm, and scale with the mesh (layer heights and the widths of features
 #: to mesh over are the part's own: they stay)
 SIZE_KEYS = {"size": ("size_mm",), "graded_size": ("near_mm", "far_mm"), "domain": ("far_cell_mm",)}
-#: how many builds a family may use past its first round, to put a member right when the real counts miss the ratio
-FAMILY_FIXES = 2
+#: how many builds a family may use past its first round: one more per level (Areen, 19 Dec: every build looks and fixes,
+#: and the same fix goes on every level) - to give a level the family's shared fix, or to put a step right when the
+#: real counts miss the ratio, or both in one build
+FAMILY_FIXES = 3
+#: what a family's workers do: look and fix (the default), or build once untouched when the user's own words ask
+FAMILY_MODES = ("fix", "as_set")
+#: the ops a worker's fix is made of that never go on another level: its own count, its engine, a rework of its own mesh
+_NOT_SHARED = ("count_target", "engine", "rework")
+#: what a family worker is told about fixing (each level's worker is one of three, building at the same time)
+FAMILY_FIX_RULE = ("This is one level of a mesh family: every level gets the SAME fix, so the levels stay comparable. "
+                   "Look at your mesh and fix its bad spots, but only with commands that rebuild from the CAD and can "
+                   "go on every level: a local size at a face, edge or spot (set as this level's own size), "
+                   "set_optimise, set_growth, set_graded_size, set_mesh_faces_as_one. Never rework_region here: it "
+                   "changes only this level's own mesh. Use the simplest fix that lifts the elements over the floor, "
+                   "and say in your report which commands you added and what is left.")
 #: how far a measured ratio may be from the wanted one and still be called met, as a fact for Opus
 RATIO_TOLERANCE = 0.05
 
@@ -1005,15 +1018,27 @@ def scaled_commands(commands: Iterable[Any], scale: float, how: str, *, dims: in
 
 async def propose_family(session_id: str, *, base_build: int | None = None, ratio: float, commands: Iterable[Any],
                          keep: Iterable[Any] = (), count: int = 3, base_as: str = "medium",
-                         name: str | None = None, cells: float | None = None, shell: bool = False) -> dict:
+                         name: str | None = None, cells: float | None = None, shell: bool = False,
+                         mode: str = "fix") -> dict:
     """Make the family study (kind "family", waiting for its card's Proceed) and return {"study", "card", "warnings"}.
 
     ON A FRESH PART (Areen, 18 Dec: "give me a coarse, medium and fine mesh" gets this card straight away; no mesh is
     needed first): `commands` are the plan's own for the `base_as` member and `cells` about how many cells it will have.
     Every size they set is scaled for the other two, and all three build at once.
     WITH A BUILD ALREADY DELIVERED (`base_build`): that build is the `base_as` member as it is, never built again; only
-    the other two are built, from its `commands`."""
-    commands = [dict(c) for c in commands or [] if isinstance(c, Mapping) and c.get("op")]
+    the other two are built, from its `commands`.
+    EVERY LEVEL LOOKS AND FIXES (Areen, 19 Dec): `mode` "fix" (the default) has each level's worker fix its bad spots
+    with commands every level can take, and the same fix then goes on every level; "as_set" (built once, bad spots
+    left) only when the user's own words asked for it (the tool checks them)."""
+    if mode not in FAMILY_MODES:
+        raise VersionError("a family's mode is fix (the default) or as_set (only when the user asked for untouched "
+                           "meshes)")
+    given = [c for c in commands or [] if isinstance(c, Mapping)]
+    commands = [dict(c) for c in given if c.get("op")]
+    if given and not commands:
+        raise VersionError("write each command as the plan writes it, with an op: {\"op\": \"size\", \"where\": "
+                           "[\"all\"], \"size_mm\": 2.5}, {\"op\": \"growth\", \"rate\": 1.3}; never as a tool call "
+                           "(\"tool\", \"cmd\" or \"args\")")
     if not commands:
         raise VersionError("give the commands the family is built from: on a fresh part your plan's own, with a size; "
                            "with a base build, that build's (look_build shows them)")
@@ -1063,7 +1088,7 @@ async def propose_family(session_id: str, *, base_build: int | None = None, rati
     S = _studies()
     study = await asyncio.to_thread(
         S.create_study, str(session_id), kind="family", name=set_name, aim=None, limits=[],
-        vary=[{"field": "cells", "from": plan[0]["cells"], "to": plan[-1]["cells"]}], worker_mode="as_set",
+        vary=[{"field": "cells", "from": plan[0]["cells"], "to": plan[-1]["cells"]}], worker_mode=mode,
         plan=plan_words, budget_builds=to_build + FAMILY_FIXES, card_numbers=card_numbers,
         # the card shows every member's count before Proceed, so the fine member is not held below what it says
         user_cells=max(int(m["cells"]) for m in plan), engine=engine)
@@ -1077,7 +1102,7 @@ async def propose_family(session_id: str, *, base_build: int | None = None, rati
     payload = {"base_build": int(base_build) if base_build else None, "ratio": r, "keep": keep_keys,
                "keep_words": keep_words, "dims": dims, "base_as": base_as, "base_cells": n_cells, "name": base_name,
                "version_name": vname, "set_number": k, "set": set_name, "plan": plan, "card_numbers": card_numbers,
-               "commands": commands, "engine": engine, "fixes": FAMILY_FIXES,
+               "commands": commands, "engine": engine, "fixes": FAMILY_FIXES, "mode": mode, "shared_fix": [],
                "size_mm": max(sizes) if sizes else None}
     now = _now()
     await store().insert_proposal({"id": f"vf_{uuid.uuid4().hex}", "session_id": str(session_id), "kind": "family",
@@ -1090,7 +1115,22 @@ async def propose_family(session_id: str, *, base_build: int | None = None, rati
     fine = plan[-1]["cells"]
     if fine > 20_000_000:
         warnings.append(f"the fine mesh is about {count_words(fine)} cells, above 20 M: it needs the user's own words")
-    return {"study": study_id, "card": family_card_proposed(study_id, payload), "warnings": warnings}
+    return {"study": study_id, "card": family_card_proposed(study_id, payload), "warnings": warnings,
+            "budget_words": family_budget_words(payload), "spare": FAMILY_FIXES, "mode": mode}
+
+
+def family_budget_words(pay: Mapping) -> str:
+    """THE FAMILY'S BUDGET IN WORDS, for the card and Opus's message: the meshes of the first round and the builds past
+    it, and what those are for."""
+    n = sum(1 for m in pay["plan"] if not m.get("kept"))
+    head = f"{n} meshes at once" if n != 1 else "1 mesh"
+    fixes = int(pay.get("fixes") or 0)
+    if not fixes:
+        return head
+    if pay.get("mode") == "as_set":
+        return f"{head}, plus up to {fixes} more builds if the steps come out uneven"
+    return (f"{head}, each looked at and its bad spots fixed, plus up to {fixes} more builds (one per level) to put "
+            "the same fix on every level or even out a step")
 
 
 def _name_from_label(text: Any) -> str:
@@ -1118,28 +1158,175 @@ def family_card_proposed(study_id: str, pay: Mapping) -> dict:
     rows.append(["Ratio", f"{pay['ratio']:.2f} per direction"])
     if pay.get("keep_words"):
         rows.append(["Kept fixed", " · ".join(pay["keep_words"])])
-    n = sum(1 for m in pay["plan"] if not m.get("kept"))
-    rows.append(["Builds", f"{n} at once" + (f", and up to {pay['fixes']} more if the real counts miss the ratio"
-                                              if pay.get("fixes") else "")])
+    rows.append(["Builds", family_budget_words(pay)])
+    rows.append(["Bad spots", "As you asked: each mesh built once, bad spots stay as they are"
+                 if pay.get("mode") == "as_set" else "Each mesh looked at and fixed, the same fix on every level"])
     rows.append(["Saved as", pay["set"]])
     return {"kind": "family", "ref": study_id, "title": f"Mesh family · {pay['name']}", "rows": rows, "more": 0,
             "buttons": ["proceed"]}
 
 
 def _family_brief(pay: Mapping, m: Mapping, scale: float, cells: int, why: str = "") -> dict:
-    """One member's brief: the same settings as every member, with its own size scale and nothing else changed."""
+    """One member's brief: the same settings as every member, the family's shared fix (when there is one) on top, with
+    its own size scale and nothing else changed."""
+    fix = [dict(c) for c in pay.get("shared_fix") or []]
+    as_set = pay.get("mode") == "as_set"
     note = (f"Mesh family, {m['role']}: {why or f'every size x {scale:.4f}'} (about {count_words(cells)} cells)."
-            + (f" Keep fixed: {', '.join(pay['keep_words'])}." if pay.get("keep_words") else "")
-            + " Change nothing else.")
+            + (f" Keep fixed: {', '.join(pay['keep_words'])}." if pay.get("keep_words") else ""))
+    if as_set:
+        note += " Change nothing else."
+    else:
+        if fix:
+            note += (" The family's shared fix is already in your commands (" + fix_words(fix) + "): every level has "
+                     "it. Fix more only where a bad spot is still left, and the same way: what you add goes on the "
+                     "other levels too.")
+        note += " " + FAMILY_FIX_RULE
     if pay.get("base_build"):
         how = (f"mesh family, {m['role']}: build #{pay['base_build']} had {int(pay['base_cells'])} cells; every size "
                f"\u00d7 {scale:.4f} gives about {cells}")
-        commands = member_commands(pay["commands"], cells, how, engine=pay.get("engine"))
+        # (a count target scales every size the commands set, a fix's local sizes too: the fix goes on as it is)
+        commands = member_commands(with_fix(pay["commands"], fix), cells, how, engine=pay.get("engine"))
     else:
         how = f"mesh family, {m['role']}: the {pay['base_as']} mesh's size x {scale:.4f}"
-        commands = scaled_commands(pay["commands"], scale, how, dims=int(pay.get("dims") or 3), engine=pay.get("engine"))
-    return {"commands": commands, "mode": "as_set", "report": pay["card_numbers"], "parent": pay.get("base_build"),
-            "rework_of": None, "note": note}
+        commands = scaled_commands(with_fix(pay["commands"], fix), scale, how, dims=int(pay.get("dims") or 3),
+                                   engine=pay.get("engine"))
+    return {"commands": commands, "mode": "as_set" if as_set else "fix", "report": pay["card_numbers"],
+            "parent": pay.get("base_build"), "rework_of": None, "note": note}
+
+
+# ------------------------------------------------------------------------- the same fix on every level of a family
+def _what(c: Mapping) -> dict:
+    """A command as what it builds: its id, sources, note and warnings do not change the mesh."""
+    return {k: v for k, v in dict(c).items() if k not in ("id", "sources", "note", "warnings")}
+
+
+#: the fields of a command that name its places (mesh_faces_as_one names its faces, not a where)
+_PLACES = ("where", "faces", "parts", "edges")
+
+
+def _key(c: Mapping) -> str:
+    """Which setting a command is: the same op on the same places is the same setting (a later one wins). Two merges of
+    different faces are two settings (lab run 19 Dec: F9+F10 and F11+F12 read as one, and the family's fix lost one)."""
+    places = [sorted(map(str, v)) if isinstance(v, list) and k != "where" else v
+              for k in _PLACES for v in [c.get(k)]]
+    return json.dumps([c.get("op"), *places], sort_keys=True, default=str)
+
+
+def _rounded(c: Mapping) -> str:
+    def r(v: Any) -> Any:
+        if isinstance(v, float):
+            return float(f"{v:.4g}")
+        if isinstance(v, Mapping):
+            return {k: r(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [r(x) for x in v]
+        return v
+    return json.dumps(r(_what(c)), sort_keys=True, default=str)
+
+
+def with_fix(commands: Iterable[Any], fix: Iterable[Any]) -> list[dict]:
+    """The commands with the fix on top: a fix command replaces the command of the same setting, else is added."""
+    fix = [_what(c) for c in fix or [] if isinstance(c, Mapping) and c.get("op")]
+    keys = {_key(c) for c in fix}
+    return [dict(c) for c in commands or [] if isinstance(c, Mapping) and _key(c) not in keys] + fix
+
+
+def level_fix(brief_commands: Iterable[Any], delivered: Iterable[Any], scale: float = 1.0) -> dict:
+    """WHAT ONE LEVEL'S WORKER ADDED to the commands its brief set: {"fix": [commands, every size divided by the level's
+    scale, so they read as the family's own], "own_rework": True when it reworked spots of its own mesh (that never goes
+    on another level)}. A command the brief set and the worker kept is no fix."""
+    given = {_key(c): _rounded(c) for c in brief_commands or [] if isinstance(c, Mapping) and c.get("op")}
+    last: dict[str, dict] = {}
+    for c in delivered or []:
+        if isinstance(c, Mapping) and c.get("op"):
+            last[_key(c)] = _what(c)
+    fix, rework = [], False
+    for k, c in last.items():
+        if c.get("op") == "rework":
+            rework = True
+            continue
+        if c.get("op") in _NOT_SHARED or given.get(k) == _rounded(c):
+            continue
+        if abs(float(scale) - 1.0) > 1e-9:
+            c = scaled_commands([c], 1.0 / float(scale), "")[0]
+            c.pop("sources", None)
+            c = _what(c)
+        fix.append(c)
+    return {"fix": sorted(fix, key=_key), "own_rework": rework}
+
+
+def shared_fix(levels: list[list[dict]], before: Iterable[Any] = ()) -> list[dict]:
+    """THE FAMILY'S ONE FIX: every setting any level's worker added (and the shared fix so far). Where two levels set
+    the same thing differently, a size takes the smaller (the safer for the elements it fixes) and anything else the
+    finer level's (levels come coarse to fine)."""
+    out: dict[str, dict] = {_key(c): _what(c) for c in before or [] if isinstance(c, Mapping) and c.get("op")}
+    for fix in levels:
+        for c in fix:
+            k = _key(c)
+            had = out.get(k)
+            if had is not None and str(c.get("op")) in SIZE_KEYS:
+                sizes = [(_num(had.get(f)), _num(c.get(f))) for f in SIZE_KEYS[str(c["op"])]]
+                if all(a is not None and b is not None and a <= b for a, b in sizes):
+                    continue
+            out[k] = dict(c)
+    return sorted(out.values(), key=_key)
+
+
+def fix_words(fix: Iterable[Any]) -> str:
+    """A fix in a few words for Opus: each command's op, numbers and places ("size 0.8 mm at F12 · optimise netgen")."""
+    out = []
+    for c in fix or []:
+        c = dict(c)
+        op = str(c.pop("op", "") or "")
+        where = c.pop("where", None) or c.pop("faces", None)
+        nums = ", ".join((f"{v:g}" if k.removesuffix("_mm") == op else f"{k.removesuffix('_mm')} {v:g}")
+                         + (" mm" if k.endswith("_mm") else "") for k, v in c.items()
+                         if isinstance(v, int | float) and not isinstance(v, bool))
+        words = " ".join(str(v) for k, v in c.items() if isinstance(v, str))
+        place = ", ".join(_place_words(w) for w in where) if isinstance(where, list) else str(where or "")
+        out.append(" ".join(x for x in (op.replace("_", " "), words, nums,
+                                         f"at {place}" if place and place not in ("all", "None") else "") if x))
+    return " · ".join(out) or "none"
+
+
+def _place_words(w: Any) -> str:
+    if isinstance(w, Mapping) and isinstance(w.get("sphere"), list) and len(w["sphere"]) == 4:
+        x, y, z, r = w["sphere"]
+        return f"within {r:g} mm of ({x:g}, {y:g}, {z:g})"
+    return str(w)
+
+
+#: what each fix command is called on the card (the user never sees face or edge ids)
+_FIX_CARD = {"mesh_faces_as_one": ("faces meshed as one", "places"), "optimise": ("a shape pass", ""),
+             "size": ("a finer size", "places"), "growth": ("growth", ""), "graded_size": ("a graded size", "places"),
+             "small_features": ("small features merged", "")}
+
+
+def fix_card_words(fix: Iterable[Any]) -> str:
+    """The family's shared fix on its card, in plain words and no ids: "faces meshed as one at 2 places · a shape
+    pass · a finer size of 0.039 mm at 2 places"."""
+    groups: dict[str, list[dict]] = {}
+    for c in fix or []:
+        if isinstance(c, Mapping) and c.get("op"):
+            groups.setdefault(str(c["op"]), []).append(dict(c))
+    out = []
+    for op, cs in groups.items():
+        name, counted = _FIX_CARD.get(op, (op.replace("_", " "), ""))
+        sizes = sorted({float(v) for c in cs for k, v in c.items() if k.endswith("_mm") and isinstance(v, int | float)
+                        and not isinstance(v, bool)})
+        rates = sorted({float(c["rate"]) for c in cs if isinstance(c.get("rate"), int | float)})
+        line = name
+        if sizes:
+            line += " of " + " and ".join(f"{v:.3g} mm" for v in sizes)
+        elif rates:
+            line += " " + " and ".join(f"{v:g}" for v in rates)
+        if counted:
+            n = len(cs) if op == "mesh_faces_as_one" else sum(
+                len(c["where"]) if isinstance(c.get("where"), list) and c["where"] != ["all"] else 0 for c in cs)
+            if n:
+                line += f" at {n} place{'s' if n != 1 else ''}"
+        out.append(line)
+    return " · ".join(out) or "none"
 
 
 async def _family_of(session_id: str, study_id: str) -> dict:
@@ -1190,12 +1377,24 @@ async def family_facts(study_id: str) -> str:
         return ""
     p = found[-1]
     pay, dims = p["payload"], int(p["payload"].get("dims") or 3)
-    table = family_table(await _members(p["session_id"], pay), dims)
+    members = await _members(p["session_id"], pay)
+    table = family_table(members, dims)
+    fixes = await asyncio.to_thread(level_fixes, str(study_id), pay, members)
     lines = [f"MESH FAMILY “{pay['set']}”: the wanted ratio is {pay['ratio']:.2f} per direction."]
     for m, want in zip(table["members"], pay["plan"], strict=True):
-        lines.append(f"  {m['role']}: " + (f"#{m['build']}, {count_words(m['cells'])} cells"
-                                             f" (about {count_words(want['cells'])} on the card)" if m["delivered"] and m["cells"]
-                                             else f"#{m['build']} delivered no mesh" if m["build"] else "not built"))
+        line = (f"#{m['build']}, {count_words(m['cells'])} cells (about {count_words(want['cells'])} on the card)"
+                if m["delivered"] and m["cells"] else f"#{m['build']} delivered no mesh" if m["build"] else "not built")
+        if m["delivered"]:
+            if m.get("worst_shape") is not None:
+                line += f", worst shape {value_words('worst_shape', m['worst_shape'])}"
+            if m.get("under_floor") is not None:
+                line += f", {int(m['under_floor'])} under the quality floor"
+            got = fixes.get(m["role"])
+            if got is not None:
+                line += f"; its fix: {fix_words(got['fix'])}" + (
+                    " (it also reworked spots of its own mesh, which can't go on the other levels)"
+                    if got["own_rework"] else "")
+        lines.append(f"  {m['role']}: {line}")
     off = []
     for pair, r in zip(("coarse to medium", "medium to fine"), table["ratios"], strict=True):
         if r is None:
@@ -1205,11 +1404,88 @@ async def family_facts(study_id: str) -> str:
             miss = abs(r - float(pay["ratio"])) > RATIO_TOLERANCE
             off += [pair] if miss else []
             lines.append(f"  {pair}: {r:.2f} per direction" + (" (misses the wanted ratio)" if miss else ""))
-    lines.append("Say so in one line and put it right inside this family with fix_family: the member's size is scaled "
-                 "from its real count. Never ask the user to start over." if off else
-                 "The ratio is met. End the family with end_study (no best): its three meshes are then saved together "
-                 "and the card shows the table.")
+    left = await asyncio.to_thread(_builds_left, str(study_id))
+    lines += _fix_lines(pay, table, fixes, off, left)
     return "\n".join(lines)
+
+
+def _builds_left(study_id: str) -> int:
+    st = _studies().get_study(str(study_id))
+    budget = _g(st, "budget") or {}
+    return int(_g(budget, "builds") or 0) - int(_g(budget, "used") or 0)
+
+
+def level_fixes(study_id: str, pay: Mapping, members: list[dict]) -> dict[str, dict]:
+    """Each delivered level's own fix, read from what its worker kept (study_workers.kept_commands), by role."""
+    from meshpipeline.application import study_workers as SW
+    out: dict[str, dict] = {}
+    for m in members:
+        if m.get("build") is None or m.get("build_obj") is None or not _delivered(m["build_obj"]):
+            continue
+        kept = SW.kept_commands(str(study_id), int(m["build"]))
+        if kept is None:
+            continue
+        plan = next(x for x in pay["plan"] if x["role"] == m["role"])
+        scale = 1.0 if pay.get("base_build") else float(plan.get("scale_now") or plan["scale"])
+        # (against the family's own commands at this level's scale, not its brief: a shared fix it was given counts)
+        base = pay["commands"] if pay.get("base_build") else scaled_commands(pay["commands"], scale, "")
+        out[m["role"]] = level_fix(base, kept.get("delivered") or [], scale)
+    return out
+
+
+def _fix_lines(pay: Mapping, table: Mapping, fixes: dict[str, dict], off: list[str], left: int) -> list[str]:
+    """What the family's fixes and steps come to, and what Opus can do about them inside what the user approved."""
+    if pay.get("mode") == "as_set":
+        out = ["As the user asked, each mesh was built once and its bad spots stay as they are: say so plainly."]
+        if off:
+            out.append(f"A step misses the ratio: fix_family puts it right ({left} build(s) left). Never ask the "
+                       "user to start over.")
+        else:
+            out.append("The ratio is met. End the family with end_study (no best): its three meshes are then saved "
+                       "together and the card shows the table.")
+        return out
+    have = {r: {_rounded(c) for c in f["fix"]} for r, f in fixes.items()}
+    shared = shared_fix([fixes[r]["fix"] for r in ROLES if r in fixes], pay.get("shared_fix") or [])
+    want = {_rounded(c) for c in shared}
+    lacking = [m["role"] for m in table["members"] if m["delivered"] and m["role"] in have
+               and have[m["role"]] != want]
+    bad = [m["role"] for m in table["members"] if m["delivered"] and (m.get("under_floor") or 0) > 0]
+    redo = [r for r in ROLES if r in set(lacking) | set(off_roles(off))]
+    out = []
+    if shared and lacking:
+        out.append("The levels were not fixed the same way, so they are not comparable yet. The family's shared fix "
+                   f"(every level gets it): {fix_words(shared)}. Lacking part of it: {', '.join(lacking)}.")
+    elif shared:
+        out.append(f"Every level carries the same fix: {fix_words(shared)}.")
+    else:
+        out.append("No level needed a fix.")
+    if bad:
+        out.append("Still under the quality floor after its own fix: " + ", ".join(
+            f"{m['role']} {int(m['under_floor'])}" for m in table["members"] if m["role"] in bad) + ".")
+    if not redo:
+        out.append("The ratio is met and the levels are comparable. End the family with end_study (no best): its "
+                   "three meshes are then saved together and the card shows the table."
+                   + (" Say plainly where the bad spots left are, how many, and what it would take." if bad else ""))
+        return out
+    if left >= len(redo):
+        out.append(f"fix_family with roles {redo} rebuilds each with the shared fix, its size scaled from its real "
+                   f"count when its step is off: {len(redo)} of the {left} build(s) left. Say so in one line. Never "
+                   "ask the user to start over.")
+    else:
+        out.append(f"Only {left} build(s) are left of what the user approved, and {', '.join(redo)} would take "
+                   f"{len(redo)}. Rebuild what fits with fix_family (the levels it leaves out stay as they are), or "
+                   "end the family. Then say plainly what stays as it is (which level, where, how many) and what it "
+                   "would take: one more build per level, say if they want it. Never promise to come back to it.")
+    return out
+
+
+def off_roles(off: Iterable[str]) -> list[str]:
+    """The members to rebuild for steps that miss the ratio: the coarse for coarse to medium, the fine for medium to
+    fine (the medium stays the reference)."""
+    out = []
+    for pair in off:
+        out.append("coarse" if pair.startswith("coarse") else "fine")
+    return out
 
 
 async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]) -> tuple[list[dict], list[str]]:
@@ -1224,24 +1500,38 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
     want = [x for x in dict.fromkeys(str(x) for x in roles or []) if x in ROLES]
     if not want:
         raise VersionError("name the meshes to put right: coarse, medium or fine")
+    members = await _members(session_id, pay)
+    if pay.get("mode") != "as_set":
+        # THE SAME FIX ON EVERY LEVEL: what each level's worker added so far, as one fix every rebuilt level gets
+        fixes = await asyncio.to_thread(level_fixes, str(study_id), pay, members)
+        pay["shared_fix"] = shared_fix([fixes[x]["fix"] for x in ROLES if x in fixes], pay.get("shared_fix") or [])
     kept = [m["role"] for m in pay["plan"] if m.get("kept") and m["role"] in want]
-    if kept:
+    if kept and not pay.get("shared_fix"):
         raise VersionError(f"the {kept[0]} mesh is build #{pay['base_build']} as it is; scale the others to it")
-    real = {m["role"]: _num(_facts_of(m["build_obj"]).get("cells")) for m in await _members(session_id, pay)
+    real = {m["role"]: _num(_facts_of(m["build_obj"]).get("cells")) for m in members
             if m["build_obj"] is not None and _delivered(m["build_obj"])}
     fixed = [x for x in ("medium", "coarse", "fine") if real.get(x) and x not in want]
-    if not fixed:
-        raise VersionError("no other mesh of this family is built, so there is nothing to scale to: name fewer meshes")
-    ref = fixed[0]
+    # every level rebuilt (to give each the shared fix): the sizes stay as they are around the medium's real count
+    ref = fixed[0] if fixed else next((x for x in ("medium", "coarse", "fine") if real.get(x)), None)
+    if ref is None:
+        raise VersionError("no mesh of this family is built yet, so there is nothing to scale to")
     briefs = []
     for role in want:
         m = next(x for x in pay["plan"] if x["role"] == role)
+        if m.get("kept"):
+            # the delivered base build given as a member: rebuilt from its own commands with the shared fix
+            m["next_scale"] = 1.0
+            briefs.append(_family_brief(pay, m, 1.0, int(real.get(role) or pay["base_cells"]),
+                                        why=f"build #{pay['base_build']} again with the family's shared fix"))
+            continue
         cells = int(round(real[ref] * r ** (dims * (ROLES.index(role) - ROLES.index(ref)))))
         now_scale = float(m.get("scale_now") or m["scale"])
-        scale = now_scale * (real[role] / cells) ** (1.0 / dims) if real.get(role) else now_scale
+        scale = now_scale * (real[role] / cells) ** (1.0 / dims) if real.get(role) and role != ref else now_scale
         m["next_scale"] = scale
         briefs.append(_family_brief(pay, m, scale, cells,
-                                    why=f"its size scaled again so it has ratio {r:.2f} to the {ref} mesh"))
+                                    why=(f"its size scaled again so it has ratio {r:.2f} to the {ref} mesh"
+                                         if role != ref else "the same size again") +
+                                        (", with the family's shared fix" if pay.get("shared_fix") else "")))
     await store().update_proposal(p["id"], payload=pay, updated_at=_now())
     return briefs, want
 
@@ -1255,6 +1545,7 @@ async def family_fix_started(session_id: str, study_id: str, roles: Iterable[str
         if m.get("build"):
             m["earlier"] = [*(m.get("earlier") or []), m["build"]]
         m["build"], m["scale_now"] = int(n), m.pop("next_scale", None) or m["scale"]
+        m.pop("kept", None)                 # (a base build rebuilt with the shared fix is a member built like the others)
     await store().update_proposal(p["id"], payload=pay, updated_at=_now())
 
 
@@ -1310,6 +1601,7 @@ def family_table(members: list[dict], dims: int) -> dict:
         facts = _facts_of(m.get("build_obj")) if m.get("build_obj") is not None else {}
         rows.append({"role": m["role"], "build": m.get("build"), "cells": _num(facts.get("cells")),
                      "h_mm": _h(facts, dims), "worst_shape": _num(facts.get("worst_shape")),
+                     "under_floor": _num(facts.get("under_floor")),
                      "delivered": m.get("build_obj") is not None and _delivered(m["build_obj"])})
     ratios = []
     for a, b in zip(rows, rows[1:], strict=False):   # coarse -> medium, medium -> fine
@@ -1335,10 +1627,16 @@ def family_card_done(study_id: str, pay: Mapping, members: list[dict]) -> dict:
             bits.append(f"h {m['h_mm']:.3g} mm")
         if m["worst_shape"] is not None:
             bits.append(f"worst shape {value_words('worst_shape', m['worst_shape'])}")
+        if m.get("under_floor") is not None:
+            bits.append(f"{int(m['under_floor'])} under the floor")
         rows.append([m["role"].capitalize(), " · ".join(bits)])
     measured = [r for r in table["ratios"] if r]
     if measured:
         rows.append(["Ratio", " · ".join(f"{r:.2f}" for r in measured)])
+    if pay.get("mode") == "as_set":
+        rows.append(["Bad spots", "Built once, as asked: bad spots left as they are"])
+    elif pay.get("shared_fix"):
+        rows.append(["Same fix", fix_card_words(pay["shared_fix"])])
     saved = sum(1 for m in members if m.get("version"))
     rows.append(["Saved as", pay["set"] if saved == 3 else f"{pay['set']} ({saved} of 3)"])
     return {"kind": "family", "ref": study_id, "title": f"Mesh family · {pay['name']}", "rows": rows, "more": 0,
@@ -1439,6 +1737,8 @@ async def flush_offers(session_id: str) -> list[tuple[str, dict]]:
 
 __all__ = ["FIELDS", "LINK_LIFE", "PROPOSALS", "ROLES", "VERSIONS", "Item", "MemoryStore", "NotFound", "SqlStore",
            "VersionError", "available_items", "bundle_link", "bundle_prefix", "count_words", "delete", "diff",
-           "family_facts", "family_fix_briefs", "family_fix_started", "family_table", "family_targets", "finish_family", "flush_offers", "get_record", "get_version",
+           "family_budget_words", "family_facts", "family_fix_briefs", "fix_card_words", "fix_words", "level_fix",
+           "shared_fix",
+           "with_fix", "family_fix_started", "family_table", "family_targets", "finish_family", "flush_offers", "get_record", "get_version",
            "list_versions", "make", "next_minor", "parse_number", "propose", "propose_family", "shape",
            "start_family", "store", "study_ended", "value_words", "version_card"]

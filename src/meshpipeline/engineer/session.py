@@ -2260,6 +2260,13 @@ class EngineerSession:
         refused, message = self._claims(message, self.s.get("delivered"))
         if refused:
             return refused
+        # THE WORKSPACE'S OWN CHECKS OF A REPLY (ws_registry hook reply_check, engineer/ws_tools/lead_promises: no
+        # promise of a later action with no room for it; a study's budget said in words)
+        for got in WS.run_hooks("reply_check", self, message):
+            if isinstance(got, dict) and got.get("refused"):
+                return {"refused": str(got["refused"])}
+            if isinstance(got, dict) and str(got.get("message") or "").strip():
+                message = str(got["message"]).strip()
         self._keep_expect(expect)
         if plan:
             self.s["card_plan"] = plan
