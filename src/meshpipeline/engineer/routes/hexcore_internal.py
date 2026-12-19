@@ -68,6 +68,9 @@ class HexCoreInternal(HexCore):
             row.update({k: v for k, v in sizes.get(name, {}).items() if k not in ("name", "role")}
                        or {k: p[k] for k in ("diameter_mm", "area_mm2", "near_mm") if p.get(k) is not None})
             out.append(row)
+        if not any(str(p.get("type") or "") in ("inlet", "outlet") for p in patches):
+            out.append({"name": "(the openings)", "is": "none confirmed yet: the user marks where the flow goes in and "
+                                                        "out on the part check, and Proceed waits for that"})
         if not staged:
             out.append({"name": "(the fluid)", "is": "the part's inside between the openings: built and measured when "
                                                     "the run starts, before the first build"})

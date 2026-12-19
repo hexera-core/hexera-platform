@@ -34,6 +34,9 @@ START_GATE = True
 STEP = source_ref(owner_id="alice", filename="bracket.step", source_id="22222222-2222-4222-8222-222222222222")
 
 
+STL = SimpleNamespace(suffix_hint=".stl", original_filename="duct.stl")
+
+
 def _session(**kw) -> SimpleNamespace:
     base = {"id": SID, "owner_id": "alice", "job_id": None, "purpose": "", "messages": [],
             "geometry_source": source_row(STEP), "intake_gate": {}, "intake_patches": [], "dimensionality": ""}
@@ -60,7 +63,12 @@ class _Store:
     (pm.PurposeReading(route=pm.ROUTE_FEA), {}, EC.EARLY_FEA),
     (pm.PurposeReading(route=pm.ROUTE_FLOW, topology="external"), {}, EC.EARLY_CFD),
     (pm.PurposeReading(route=pm.ROUTE_FLOW), {}, EC.EARLY_UNSAID),
-    (pm.PurposeReading(route=pm.ROUTE_FLOW, topology="internal"), {}, None),
+    # 19 Dec: flow through a part, and CFD from a triangle file, are Opus's from the first message too
+    (pm.PurposeReading(route=pm.ROUTE_FLOW, topology="internal"), {}, EC.EARLY_CFD),
+    (pm.PurposeReading(route=pm.ROUTE_FLOW, topology="internal"), {"geometry_source": STL}, EC.EARLY_CFD),
+    (pm.PurposeReading(route=pm.ROUTE_FLOW, topology="external"), {"geometry_source": STL}, EC.EARLY_CFD),
+    (pm.PurposeReading(route=pm.ROUTE_FLOW), {"geometry_source": STL}, EC.EARLY_UNSAID),
+    (pm.PurposeReading(), {"geometry_source": STL}, EC.EARLY_UNSAID),
     (pm.PurposeReading(route=pm.ROUTE_ELECTRONICS), {}, None),
     (pm.PurposeReading(), {"job_id": uuid.uuid4()}, None),
     (pm.PurposeReading(), {"geometry_source": None}, None),
@@ -265,3 +273,50 @@ async def test_the_press_on_no_route_of_opus_still_says_there_is_no_plan(monkeyp
     monkeypatch.setattr(msg, "_last_run", no_run)
     why, held = await msg.arm_for_press(SID, "alice", session_repo=Repo(row), db_factory=db)
     assert why == msg.NO_PLAN_REPLY and held is None and row.intake_gate == {}
+
+
+# ----------------------------------------------------------------------- flow through a part before the plan step
+THROUGH = [{"role": "user", "content": "Mesh the water flowing through this pipe for CFD"}]
+OPENINGS = [{"name": "inlet", "type": "inlet", "area_mm2": 314.0}, {"name": "outlet", "type": "outlet",
+                                                                    "area_mm2": 314.0}, {"name": "wall", "type": "wall"}]
+
+
+def test_flow_through_a_part_is_read_from_the_words_before_the_purpose_is_written(monkeypatch):
+    monkeypatch.setattr(pm, "reading_for", lambda messages: pm.PurposeReading(route=pm.ROUTE_FLOW,
+                                                                              topology="internal"))
+    row = _session(messages=THROUGH, geometry_source=STL)
+    assert EC.early_route(row) == EC.EARLY_CFD and EC.purpose_of(row) == "cfd"
+    assert EC.early_through(row) and EC.flow_of(row) == {"flow_topology": "internal", "intake_patches": []}
+    assert not EC.through_confirmed(row)
+    row = _session(messages=THROUGH, geometry_source=STL, intake_patches=OPENINGS)
+    assert not EC.through_confirmed(row)                  # (what the file is not confirmed yet: nothing assumed)
+    row = _session(messages=THROUGH, geometry_source=STL, intake_patches=OPENINGS, input_kind="solid-body")
+    assert EC.through_confirmed(row) and EC.flow_of(row)["intake_patches"] == OPENINGS
+    # a purpose written wins over the words: round a body stays round a body
+    assert not EC.early_through(_session(messages=THROUGH, purpose="external_cfd"))
+
+
+def test_the_record_made_at_the_press_through_a_part_carries_its_openings():
+    payload = ap.engineer_payload(EC.EARLY_CFD, domain="duct.stl", patches=OPENINGS, through=True,
+                                  input_kind="solid-body")
+    assert payload["purpose"] == "internal_cfd" and payload["patches"] == OPENINGS
+    assert payload["mesh_engine"] == "bodyfit" and payload["input_kind"] == "solid-body"
+    with pytest.raises(ValueError):
+        ap.engineer_payload(EC.EARLY_CFD, patches=OPENINGS, through=True)      # never an assumed input kind
+    snap, sel = ap.create_for_engineer(owner_id="alice", session_id=str(SID), payload=payload, source_ref=STEP,
+                                       revision="r1", proposal_msg_count=4)
+    ok, why = ap.verify(ap.rearm(snap, user_msg_count=4), owner_id="alice", session_id=str(SID), selection=sel,
+                        user_msg_count=5)
+    assert ok, why
+
+
+def test_proceed_waits_for_the_openings_through_a_part(monkeypatch):
+    monkeypatch.setattr(pm, "reading_for", lambda messages: pm.PurposeReading(route=pm.ROUTE_FLOW,
+                                                                              topology="internal"))
+    assert CP._openings_due(_session(messages=THROUGH, geometry_source=STL)) is True
+    assert CP._openings_due(_session(messages=THROUGH, geometry_source=STL, intake_patches=OPENINGS)) is True
+    assert CP._openings_due(_session(messages=THROUGH, geometry_source=STL, intake_patches=OPENINGS,
+                                     input_kind="solid-body")) is False
+    monkeypatch.setattr(pm, "reading_for", lambda messages: pm.PurposeReading(route=pm.ROUTE_FLOW,
+                                                                              topology="external"))
+    assert CP._openings_due(_session(messages=THROUGH, geometry_source=STL)) is False

@@ -1746,8 +1746,12 @@ async def _engineer_approval(db, locked, owner_id: str, gate: dict, *, session_r
     if source_ref is None:
         return None
     ref = getattr(locked, "geometry_source", None)
+    through = route == EC.EARLY_CFD and EC.early_through(locked)
+    if through and not EC.through_confirmed(locked):
+        return None             # (the card says so first: card_press.OPENINGS_FIRST)
     payload = ap.engineer_payload(route, domain=str(getattr(ref, "original_filename", "") or ""),
-                                  patches=list(getattr(locked, "intake_patches", None) or []))
+                                  patches=list(getattr(locked, "intake_patches", None) or []), through=through,
+                                  input_kind=str(getattr(locked, "input_kind", "") or ""))
     users = sum(1 for m in getattr(locked, "messages", None) or [] if isinstance(m, dict) and m.get("role") == "user")
     snap, sel = ap.create_for_engineer(owner_id=owner_id, session_id=str(locked.id), payload=payload,
                                        source_ref=source_ref, revision=str(gate.get("revision") or "engineer"),
