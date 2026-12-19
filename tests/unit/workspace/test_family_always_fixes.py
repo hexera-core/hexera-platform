@@ -1,0 +1,342 @@
+# Responsibility: Verify Areen's 19 Dec rule that every build looks at its mesh and fixes its bad spots, on families
+#   and studies too: a study left without a mode fixes; untouched (as_set) builds only with the user's own words, and
+#   then the card says the bad spots stay; a family's levels are fixed and every level gets the same fix (one shared
+#   fix, sizes scaled per level), inside the builds the card said; the budget is said in words; and the lead's reply
+#   never promises a later action it has no room or tool for.
+# Boundaries: fake study engines (the lead's FakeEngine, package 04's real engine on its memory store), the fake ledger
+#   and object store, and a recorded Opus. No mesher: each worker's delivered commands are kept by hand, as the worker
+#   keeps them. Public parts only; the numbers are made up for tests.
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+from meshpipeline.application import study_lead as LEAD
+from meshpipeline.application import study_service as SS
+from meshpipeline.application import study_workers as SW
+from meshpipeline.application import version_service as VS
+from meshpipeline.engineer.ws_tools import lead_promises as LP
+from meshpipeline.engineer.ws_tools import study_lead as T
+
+from .test_study_lead_fakes import Lead, says
+
+
+def _support():
+    name = "_hexera_versions_support"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("test_versions_support.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+S = _support()
+SID = S.SID
+AIM = {"field": "worst_shape", "better": "high"}
+LIMITS = [{"field": "cells", "op": "<=", "value": 2_000_000}]
+
+
+@pytest.fixture
+def lead(fake_ledger, fake_session, monkeypatch):
+    got = Lead(fake_ledger, fake_session(), monkeypatch)
+    yield got
+    got.close()
+
+
+def _propose(s, **kw):
+    args = {"name": "Bracket shape", "aim": AIM, "limits": LIMITS,
+            "vary": [{"field": "base_size_mm", "from": 2, "to": 6}], "plan": "a map of 3, then up to 9 more",
+            "budget": 12, "card_numbers": ["cells", "worst_shape"],
+            "points": [{"commands": [{"op": "size", "where": ["all"], "size_mm": 2 + i}]} for i in range(3)], **kw}
+    return T.propose_study(s, args)
+
+
+# ------------------------------------------------------------------------------------------------- the study modes
+def test_a_study_left_without_a_mode_looks_at_and_fixes_every_build(lead):
+    got = _propose(says(lead.s, "find the best worst shape under 2 M cells"))
+    st = lead.engine.studies[got["study"]]
+    assert st["worker_mode"] == "fix"
+    assert {b["mode"] for b in LEAD.study_meta(got["study"])["first_round"]} == {"fix"}
+    rows = dict(lead.cards[-1]["rows"])
+    assert rows["Workers"] == "Each build is looked at and its bad spots fixed"
+    assert got["budget_words"] == "3 builds first, plus up to 9 more builds"
+    assert "3 builds first, plus up to 9 more builds" in got["say"] and lead.s.t["must_say"]["spare"] == 9
+
+
+def test_untouched_builds_need_the_users_own_words_and_the_card_says_the_bad_spots_stay(lead):
+    s = says(lead.s, "find the best worst shape under 2 M cells")
+    refused = _propose(s, worker_mode="as_set")
+    assert "as_set_said" in refused["refused"] and not lead.engine.studies
+    refused = _propose(s, worker_mode="as_set", as_set_said="build each one once, untouched")
+    assert "user's own words" in refused["refused"] and not lead.engine.studies
+
+    s = says(lead.s, "Compare base sizes 2 to 6 mm: build each one once, untouched, no fixing")
+    got = _propose(s, worker_mode="as_set", as_set_said="build each one once, untouched")
+    assert lead.engine.studies[got["study"]]["worker_mode"] == "as_set"
+    assert dict(lead.cards[-1]["rows"])["Workers"] == ("As you asked: each build once, untouched; bad spots stay as "
+                                                       "they are")
+    assert "bad spots stay" in got["say"]
+
+
+def test_a_point_cannot_build_untouched_in_a_study_that_fixes():
+    with pytest.raises(LEAD.Refused, match="only for a study the user asked to be untouched"):
+        LEAD.brief({"commands": [], "mode": "as_set"}, {"worker_mode": "fix"})
+    assert LEAD.brief({"commands": []}, {"worker_mode": "fix"})["mode"] == "fix"
+    assert LEAD.brief({"commands": []}, {})["mode"] == "fix"
+    assert LEAD.brief({"commands": [], "mode": "as_set"}, {"worker_mode": "as_set"})["mode"] == "as_set"
+
+
+def test_the_workers_words_say_look_and_fix_and_untouched_says_the_spots_stay():
+    assert SW.MODE_WORDS["fix"].startswith("LOOK AND FIX") and "under the quality floor" in SW.MODE_WORDS["fix"]
+    assert "they stay as they are" in SW.MODE_WORDS["as_set"]
+    assert LEAD.MODES[0] == LEAD.DEFAULT_MODE == "fix"
+
+
+# -------------------------------------------------------------------------------------------- the reply guard
+@pytest.mark.parametrize("words", [
+    "Two levels keep a few bad elements. I'll come back to those.",
+    "I will fix them later.",
+    "We'll revisit the fillet once the fine mesh is done.",
+    "Let me get back to you on the slot.",
+    "I'll look at the coarse mesh again after that.",
+])
+def test_a_later_action_of_the_leads_own_is_a_promise(words):
+    assert LP.promises(words)
+
+
+@pytest.mark.parametrize("words", [
+    "A later build could fix them: one more build per level; say if you want it.",
+    "I'll tell you when the round ends.",
+    "Press Proceed on the card to start it.",
+    "The fine mesh has 3 elements under the floor at the slot end.",
+])
+def test_plain_facts_and_offers_are_no_promise(words):
+    assert LP.promises(words) == []
+
+
+def test_a_promise_with_nothing_building_is_sent_back_once_then_taken_out(lead):
+    s = says(lead.s, "how did the family go?")
+    msg = "Every level has 0 under the floor except the fine one, 3 at the slot. I'll come back to those."
+    got = LP.reply_check(s, msg)
+    assert "nothing wakes you later" in got["refused"] and "one more build per level" in got["refused"]
+    again = LP.reply_check(s, msg)
+    assert again == {"message": "Every level has 0 under the floor except the fine one, 3 at the slot."}
+
+
+def test_a_promise_while_a_round_is_building_with_builds_left_goes_as_it_is(lead):
+    s = says(lead.s, "start it")
+    got = _propose(s)
+    lead.press(got["study"])
+    assert LP.building_now(lead.sid) == {"name": "Bracket shape", "left": 9}
+    assert LP.reply_check(says(lead.s, "and then?"), "I'll come back to the worst spot once the round is done.") \
+        is None
+    # every build of the budget used: a fix promised for later has no room
+    lead.engine.studies[got["study"]]["budget"]["used"] = 12
+    refused = LP.reply_check(says(lead.s, "and then?"), "I'll fix the fillet later.")
+    assert "no builds are left" in refused["refused"]
+
+
+def test_the_reply_must_say_the_builds_past_the_first_round(lead):
+    s = says(lead.s, "coarse medium fine please")
+    LP.must_say(s, "3 meshes at once, plus up to 3 more builds", spare=3)
+    assert "say the budget in words" in LP.reply_check(s, "The family is on the card. Press Proceed.")["refused"]
+    s = says(lead.s, "coarse medium fine please")
+    LP.must_say(s, "3 meshes at once, plus up to 3 more builds", spare=3)
+    assert LP.reply_check(s, "3 meshes, plus up to three more builds to put the same fix on every level.") is None
+    # a worker never talks to the user
+    s.role = "worker"
+    assert LP.reply_check(s, "I'll come back to those.") is None
+
+
+def test_the_engineers_reply_tool_runs_the_check(tmp_path, fake_ledger, monkeypatch):
+    from tests.unit.engineer import synthetic_parts as SP
+    from tests.unit.engineer.recorded import checker_passes, session
+
+    import meshpipeline.settings.providers as provcfg
+    from meshpipeline.engineer import ws_registry as WS
+    from meshpipeline.engineer.ports import Recorded, reply
+    monkeypatch.setattr(provcfg, "ENGINEER_TALK_EFFORT", "medium")
+    assert "reply_check" in WS.HOOKS
+    lead = Lead(fake_ledger, _Bare(), monkeypatch)       # (the engine port: no study of the part is building)
+    try:
+        eng = Recorded([reply(("reply", {"message": "The shape is fine. I'll come back to the holes later."})),
+                        reply(("reply", {"message": "The shape is fine. One more build would refine the holes; say "
+                                                    "if you want it."}))])
+        s = session(tmp_path, SP.plate_with_holes(tmp_path), eng, checker_passes())
+        out = asyncio.run(s.talk("how is it?"))
+        assert out.messages[-1].endswith("say if you want it.")
+        assert "I'll come back" not in " ".join(out.messages)
+    finally:
+        lead.close()
+
+
+class _Bare:
+    session_id = "s_bare"
+    role = "lead"
+    t: dict = {}
+
+
+# ----------------------------------------------------------------------------------- the family: the same fix
+@pytest.fixture
+def env(monkeypatch, fake_ledger):
+    e = S.install(monkeypatch, fake_ledger)
+    SS.reset()
+    e.study_store = SS.use_memory()
+    SS.configure(pusher=lambda *a: None, hooks=lambda *a: None, starter=lambda **k: None,
+                 owner=lambda sid: ("u1", None), history=lambda *a: None)
+    monkeypatch.setattr(VS, "_studies", lambda: SS)
+    monkeypatch.setattr(SW, "_store", lambda: e.objects)
+    yield e
+    SS.reset()
+
+
+PLAN = [{"op": "size", "where": ["all"], "size_mm": 4.0}, {"op": "growth", "rate": 1.2}]
+OPTIMISE = {"op": "optimise", "method": "netgen", "passes": 4}
+
+
+def _local(mm):
+    return {"op": "size", "where": ["F12"], "size_mm": mm}
+
+
+def _deliver(env, study, build, extra=(), *, cells, under, worst):
+    """The worker's delivered mesh: its brief's commands and what it added, kept as the worker keeps them."""
+    brief = SS.worker_brief(study, build)["brief"]
+    SW.keep_commands({"id": study}, build, brief["commands"], [*brief["commands"], *extra])
+    env.build(build, facts={**S.CAR_FACTS, "cells": cells, "under_floor": under, "worst_shape": worst},
+              files=S.CAR_FILES)
+
+
+async def test_every_level_is_fixed_and_then_gets_the_same_fix(env):
+    got = await VS.propose_family(SID, ratio=1.4, commands=PLAN, name="Bracket", cells=1_000_000)
+    rows = dict(got["card"]["rows"])
+    assert rows["Bad spots"] == "Each mesh looked at and fixed, the same fix on every level"
+    assert got["spare"] == 3 and "plus up to 3 more builds (one per level)" in got["budget_words"]
+    started = await VS.start_family(SID, got["study"])
+    workers = env.study_store.rounds(got["study"])[0]["workers"]
+    assert {w["brief"]["mode"] for w in workers} == {"fix"}
+    assert all("every level gets the SAME fix" in w["brief"]["note"] for w in workers)
+    b = started["builds"]
+    # each level's worker fixed its own bad spots, differently: the coarse a shape pass, the medium a local size
+    _deliver(env, got["study"], b["coarse"], [OPTIMISE], cells=380_000, under=0, worst=0.21)
+    _deliver(env, got["study"], b["medium"], [_local(0.5)], cells=1_040_000, under=0, worst=0.24)
+    _deliver(env, got["study"], b["fine"], [], cells=2_860_000, under=2, worst=0.07)
+    said = await VS.family_facts(got["study"])
+    assert "coarse: #" in said and "its fix: optimise netgen passes 4" in said and "2 under the quality floor" in said
+    assert "not fixed the same way" in said and "Lacking part of it: coarse, medium, fine" in said
+    assert "fix_family with roles ['coarse', 'medium', 'fine']" in said and "3 of the 3 build(s) left" in said
+
+    briefs, roles = await VS.family_fix_briefs(SID, got["study"], ["coarse", "medium", "fine"])
+    assert roles == ["coarse", "medium", "fine"]
+    for brief, scale in zip(briefs, (1.4, 1.0, 1 / 1.4), strict=True):
+        local = next(c for c in brief["commands"] if c["op"] == "size" and c["where"] == ["F12"])
+        assert local["size_mm"] == pytest.approx(0.5 * scale, rel=1e-3), "the local size scales with its level"
+        assert {k: v for k, v in next(c for c in brief["commands"] if c["op"] == "optimise").items()
+                if k != "sources"} == OPTIMISE
+        assert brief["mode"] == "fix" and "shared fix is already in your commands" in brief["note"]
+    rnd = SS.start_round(got["study"], why="The same fix on every level.", briefs=briefs)
+    new = [w.build for w in rnd.workers]
+    await VS.family_fix_started(SID, got["study"], roles, new)
+    for n, cells in zip(new, (390_000, 1_070_000, 2_940_000), strict=True):
+        _deliver(env, got["study"], n, cells=cells, under=0, worst=0.22)
+    said = await VS.family_facts(got["study"])
+    assert "Every level carries the same fix" in said and "The ratio is met and the levels are comparable" in said
+    assert "under the quality floor after" not in said
+    sent = await VS.study_ended(got["study"])
+    done = dict(sent[0][1]["rows"])
+    assert "0 under the floor" in done["Fine"] and "a shape pass" in done["Same fix"]
+    assert "a finer size" in done["Same fix"] and "F12" not in done["Same fix"]
+
+
+async def test_with_too_few_builds_left_the_lead_says_what_it_would_take(env):
+    got = await VS.propose_family(SID, ratio=1.4, commands=PLAN, name="Bracket", cells=1_000_000)
+    started = await VS.start_family(SID, got["study"])
+    b = started["builds"]
+    _deliver(env, got["study"], b["coarse"], [OPTIMISE], cells=380_000, under=0, worst=0.21)
+    _deliver(env, got["study"], b["medium"], [], cells=1_040_000, under=1, worst=0.08)
+    _deliver(env, got["study"], b["fine"], [], cells=2_860_000, under=3, worst=0.06)
+    pay = (await VS._family_of(SID, got["study"]))["payload"]
+    members = await VS._members(SID, pay)
+    table = VS.family_table(members, 3)
+    fixes = VS.level_fixes(got["study"], pay, members)
+    lines = " ".join(VS._fix_lines(pay, table, fixes, [], 1))
+    assert "Only 1 build(s) are left" in lines and "one more build per level" in lines
+    assert "medium, fine would take 2" in lines and "Never promise to come back" in lines
+    assert "medium 1, fine 3" in lines
+
+
+async def test_a_family_the_user_asked_to_be_untouched_says_its_bad_spots_stay(env):
+    got = await VS.propose_family(SID, ratio=1.4, commands=PLAN, name="Bracket", cells=1_000_000, mode="as_set")
+    assert dict(got["card"]["rows"])["Bad spots"] == ("As you asked: each mesh built once, bad spots stay as they "
+                                                     "are")
+    await VS.start_family(SID, got["study"])
+    workers = env.study_store.rounds(got["study"])[0]["workers"]
+    assert {w["brief"]["mode"] for w in workers} == {"as_set"} and SS.get_study(got["study"]).worker_mode == "as_set"
+    assert all("Change nothing else" in w["brief"]["note"] for w in workers)
+    with pytest.raises(VS.VersionError, match="fix .the default. or as_set"):
+        await VS.propose_family(SID, ratio=1.4, commands=PLAN, cells=1_000_000, mode="free")
+
+
+async def test_commands_written_as_tool_calls_are_refused_with_the_shape_to_use(env):
+    """Lab run 19 Dec: Opus wrote the family's commands as tool calls twice and was told only "give the commands"."""
+    for wrong in ([{"tool": "set_size", "args": {"where": ["all"], "size_mm": 2.5}}],
+                  [{"cmd": "set_size", "where": ["all"], "size_mm": 2.5}]):
+        with pytest.raises(VS.VersionError, match='never as a tool call'):
+            await VS.propose_family(SID, ratio=1.3, commands=wrong, cells=50_000)
+
+
+async def test_a_delivered_base_level_is_rebuilt_only_to_take_the_shared_fix(env):
+    env.build(14, facts=S.CAR_FACTS, files=S.CAR_FILES)
+    base = [{"op": "size", "mm": 4.0}, {"op": "count_target", "elements": 3_000_000}]
+    got = await VS.propose_family(SID, base_build=14, ratio=1.3, commands=base, name="Wing")
+    started = await VS.start_family(SID, got["study"])
+    b = started["builds"]
+    _deliver(env, got["study"], b["coarse"], cells=1_550_000, under=0, worst=0.2)
+    _deliver(env, got["study"], b["fine"], cells=7_470_000, under=0, worst=0.2)
+    with pytest.raises(VS.VersionError, match="as it is"):
+        await VS.family_fix_briefs(SID, got["study"], ["medium"])          # no fix to share: the base stays
+    _deliver(env, got["study"], b["fine"], [OPTIMISE], cells=7_470_000, under=0, worst=0.2)
+    briefs, roles = await VS.family_fix_briefs(SID, got["study"], ["medium", "coarse"])
+    assert roles == ["medium", "coarse"] and all(any(c["op"] == "optimise" for c in x["commands"]) for x in briefs)
+    assert "build #14 again with the family's shared fix" in briefs[0]["note"]
+
+
+def test_a_levels_fix_reads_in_the_familys_own_sizes_and_a_rework_never_travels():
+    base = VS.scaled_commands(PLAN, 1.4, "")
+    delivered = [*base, _local(0.7), {"op": "rework", "base": "b1", "tool": "improve_quality"}]
+    got = VS.level_fix(base, delivered, 1.4)
+    assert got["own_rework"] is True
+    assert got["fix"] == [_local(pytest.approx(0.5))]
+    shared = VS.shared_fix([[_local(0.5)], [_local(0.4), OPTIMISE]])
+    assert _local(0.4) in shared and OPTIMISE in shared and len(shared) == 2, "a size takes the smaller of two"
+    assert VS.with_fix(PLAN, [_local(0.4)])[-1] == _local(0.4)
+
+
+def test_two_merges_of_different_faces_are_two_settings_and_both_go_on_every_level():
+    """Lab run 19 Dec (shaft coupler): every level merged F9+F10 and F11+F12; the shared fix kept only F11+F12."""
+    base = [{"op": "size", "where": ["all"], "size_mm": 0.35}]
+    merges = [{"op": "mesh_faces_as_one", "faces": ["F9", "F10"]}, {"op": "mesh_faces_as_one", "faces": ["F12", "F11"]}]
+    got = VS.level_fix(base, [*base, *merges, {"op": "optimise", "method": "netgen"}])["fix"]
+    assert {tuple(sorted(c.get("faces") or [])) for c in got} == {("F10", "F9"), ("F11", "F12"), ()}
+    shared = VS.shared_fix([got, VS.level_fix(base, [*base, *merges])["fix"]])
+    assert sorted(tuple(sorted(c["faces"])) for c in shared if c["op"] == "mesh_faces_as_one") == \
+        [("F10", "F9"), ("F11", "F12")]
+    assert [c for c in VS.with_fix(base + merges[:1], shared) if c["op"] == "mesh_faces_as_one"] == \
+        [c for c in shared if c["op"] == "mesh_faces_as_one"]
+
+
+def test_the_cards_same_fix_row_is_plain_words_and_opus_gets_the_places():
+    """Lab run 19 Dec: the card read "mesh faces as one · mesh faces as one · optimise · size size 0.039 mm at {...}"."""
+    fix = [{"op": "mesh_faces_as_one", "faces": ["F9", "F10"]}, {"op": "mesh_faces_as_one", "faces": ["F11", "F12"]},
+           {"op": "optimise", "method": "netgen"},
+           {"op": "size", "where": [{"sphere": [0.07, 1.5, 7.9, 0.2]}, {"sphere": [0.07, -1.5, 7.9, 0.2]}],
+            "size_mm": 0.039}]
+    assert VS.fix_card_words(fix) == ("faces meshed as one at 2 places · a shape pass · "
+                                      "a finer size of 0.039 mm at 2 places")
+    said = VS.fix_words(fix)
+    assert "F9, F10" in said and "optimise netgen" in said and "size 0.039 mm at within 0.2 mm of (0.07, 1.5, 7.9)" in said
+    assert "size size" not in said

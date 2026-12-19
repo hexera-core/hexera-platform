@@ -18,7 +18,7 @@ router = APIRouter(tags=["workspace"])
 
 #: what the caller reads when the study is not on this part (or not theirs)
 STUDY_NOT_FOUND = "This study was not found."
-#: a picture's file name as study_workers.keep_pictures writes it
+#: a picture's file name as the study worker keeps it
 _PICTURE = re.compile(r"^[A-Za-z0-9_.\-]{1,120}\.png$")
 
 

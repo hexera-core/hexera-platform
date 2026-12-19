@@ -201,8 +201,8 @@ async def _family(env, ratio=1.3):
 async def test_a_family_round_a_delivered_build_waits_for_proceed_then_builds_the_other_two(env):
     got = await _family(env)
     st = env.studies.studies[got["study"]]
-    assert st["kind"] == "family" and st["status"] == "waiting_proceed" and st["worker_mode"] == "as_set"
-    assert st["budget"]["builds"] == 4 and env.studies.rounds == {}      # (the other two, and two more to put right)
+    assert st["kind"] == "family" and st["status"] == "waiting_proceed" and st["worker_mode"] == "fix"
+    assert st["budget"]["builds"] == 5 and env.studies.rounds == {}      # (the other two, and one more per level)
     rows = {r[0]: r[1] for r in got["card"]["rows"]}
     assert got["card"]["kind"] == "family" and got["card"]["buttons"] == ["proceed"]
     assert rows["Coarse"] == "every size \u00d7 1.30 \u00b7 about 1.5 M cells" and rows["Fine"].endswith("about 7.5 M cells")
@@ -210,7 +210,7 @@ async def test_a_family_round_a_delivered_build_waits_for_proceed_then_builds_th
     assert rows["Kept fixed"] == "First layer 0.012 mm" and rows["Saved as"] == "Wing family v1"
     started = await VS.start_family(SID, got["study"])
     briefs = env.studies.rounds[got["study"]][0]["briefs"]
-    assert [b["mode"] for b in briefs] == ["as_set"] * 2 and {b["parent"] for b in briefs} == {14}
+    assert [b["mode"] for b in briefs] == ["fix"] * 2 and {b["parent"] for b in briefs} == {14}
     targets = [b["commands"][-1]["elements"] for b in briefs]
     assert targets == [round(3_400_000 / 1.3 ** 3), round(3_400_000 * 1.3 ** 3)]
     for b in briefs:

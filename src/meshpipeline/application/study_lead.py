@@ -29,8 +29,10 @@ from meshpipeline.application import study_pick as PICK
 
 logger = logging.getLogger(__name__)
 
-#: the worker modes a study may give its workers (contract 8.4 worker_mode)
-MODES = ("as_set", "fix", "free")
+#: the worker modes a study may give its workers (contract 8.4 worker_mode). EVERY BUILD LOOKS AND FIXES (Areen, 19 Dec):
+#: "fix" is the default; "as_set" (build once, no fix) only when the user's own words ask for untouched meshes
+MODES = ("fix", "free", "as_set")
+DEFAULT_MODE = "fix"
 #: the most numbers a study's swarm card shows per finished build (spec 6.4: "the 2-3 numbers that matter")
 MAX_CARD_NUMBERS = 4
 #: the turn kind of the lead's wake after a round (spec F10: "a talk turn of kind 'study round'")
@@ -217,9 +219,28 @@ def vary_words(vary: list[dict[str, Any]]) -> str:
     return " · ".join(out)
 
 
-MODE_WORDS = {"as_set": "As set: each build once, for a fair comparison",
-              "fix": "Fix bad spots after the first build",
-              "free": "Free: change anything to meet the limits"}
+MODE_WORDS = {"fix": "Each build is looked at and its bad spots fixed",
+              "free": "Free: change anything to meet the limits, bad spots fixed",
+              "as_set": "As you asked: each build once, untouched; bad spots stay as they are"}
+
+
+def as_set_refused(said: Any) -> str:
+    """"" when an as_set study may be made: the user's own words asking for untouched meshes are given (the tool
+    checks they are this message's); else the refusal in words."""
+    if not str(said or "").strip():
+        return ("as_set needs `as_set_said`: the user's own words asking for untouched, build-once meshes. Without "
+                "them every build looks at its mesh and fixes its bad spots: use 'fix' (the default) or 'free'")
+    return ""
+
+
+def budget_said(first: int, budget: int, what: str = "builds") -> str:
+    """THE BUDGET IN WORDS for Opus's message (Areen, 19 Dec: a budget of 5 was never said): the first round, and the
+    builds past it when there are any."""
+    spare = int(budget) - int(first)
+    head = f"{int(first)} {what}" if what != "builds" else f"{int(first)} build{'' if first == 1 else 's'} first"
+    if spare <= 0:
+        return head
+    return f"{head}, plus up to {spare} more build{'' if spare == 1 else 's'}"
 
 
 def time_words(seconds: Any) -> str:
@@ -375,12 +396,17 @@ def _engine_extras(fn: Any, **kw: Any) -> dict[str, Any]:
 def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: list[dict[str, Any]],
             vary: list[dict[str, Any]], worker_mode: str, plan: str, budget: int, card_numbers: list[str],
             engine_name: str | None = None, kind: str = "study", meta: dict[str, Any] | None = None,
-            user_cells: int | None = None, points: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            user_cells: int | None = None, points: list[dict[str, Any]] | None = None,
+            as_set_said: str = "") -> dict[str, Any]:
     """create_study, code's estimate added, the card put up. Nothing runs before the card's Proceed, which starts
     `points` as the first round (start_first_round). `user_cells`: the cell count
-    the user typed, only when they typed one (04's cell ceiling lets builds past its own limit only then)."""
+    the user typed, only when they typed one (04's cell ceiling lets builds past its own limit only then).
+    `worker_mode` left empty is "fix"; "as_set" needs `as_set_said` (the user's own words, checked by the tool)."""
+    worker_mode = str(worker_mode or "").strip() or DEFAULT_MODE
     if worker_mode not in MODES:
         raise Refused(f"worker_mode must be one of {', '.join(MODES)}")
+    if worker_mode == "as_set" and as_set_refused(as_set_said):
+        raise Refused(as_set_refused(as_set_said))
     try:
         budget = int(budget)
     except (TypeError, ValueError) as exc:
@@ -413,7 +439,8 @@ def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: l
     card = study_card(study)
     if first:
         card["rows"].append(["First round", f"{len(first)} build{'' if len(first) == 1 else 's'} at once"])
-    adopt(str(session_id), study["id"], kind, first_round=first, **(meta or {}))
+    adopt(str(session_id), study["id"], kind, first_round=first,
+          **({"as_set_said": str(as_set_said).strip()} if worker_mode == "as_set" else {}), **(meta or {}))
     try:
         registry().emit_card(str(session_id), card)
     except Exception:  # noqa: BLE001 - the study stands; the card is in the result for Opus to say
@@ -424,8 +451,21 @@ def propose(session_id: str, *, name: str, aim: dict[str, Any] | None, limits: l
     return {"study": study["id"], "status": study.get("status") or "waiting_proceed", "card": card,
             **({"estimate": study["estimate"]} if study.get("estimate") else {"estimate": "not measured"}),
             **({"replaced": [r.get("title") for r in replaced]} if replaced else {}),
+            "budget_words": budget_said(len(first), budget), "spare": max(0, budget - len(first)),
+            "say": say_words(worker_mode, budget_said(len(first), budget)),
             "next": f"Nothing has started: {CR.PRESS_ONLY}. The press starts the first round; you are woken when it "
                     "ends."}
+
+
+def say_words(mode: str, budget: str) -> str:
+    """What Opus's message must say about a study or family it just put on the card: the budget in words, and, when
+    the user asked for untouched meshes, that bad spots stay."""
+    out = f"Say the budget in words in your message: \"{budget}\"."
+    if mode == "as_set":
+        out += " Say plainly that, as they asked, each mesh is built once and its bad spots stay as they are."
+    else:
+        out += " Each build is looked at and its bad spots fixed; you may say so."
+    return out
 
 
 def adopt(session_id: str, study_id: str, kind: str, **meta: Any) -> None:
@@ -458,10 +498,14 @@ def turn_words(session: Any) -> tuple[str, dict[str, Any]]:
 
 # ------------------------------------------------------------------------------------------------------ rounds
 def brief(point: dict[str, Any], study: dict[str, Any]) -> dict[str, Any]:
-    """One worker's brief (study_service.WorkerBrief) from the lead's point."""
-    mode = str(point.get("mode") or study.get("worker_mode") or "as_set")
+    """One worker's brief (study_service.WorkerBrief) from the lead's point. A point builds untouched (as_set) only in
+    a study the user asked to be untouched."""
+    mode = str(point.get("mode") or study.get("worker_mode") or DEFAULT_MODE)
     if mode not in MODES:
         raise Refused(f"a point's mode must be one of {', '.join(MODES)}")
+    if mode == "as_set" and study.get("worker_mode") != "as_set":
+        raise Refused("as_set is only for a study the user asked to be untouched; every other build looks at its mesh "
+                      "and fixes its bad spots: give 'fix' or 'free', or leave mode out")
     commands = point.get("commands")
     if not isinstance(commands, list):
         raise Refused("each point needs `commands`: the full engineer commands its worker starts from")
@@ -983,6 +1027,6 @@ def notice(session_id: str, study: dict[str, Any]) -> None:
         logger.warning("study lead: the phone notice failed - session=%s", session_id, exc_info=True)
 
 
-__all__ = ["MODES", "Refused", "WAKE_KIND", "current_study", "retire", "end", "get_study", "notice", "on_round_done",
+__all__ = ["DEFAULT_MODE", "MODES", "Refused", "as_set_refused", "budget_said", "say_words", "WAKE_KIND", "current_study", "retire", "end", "get_study", "notice", "on_round_done",
            "on_study_ended", "on_turn_end", "adopt", "propose", "start_first_round", "round_facts", "start_round", "study_card",
            "study_meta", "turn_context"]

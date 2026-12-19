@@ -169,7 +169,7 @@ def _study(route, n: int = 2, name: str = "Bracket base size vs worst shape") ->
     got = T.propose_study(route.lead.s, {
         "name": name, "aim": {"field": "worst_shape", "better": "high"},
         "limits": [{"field": "cells", "op": "<=", "value": 30_000}],
-        "vary": [{"field": "base_size_mm", "from": 2, "to": 9}], "worker_mode": "as_set", "plan": f"a map of {n}",
+        "vary": [{"field": "base_size_mm", "from": 2, "to": 9}], "worker_mode": "fix", "plan": f"a map of {n}",
         "budget": 6, "card_numbers": ["cells", "worst_shape"],
         "points": [{"commands": [{"op": "size", "where": ["all"], "size_mm": 3 + k}]} for k in range(n)]})
     assert "study" in got, got

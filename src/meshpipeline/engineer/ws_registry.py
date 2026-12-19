@@ -33,7 +33,7 @@ ROLES = frozenset({"lead", "worker"})
 #: every turn, in every mode and for both roles: (session) -> items {key, text, build?, count?}, the part's facts as
 #: they stand; the session says each item's text the first time it exists and again when it changes (_part_news)
 HOOKS = frozenset({"turn_context", "turn_facts", "between_calls", "after_build", "job_end", "turn_end",
-                   "card_emitted", "view_emitted", "study_round_done", "study_ended"})
+                   "card_emitted", "view_emitted", "study_round_done", "study_ended", "reply_check"})
 #: the package load_all imports
 TOOLS_PACKAGE = "meshpipeline.engineer.ws_tools"
 

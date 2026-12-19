@@ -84,7 +84,7 @@ def test_far_apart_areas_are_tried_at_once_and_joined_by_one_build(lead):
     (join_brief,) = lead.engine.briefs[sid][1]
     assert [c["where"] for c in join_brief["commands"]] == [{"faces": ["F1"]}, {"faces": ["F9"]}]
     assert all(c["op"] == "rework" and c["base"] == f"#{lead.base}" for c in join_brief["commands"])
-    assert join_brief["mode"] == "as_set" and join_brief["rework_of"] == lead.base
+    assert join_brief["mode"] == "fix" and join_brief["rework_of"] == lead.base
     # the joined mesh is checked whole, as every build is: here the fake check comes back clean
     (j,) = joined["builds"]
     _clean(lead, j, 0.18)

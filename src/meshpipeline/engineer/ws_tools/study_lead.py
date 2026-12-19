@@ -65,33 +65,61 @@ def look_sample_points(session, args: dict[str, Any]) -> dict[str, Any]:
     "change it. No mesh of the part is needed first. Nothing runs until the user presses Proceed on the card, which "
     "starts `points` as the first round; no words start it. aim: the one number to make best, which way, "
     "and the tolerance that counts as reached. limits: what every build must meet (cells, y+ estimate, layer cover, "
-    "cells across thin walls ...). vary: the settings you will search. worker_mode: 'as_set' (each build once, a "
-    "fair comparison of settings), 'fix' (each worker may fix bad spots after its first build: the best mesh at each "
-    "point) or 'free' (change anything to meet the limits). plan: one line on how you will search ('a map of 8, then "
-    "up to 16 more near the best'). budget: the most builds the study may use, as the user will approve it. "
+    "cells across thin walls ...). vary: the settings you will search. worker_mode: 'fix' (THE DEFAULT: every worker "
+    "looks at its mesh and fixes its bad spots after its first build, so each point gets its best mesh) or 'free' "
+    "(change anything to meet the limits). 'as_set' (each build once, untouched, bad spots left as they are) ONLY when "
+    "the user's own words ask for untouched, build-once meshes: give those words as as_set_said, and say plainly in "
+    "your message that the bad spots stay. plan: one line on how you will search ('a map of 8, then "
+    "up to 16 more near the best'). budget: the most builds the study may use, as the user will approve it; your "
+    "message says it in words ('8 builds first, plus up to 16 more near the best'). "
     "card_numbers: the 2-3 fact keys each finished build shows on the live card. engine: the engine the builds use, "
     "for the estimate.",
     {"name": {"type": "string"},
      "aim": {"type": "object", "properties": {"field": _FIELD, "better": {"type": "string", "enum": ["high", "low"]},
                                               "tolerance": _NUM}, "required": ["field", "better"]},
      "limits": {"type": "array", "items": _LIMIT}, "vary": {"type": "array", "items": _VARY},
-     "worker_mode": {"type": "string", "enum": list(LEAD.MODES)}, "plan": {"type": "string"},
+     "worker_mode": {"type": "string", "enum": list(LEAD.MODES), "default": LEAD.DEFAULT_MODE},
+     "as_set_said": {"type": "string", "description": "only with worker_mode as_set: the user's own words from this "
+                     "message asking for untouched, build-once meshes"},
+     "plan": {"type": "string"},
      "budget": {"type": "integer"}, "card_numbers": {"type": "array", "items": {"type": "string"}},
      "engine": {"type": "string"},
      "points": {"type": "array", "items": _POINT, "description": "the first round, one build per point, all at once: a "
                 "map over the ranges (look_sample_points gives a spread-out set)"},
      "user_cells": {"type": "integer", "description": "the cell count the user typed, only when they typed one"}},
-    ["name", "aim", "limits", "vary", "worker_mode", "plan", "budget", "card_numbers", "points"]))
+    ["name", "aim", "limits", "vary", "plan", "budget", "card_numbers", "points"]))
 def propose_study(session, args: dict[str, Any]) -> dict[str, Any]:
     points = [p for p in args.get("points") or [] if isinstance(p, dict)]
     if not points:
         return {"refused": "give `points`: the first round's builds, each with its full commands. The card's Proceed "
                            "starts them"}
-    return _run(LEAD.propose, str(session.session_id), name=args.get("name"), aim=args.get("aim"),
-                limits=list(args.get("limits") or []), vary=list(args.get("vary") or []),
-                worker_mode=str(args.get("worker_mode") or ""), plan=str(args.get("plan") or ""),
-                budget=args.get("budget"), card_numbers=list(args.get("card_numbers") or []),
-                engine_name=args.get("engine") or None, user_cells=_whole(args.get("user_cells")), points=points)
+    mode = str(args.get("worker_mode") or "").strip() or LEAD.DEFAULT_MODE
+    said = str(args.get("as_set_said") or "").strip()
+    if mode == "as_set":
+        refused = untouched_refused(session, said)
+        if refused:
+            return {"refused": refused}
+    got = _run(LEAD.propose, str(session.session_id), name=args.get("name"), aim=args.get("aim"),
+               limits=list(args.get("limits") or []), vary=list(args.get("vary") or []),
+               worker_mode=mode, plan=str(args.get("plan") or ""),
+               budget=args.get("budget"), card_numbers=list(args.get("card_numbers") or []),
+               engine_name=args.get("engine") or None, user_cells=_whole(args.get("user_cells")), points=points,
+               as_set_said=said)
+    if not got.get("refused"):
+        from meshpipeline.engineer.ws_tools import lead_promises as LP
+        LP.must_say(session, got.get("budget_words") or "", spare=got.get("spare") or 0)
+    return got
+
+
+def untouched_refused(session, said: str) -> str:
+    """"" when the user's own words of this message ask for untouched meshes (`said`); else the refusal in words."""
+    from meshpipeline.application import card_rule as CR
+    first = LEAD.as_set_refused(said)
+    if first:
+        return first
+    quoted = CR.quoted(session, said)
+    return (f"{quoted}: as_set is only for untouched meshes the user asked for in this message. Use 'fix' (the "
+            "default) or 'free'") if quoted else ""
 
 
 def _whole(v: Any) -> int | None:
@@ -107,7 +135,7 @@ def _whole(v: Any) -> int | None:
     "Start the next round of a study the user approved: one build per point, all at once, each built by a worker Opus "
     "from its brief. The first round is not yours to start: the card's Proceed starts it. A "
     "point: commands (the full engineer commands its worker starts from, your settings for that point), and "
-    "optionally mode (as_set / fix / free, else the study's), parent (the build it follows), report (fact keys to "
+    "optionally mode (fix / free, else the study's; as_set only in a study the user asked to be untouched), parent (the build it follows), report (fact keys to "
     "report, else the card's numbers) and note (what the worker should know). why: one line the user reads on the "
     "round ('searching base 3-4.5 mm and growth 1.15-1.22 near #9 and #11'). Code never goes past the approved "
     "budget: more builds need a changed card and a new press. "
@@ -243,11 +271,13 @@ When the user gives a goal with limits ("best worst shape under 20 M cells, try 
 can run a study. We do not solve: better always means a better measured mesh (shape, size, layers, fit to the CAD,
 that it builds), never a better lift, drag or temperature. Say "y+ estimate", never "y+".
 1. Look first: the part, its past builds, the cost. Then propose_study: name, aim (one number, which way, and the
-   tolerance that counts as reached), limits, what you vary, how far workers may go (as_set for a fair comparison of
-   settings, fix for the best mesh at each point, free when the goal matters more than which setting did it), a one-line
+   tolerance that counts as reached), limits, what you vary, how far workers may go (fix, the default: every worker
+   looks at its mesh and fixes its bad spots; free when the goal matters more than which setting did it; as_set,
+   untouched builds, ONLY when the user's own words ask for that - then say plainly that bad spots stay), a one-line
    plan, the budget in builds, the 2-3 numbers the live card shows, and points: the first round, a map over the ranges
    (look_sample_points gives a spread-out set if you want one), each point with its full commands. A fresh part gets
-   its study card straight away: no mesh is needed first.
+   its study card straight away: no mesh is needed first. Your message says the budget in words: the first round and
+   the builds past it ("8 builds first, plus up to 16 more near the best").
 2. The card's Proceed starts that first round. Say one short line, then stop: you are woken when the round ends.
 3. Woken with a round's results: read the numbers and the pictures, write 2-3 short lines (which builds are best, what
    the numbers show, where you search next), then start the next round near the best builds, or end.
@@ -256,7 +286,11 @@ that it builds), never a better lift, drag or temperature. Say "y+ estimate", ne
 5. The closing is ONE lean message: a headline with the best build, its number and its key figures; one line per
    thing to look at; one line per ask. Then the plot of the aim against each varied setting, and compare_builds of the
    best two. Offer the version of the winner; it is saved only after the user's Proceed.
-One failed build never ends a study: read it like any result. Use only numbers from the record.""")
+One failed build never ends a study: read it like any result. Use only numbers from the record.
+NEVER PROMISE A LATER ACTION YOU HAVE NO ROOM OR TOOL FOR. You act only when the user writes, or when a round you
+started ends and wakes you. "I'll come back to those", "I'll fix that later", "I'll look again after" are true only
+while a round of yours is building AND builds are left in what the user approved. Otherwise say what it would take
+and let the user choose: "one more build per level would fix them; say if you want it".""")
 
 REG.prompt("""ONE LIVE CARD, STARTED ONLY BY ITS PROCEED BUTTON. The same on every route: FEA, shell, external and
 internal CFD.
@@ -298,4 +332,5 @@ answers it. Anything else you do not know: say plainly that you don't know. Neve
 works.""")
 
 
-__all__ = ["end_study", "look_sample_points", "look_study", "propose_study", "reopen_part_check", "study_round"]
+__all__ = ["end_study", "look_sample_points", "look_study", "propose_study", "reopen_part_check", "study_round",
+           "untouched_refused"]

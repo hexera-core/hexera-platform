@@ -1,8 +1,9 @@
 # Responsibility: ONE WORKER OPUS ENGINEER'S TURN (workspace package 04, spec 6.2): the build a lead's brief asked for,
 #   made by a full engineer (engineer/session.py EngineerSession) with its own record on the part's CAD, through the
-#   engineer's own routes, in the mode the brief gives (as_set: build exactly once; fix: local fixes after the first
-#   build; free: change anything to meet the limits) - then its build finished in the ledger and its place in the
-#   round settled. It never talks to the user; it reports to the lead (report_to_lead, engineer/ws_tools/worker.py).
+#   engineer's own routes, in the mode the brief gives (fix, the default: look at the mesh and fix its bad spots after
+#   the first build; free: change anything to meet the limits; as_set: build exactly once, only when the user asked for
+#   untouched meshes) - then its build finished in the ledger, its commands kept (a family puts the same fix on every
+#   level from them), and its place in the round settled. It never talks to the user; it reports to the lead (report_to_lead, engineer/ws_tools/worker.py).
 # Owns: the worker's folder and record key (settings/study.WORKER_KEY), the brief's words to the worker, the facts of
 #   its build from the engineer's record, the cell ceiling checked on the measured mesh, the pictures and mesh kept
 #   in the store under the study, and the plain reason when nothing was delivered.
@@ -49,11 +50,14 @@ def use_runner(runner: Runner | None) -> Runner | None:
 STEPS = 4
 #: the brief's mode in the worker's own words
 MODE_WORDS = {
-    "as_set": "AS SET: build these commands exactly once and measure. Change nothing, rebuild nothing: this build is "
-              "compared fairly with the others.",
-    "fix": "FIX BAD SPOTS: build these commands first; after that you may fix bad spots locally (rework_region and "
-           "local commands) and rebuild. Keep the commands the brief set everywhere else.",
-    "free": "FREE: start from these commands and change anything you need to meet the study's limits.",
+    "fix": "LOOK AND FIX: build these commands first. Then look at the mesh like any build (look_views on its bad "
+           "spots, look_bad_elements) and fix every bad spot where it is - elements under the quality floor first - "
+           "with a local command, and rebuild, until none is left or a fix gives no gain. Keep the commands the brief "
+           "set everywhere else. Your report says what you fixed and anything left: where, and how many.",
+    "free": "FREE: start from these commands and change anything you need to meet the study's limits; look at the "
+            "mesh and fix its bad spots too.",
+    "as_set": "AS SET, AS THE USER ASKED: build these commands exactly once and measure. Change nothing, rebuild "
+              "nothing. Your report says where the bad spots are and how many: they stay as they are.",
 }
 
 
@@ -671,6 +675,8 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
         session.save()
         REC.save(here, key)
         rec = session.s["builds"].get(str(out.delivered or ""), {}) if out.delivered else {}
+        if out.delivered:
+            keep_commands(study, build, list(brief.get("commands") or []), list(rec.get("controls") or []))
         doing("Reporting", step=STEPS, of=STEPS)
         result = facts_of_record(rec, session.s.get("controls") or [])
         result["tries"] = [{"id": b, "kept": b == out.delivered,
@@ -777,6 +783,40 @@ def facts_of_record(rec: Mapping[str, Any], controls: list[Mapping[str, Any]]) -
 def study_key(study_id: str, build: int, name: str) -> str:
     """Where a study build's own files are kept: its mesh, its downloads, its worker's record and every picture."""
     return f"studies/{study_id}/b{int(build)}/{name}"
+
+
+#: a study build's commands: what its brief set and what its delivered mesh was built with (the worker's fixes are the
+#: difference - a family's shared fix is made from them, application/version_service.level_fixes)
+COMMANDS_FILE = "commands.json"
+
+
+def keep_commands(study: Mapping[str, Any], build: int, brief: list[Any], delivered: list[Any]) -> str:
+    """The brief's commands and the delivered mesh's, kept under the study build. '' when not kept (that build's fix
+    then reads as not known, never as none)."""
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / COMMANDS_FILE
+            f.write_text(json.dumps({"brief": brief, "delivered": delivered}, default=str), encoding="utf-8")
+            key = study_key(study["id"], build, COMMANDS_FILE)
+            _store().upload_file(local_path=f, object_key=key, content_type="application/json")
+        return key
+    except Exception:  # noqa: BLE001 - the build stands; only its fix is not known
+        logger.warning("study worker: the commands of build #%s were not kept", build, exc_info=True)
+        return ""
+
+
+def kept_commands(study_id: str, build: int) -> dict[str, Any] | None:
+    """{"brief", "delivered"} of a study build, as its worker kept them; None when none were kept."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="study_commands_") as tmp:
+        dest = Path(tmp) / COMMANDS_FILE
+        try:
+            _store().download_file(object_key=study_key(study_id, build, COMMANDS_FILE), destination=dest)
+            got = json.loads(dest.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - not kept: not known
+            return None
+    return got if isinstance(got, dict) else None
 
 
 def _store() -> Any:
@@ -1011,6 +1051,6 @@ def picture_url(study: Mapping[str, Any], build: int, name: str) -> str:
     return f"/api/v1/parts/{study['session_id']}/studies/{study['id']}/builds/{int(build)}/pictures/{name}"
 
 
-__all__ = ["MODE_WORDS", "STEPS", "as_worker_record", "brief_words", "engineer_runner", "facts_of_record",
-           "held_to_ceiling", "keep_mesh", "keep_view", "picture_url", "remake_view", "run_worker", "study_key",
-           "use_runner", "view_key", "worker_dir"]
+__all__ = ["COMMANDS_FILE", "MODE_WORDS", "STEPS", "as_worker_record", "brief_words", "engineer_runner",
+           "facts_of_record", "held_to_ceiling", "keep_commands", "keep_mesh", "keep_view", "kept_commands",
+           "picture_url", "remake_view", "run_worker", "study_key", "use_runner", "view_key", "worker_dir"]
