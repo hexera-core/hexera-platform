@@ -75,7 +75,8 @@ def test_a_refused_rework_stops_the_build_before_any_mesh_is_made(tmp_path, monk
     monkeypatch.setattr(HC, "run_child", lambda *a, **k: ran.append("child") or (0, "", ""))
     monkeypatch.setattr(HC, "run_case", lambda *a, **k: ran.append("case") or {"rc": 0})
     route = HC.HexCore.__new__(HC.HexCore)
-    route.cad, route.k, route.threads, route.base, route.state = "", 1.0, 1, "", {}
+    # the part's file is behind GmshFea.cad, a read-only property since a5693c84e (the part is read from the upload on)
+    route._cad, route.k, route.threads, route.base, route.state = "", 1.0, 1, "", {}
     route.job_id = "j"
     rw = [{"id": "c2", "op": "rework", "base": "b1", "tool": "layers", "where": {"faces": ["F3"]}}]
     r = route.build(tmp_path, "b2", [{**CONTROLS[0], "size_mm": 3.0}] + rw)
