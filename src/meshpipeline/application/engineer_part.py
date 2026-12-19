@@ -54,13 +54,21 @@ def _facts_now(session_id: str) -> tuple[dict | None, dict[str, Any]]:
     return stored, PI.in_unit(facts, bound_unit(session_id))
 
 
-def _route_for(here: Path, session_id: str, owner_id: str, source: dict | None, purpose: str) -> tuple[Any, str, Any]:
-    """(the maker of the purpose's route from a PartInput, the route's name, its final check)."""
+def _route_for(here: Path, session_id: str, owner_id: str, source: dict | None, purpose: str,
+               flow: dict | None = None) -> tuple[Any, str, Any]:
+    """(the maker of the purpose's route from a PartInput, the route's name, its final check). `flow`: a CFD session's
+    flow through a part (engineer_chat.flow_of) - the hex core inside a part, with the openings the user approved."""
+    kw: dict[str, Any] = {}
     if purpose == "cfd":
         # (the talk builds nothing: the run plans each hex core case from the run's staged body and state)
-        from meshpipeline.engineer.routes.hexcore import HexCore
         from meshpipeline.engines import cfd_engineer as CE
-        cls: Any = HexCore
+        if CE.internal_flow(flow):
+            from meshpipeline.engineer.routes.hexcore_internal import HexCoreInternal
+            cls: Any = HexCoreInternal
+            kw = {"state": dict(flow or {})}
+        else:
+            from meshpipeline.engineer.routes.hexcore import HexCore
+            cls = HexCore
         name, check = "bodyfit", CE.final_check
     else:
         from meshpipeline.engineer.routes.gmsh_fea import GmshFea
@@ -68,16 +76,17 @@ def _route_for(here: Path, session_id: str, owner_id: str, source: dict | None, 
         cls, name, check = GmshFea, "gmsh", FE.final_check
 
     def make_route(part: Any) -> Any:
-        route = cls(part.path, part.unit_to_mm)
+        route = cls(part.path, part.unit_to_mm, **kw)
         route.part = part.job()
         # (set_unit: the user's unit, recorded where the check, the scene, a proposed run and the run all read it)
-        route.unit_change = unit_changer(Path(here), session_id, source, purpose, owner_id=owner_id)
+        route.unit_change = unit_changer(Path(here), session_id, source, purpose, owner_id=owner_id, flow=flow)
         return route
     return make_route, name, check
 
 
 def talk_part(here: Path, session_id: str, source: dict | None, purpose: str = "fea",
-              doing: Callable[[str], None] | None = None, *, fresh: bool = False, owner_id: str = "") -> TalkPart:
+              doing: Callable[[str], None] | None = None, *, fresh: bool = False, owner_id: str = "",
+              flow: dict | None = None) -> TalkPart:
     """THE PART READ HERE AND NOW (the reading at upload, a study worker's build - never a chat turn, which uses
     chat_part): its scene read into `here` the best way that works (part_input.ensure_scene: the check's canonical
     file, else the next best reading, at last the check's facts alone), or taken from the finished reading of the
@@ -94,7 +103,7 @@ def talk_part(here: Path, session_id: str, source: dict | None, purpose: str = "
             PI.with_check(scene, facts)
         elif doing is not None:
             doing(LOOKING)
-    make_route, name, check = _route_for(here, session_id, owner_id, source, purpose)
+    make_route, name, check = _route_for(here, session_id, owner_id, source, purpose, flow)
     route, _part = PI.ensure_scene(here, upload, facts, make_route,
                                    check_skin=lambda folder: _check_skin(stored, folder),
                                    understanding=_understanding(session_id))
@@ -102,7 +111,7 @@ def talk_part(here: Path, session_id: str, source: dict | None, purpose: str = "
 
 
 def chat_part(here: Path, session_id: str, owner_id: str, source: dict | None, purpose: str = "fea",
-              doing: Callable[[str], None] | None = None) -> TalkPart:
+              doing: Callable[[str], None] | None = None, *, flow: dict | None = None) -> TalkPart:
     """THE PART A CHAT TURN ANSWERS FROM, AT ONCE (18 Dec, Areen: "until its read, the agent answers whatever it can"):
     the conversation's own scene, else the reading made since the upload (take_reading). While that reading runs, or
     when it failed, a scene of the facts there are so far: the file, the check's measurements, what the pictures showed
@@ -121,8 +130,8 @@ def chat_part(here: Path, session_id: str, owner_id: str, source: dict | None, p
     if not scene.exists():
         reading = take_reading(here, session_id, owner_id, source, facts.get("scale_to_m"))
         if reading["state"] == "here":
-            return talk_part(here, session_id, source, purpose, doing, owner_id=owner_id)
-    make_route, name, check = _route_for(here, session_id, owner_id, source, purpose)
+            return talk_part(here, session_id, source, purpose, doing, owner_id=owner_id, flow=flow)
+    make_route, name, check = _route_for(here, session_id, owner_id, source, purpose, flow)
     if reading["state"] == "done":
         PI.with_check(scene, facts)
         upload = _upload(session_id, source)
@@ -236,7 +245,7 @@ async def _change_unit(session_id: str, unit: Any) -> dict[str, Any]:
 
 
 def unit_changer(here: Path, session_id: str, source: dict | None, purpose: str, *,
-                 owner_id: str = "") -> Callable[[str], dict[str, Any]]:
+                 owner_id: str = "", flow: dict | None = None) -> Callable[[str], dict[str, Any]]:
     """What the engineer's set_unit calls: the unit recorded as the user's (_change_unit), then the part as it stands in
     the new unit (chat_part: it is read again in the background) - the result says what changed and carries the new
     route as "route" and where the reading stands as "part_reading". Never raises."""
@@ -253,7 +262,7 @@ def unit_changer(here: Path, session_id: str, source: dict | None, purpose: str,
             return {"refused": f"the unit could not be recorded just now ({type(exc).__name__}): nothing changed"}
         if got.get("changed"):
             shutil.rmtree(Path(here) / "scene", ignore_errors=True)
-            part = chat_part(Path(here), session_id, owner_id, source, purpose)
+            part = chat_part(Path(here), session_id, owner_id, source, purpose, flow=flow)
             got["route"], got["part_reading"] = part.route, part.reading
             logger.info("engineer part: the unit changed %s -> %s, the part's reading in it: %s - session=%s",
                         got.get("from"), got.get("to"), part.reading["state"], session_id)

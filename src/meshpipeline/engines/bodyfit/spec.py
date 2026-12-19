@@ -43,13 +43,13 @@ def _gates() -> tuple:
 
 
 def _build_driver():
-    from meshpipeline.engines.bodyfit.driver import drive
+    # every hex core CFD run is the engineer's (engines/cfd_engineer): there is no rule-planned run
+    from meshpipeline.engines.cfd_engineer import drive
     return drive
 
 
 def _run_driver():
-    # EXTERNAL CFD ON A CAD BODY IS THE AI MESH ENGINEER'S (engines/cfd_engineer): it plans the hex core's case from
-    # the user's words and sends each build to the mesh machine; any other run keeps the driver above
+    # CFD round a body or through a part, from CAD or a triangle file, is the engineer's (engines/cfd_engineer)
     from meshpipeline.engines.cfd_engineer import driver_for
     return driver_for
 

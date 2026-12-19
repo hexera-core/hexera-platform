@@ -649,25 +649,27 @@ def brief_words(study: Mapping[str, Any], brief: Mapping[str, Any], build: int, 
     return "\n".join(lines)
 
 
-def _session_info(session_id: str) -> tuple[dict | None, str, list[dict[str, str]]]:
-    """The part's upload (the chat's source payload), its purpose ("fea" or "cfd") and the faces the user named with a
-    role (fea_engineer.named_roles of its intake patches), from the session row."""
+def _session_info(session_id: str) -> tuple[dict | None, str, list[dict[str, str]], dict]:
+    """The part's upload (the chat's source payload), its purpose ("fea" or "cfd"), the faces the user named with a
+    role (fea_engineer.named_roles of its intake patches) and a CFD session's flow through a part
+    (engineer_chat.flow_of: {} round a body), from the session row."""
     from concurrent.futures import ThreadPoolExecutor
 
-    async def read() -> tuple[dict | None, str, list[dict[str, str]]]:
-        from meshpipeline.application.engineer_chat import purpose_of
+    async def read() -> tuple[dict | None, str, list[dict[str, str]], dict]:
+        from meshpipeline.application.engineer_chat import flow_of, purpose_of
         from meshpipeline.application.engineer_followup import _own_db
         from meshpipeline.contracts.geometry_source import GeometrySourceRef
         from meshpipeline.persistence.repositories.session_repository import SessionRepository
         async with _own_db() as db:
             row = await SessionRepository().get_internal(db, uuid.UUID(str(session_id)))
             if row is None:
-                return None, "fea", []
+                return None, "fea", [], {}
             from meshpipeline.engines.fea_engineer import named_roles
             src = row.geometry_source            # (loaded with the row: lazy="selectin")
             purpose = purpose_of(row)
             named = [] if purpose == "cfd" else named_roles({"intake_patches": row.intake_patches})
-            return (GeometrySourceRef.from_row(src).to_payload() if src is not None else None), purpose, named
+            return ((GeometrySourceRef.from_row(src).to_payload() if src is not None else None), purpose, named,
+                    flow_of(row))
     with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(lambda: asyncio.run(read())).result(timeout=60)
 
@@ -689,7 +691,7 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
     try:
         doing("Reading the part", step=1, of=STEPS)
         info = _session_info(sid)
-        source, purpose = info[0], info[1]
+        source, purpose, flow = info[0], info[1], info[3]
         REC.restore(sid, here)
         # THE FACES THE USER NAMED WITH A ROLE (19 Dec: every route the same in single, family and study): read with the
         # session, else as the part's conversation last told them to Opus; the worker is told them and its check holds
@@ -711,7 +713,7 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
             brief = {**brief, "base_id": base[1]}
         as_worker_record(here, brief, purpose, base)
         shutil.rmtree(here / "_base", ignore_errors=True)
-        part = talk_part(here, sid, source, purpose, lambda w: doing(w, step=1, of=STEPS))
+        part = talk_part(here, sid, source, purpose, lambda w: doing(w, step=1, of=STEPS), flow=flow)
         caps = Caps(rebuilds=0) if brief.get("mode") == "as_set" else Caps()
         # (the seam's handler fields: a worker's tools and hooks know it is a worker of this study, on this part)
         session = EngineerSession(here, purpose=purpose, routes={part.name: part.route},

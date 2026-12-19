@@ -97,7 +97,6 @@ def test_a_pipe_meshed_by_the_hex_core_is_never_shown_as_a_cube_core(tmp_path):
     core)". With no census the internal flow's line says what it builds; with no cubes planned the census still goes."""
     import dataclasses
 
-    from meshpipeline.engines.bodyfit import internal as BI
     from meshpipeline.engines.bodyfit import internal_run as IR
     fr, r = _result("bodyfit", None)
     r = dataclasses.replace(r, purpose="internal_cfd")
@@ -106,7 +105,6 @@ def test_a_pipe_meshed_by_the_hex_core_is_never_shown_as_a_cube_core(tmp_path):
     assert got["cell_census_layered"] is True and got["cell_census"]
     r = dataclasses.replace(r, mesh_size={"cells": 1, **got})
     assert fr._engine_line(r) == "Engine: wall-layer prisms and tetrahedra (no cube core in this mesh)"
-    assert "cube core" in BI.NO_CUBES_INSIDE and "hex core" in BI.NO_CUBES_INSIDE
 
 
 def test_the_cube_core_is_judged_on_the_cells_outside_the_layers():

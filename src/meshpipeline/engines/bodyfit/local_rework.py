@@ -347,8 +347,61 @@ def closed(T: np.ndarray) -> bool:
 
 
 # ------------------------------------------------------------------------------------------------- the refill
+#: a fill's stall guard: gmsh's 3D mesher can loop for good on a hole's surface (r3 missile_obj: one fill of a layer
+#: rework ran 2 h 49 min at full CPU and the run never ended). A fill runs in a child process; past this limit (a
+#: local fill takes seconds) the child is stopped and the fill fails like any other - the next fill is tried, and a
+#: rework none of them fills leaves its area as it was
+FILL_LIMIT_S = 300.0
+FILL_S_PER_TRIANGLE = 2e-3
+
+
 def fill(P_m: np.ndarray, T: np.ndarray, size_at, *, optimise: bool = True, threads: int = 1,
-         algorithm: int = 1) -> dict:
+         algorithm: int = 1, limit_s: float | None = None) -> dict:
+    """_fill_here in a forked child under FILL_LIMIT_S (+ FILL_S_PER_TRIANGLE a triangle of T): its result, or
+    RuntimeError with its reason or the stall. In-process where fork is not offered."""
+    import multiprocessing as mp
+    try:
+        ctx = mp.get_context("fork")
+    except ValueError:
+        return _fill_here(P_m, T, size_at, optimise=optimise, threads=threads, algorithm=algorithm)
+    limit = float(limit_s) if limit_s is not None else FILL_LIMIT_S + FILL_S_PER_TRIANGLE * len(T)
+    recv, send = ctx.Pipe(duplex=False)
+
+    def child() -> None:
+        try:
+            send.send(("ok", _fill_here(P_m, T, size_at, optimise=optimise, threads=threads, algorithm=algorithm)))
+        except BaseException as exc:  # noqa: BLE001 - every stop goes back to the parent as the fill's reason
+            send.send(("error", f"{type(exc).__name__}: {exc}"[:400]))
+        finally:
+            send.close()
+
+    proc = ctx.Process(target=child, daemon=True)
+    proc.start()
+    send.close()
+    try:
+        if not recv.poll(limit):
+            raise RuntimeError(f"gmsh did not finish the fill within {limit:.0f} s")
+        try:
+            kind, got = recv.recv()
+        except EOFError:
+            raise RuntimeError(f"the fill's process stopped (exit {proc.exitcode})") from None
+    finally:
+        recv.close()
+        if proc.is_alive():
+            proc.kill()
+        proc.join(10)
+        # as the fill in this process always did: gmsh is left finalized here (its model state gone), so the caller's
+        # next gmsh step starts from nothing as before
+        import gmsh
+        if gmsh.isInitialized():
+            gmsh.finalize()
+    if kind != "ok":
+        raise RuntimeError(got)
+    return got
+
+
+def _fill_here(P_m: np.ndarray, T: np.ndarray, size_at, *, optimise: bool = True, threads: int = 1,
+               algorithm: int = 1) -> dict:
     """Tetrahedra filling the closed surface T (point numbers into P_m, metres), adding no point on it. size_at(xyz
     in mm, (n, 3)) -> size in mm. Returns {"points_mm": new inner points, "tets": (k, 4) with numbers < len(P_m) for
     surface points and len(P_m) + i for the i-th new point} or raises with the reason."""

@@ -544,3 +544,19 @@ def test_tmp96_a_size_factor_halves_each_spot_and_keeps_the_grading():
                             {"changed": False, "ok": True, "why": "nothing to change", "factor": 0.5,
                              "median_mm": {"had": 2.0, "asked": 1.0}}, "b1")
     assert words.startswith("cells 0.5x the size they had (middle size 2 -> 1 mm)")
+
+
+def test_a_fill_that_never_finishes_is_stopped_and_fails_like_any_other(monkeypatch):
+    # r3 missile_obj: gmsh looped in one fill of a layer rework for 2 h 49 min and the run never ended. The fill runs
+    # in a child under a stall limit; past it the fill fails with the reason, and the caller tries the next fill
+    import time as _time
+    P = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], float) / 1000.0
+    T = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+    monkeypatch.setattr(LR, "_fill_here", lambda *a, **k: _time.sleep(60))
+    t0 = _time.monotonic()
+    with pytest.raises(RuntimeError, match="did not finish the fill within 2 s"):
+        LR.fill(P, T, lambda x: np.full(len(x), 1.0), limit_s=2.0)
+    assert _time.monotonic() - t0 < 20
+    monkeypatch.setattr(LR, "_fill_here", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the fill made no cells")))
+    with pytest.raises(RuntimeError, match="the fill made no cells"):
+        LR.fill(P, T, lambda x: np.full(len(x), 1.0), limit_s=30.0)

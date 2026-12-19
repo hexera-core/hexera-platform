@@ -22,11 +22,12 @@ ENGINES: dict[str, dict[str, Any]] = {
         "name_user_reads": "hex core",
         "purposes": ["cfd"],
         "default_for": "cfd",
-        "cells": "a block of hexahedra filling the air, prism boundary layers on the wall, and a thin band of "
-                 "tetrahedra joining the two",
+        "cells": "round a body: a block of hexahedra filling the air, prism boundary layers on the wall, and a thin "
+                 "band of tetrahedra joining the two; through a part: prism layers on the wall and tetrahedra filling "
+                 "the fluid, cubes in the wide passages only when asked (elements hexahedra)",
         "layers": "yes: gmsh prism layers on the wall (snappy layers as a fallback)",
         "speed": "medium: minutes for most bodies",
-        "good_for": "external flow round a body; mostly hexahedra with a body-fitted wall and clean layers; the "
+        "good_for": "flow round a body or through a part; mostly hexahedra with a body-fitted wall and clean layers; the "
                     "default for CFD",
         "limits": "needs one closed body; refinement inside the air steps in halvings of the hexahedra",
     },

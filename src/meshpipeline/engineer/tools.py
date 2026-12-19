@@ -99,7 +99,7 @@ LOOK = [
            "show": {"type": "array", "description": "in order, at most 12: a spot id ('S2'); a face or edge ('F12', "
                     "'E7'); a whole view ('user', 'opposite', 'front', 'back', 'left', 'right', 'top', 'bottom', "
                     "'iso', 'iso_back'); or {why, where: [faces / edges] or at_mm: [x, y, z], radius_mm}; or, on a "
-                    "flow mesh, a cut through it: {why, cut: {axis: 'x'|'y'|'z', at_mm, centre_mm: [x, y, z], "
+                    "flow mesh, an opening by its patch name ('inlet'), or a cut through it: {why, cut: {axis: 'x'|'y'|'z', at_mm, centre_mm: [x, y, z], "
                     "radius_mm}} - the layers, the grading and the cells inside, which a view of the wall cannot show",
                     "items": {}}}, ["show"]),
     _tool("look_record", "The job record: every message said in this conversation (both sides, in order), every "
@@ -364,7 +364,7 @@ def every(role: str = "lead") -> list[dict[str, Any]]:
 CHECKER_LOOK = _tool("look_views", "Look at the mesh under review: the views you choose, as one numbered sheet - spot "
                      "ids from the record ('S2'), faces or edges ('F12'), whole views ('user', 'opposite', 'front', "
                      "'iso', 'iso_back' ...), or {why, where: [faces / edges] or at_mm, radius_mm}; on a flow mesh "
-                     "also cuts through it, {why, cut: {axis, at_mm, centre_mm: [x, y, z], radius_mm}}, to see the "
+                     "also an opening by its patch name ('inlet') and cuts through it, {why, cut: {axis, at_mm, centre_mm: [x, y, z], radius_mm}}, to see the "
                      "layers at an edge and the grading round the part; at most 12.",
                      {"show": {"type": "array", "items": {}}}, ["show"])
 

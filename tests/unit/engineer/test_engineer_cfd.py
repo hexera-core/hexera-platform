@@ -1,4 +1,4 @@
-# Responsibility: Verify external CFD is hooked to the AI mesh engineer: which runs are the engineer's, the hex core route planning from the run's own staged body and state, each build sent to the mesh machine as its own pass, the CFD final check, the delivered case read as the engineer's, the chat path and the intake's after-plan question.
+# Responsibility: Verify CFD is hooked to the AI mesh engineer: every CFD run is the engineer's, the hex core route planning from the run's own staged body and state, each build sent to the mesh machine as its own pass, the CFD final check, the delivered case read as the engineer's, the chat path and the intake's after-plan question.
 # Boundaries: synthetic bodies only (tests/unit/engineer/synthetic_parts); no OpenFOAM run - the mesh machine is a stand-in.
 # Collaborates with: engines/cfd_engineer.py, engineer/routes/hexcore.py, engines/bodyfit/spec.py, application/engineer_chat.py, agents/intake/agent.py, pipeline/graph.py.
 from __future__ import annotations
@@ -18,16 +18,18 @@ from meshpipeline.engineer.routes import hexcore as HC  # noqa: E402
 from meshpipeline.engines import cfd_engineer as CE  # noqa: E402
 
 
-def test_external_cfd_on_the_hex_core_is_the_engineers_and_internal_keeps_its_driver(monkeypatch):
-    from meshpipeline.engines.bodyfit.driver import drive as platform
+def test_every_cfd_run_on_the_hex_core_is_the_engineers():
     from meshpipeline.engines.registry import get_spec
 
     spec = get_spec("bodyfit")
-    assert spec.build_driver_for({"purpose": "external_cfd"}) is CE.drive
-    assert spec.build_driver_for({"purpose": "internal_cfd"}) is platform
-    assert spec.build_driver_for({"purpose": "structural"}) is platform
-    monkeypatch.setattr(CE, "ENABLED", False)
-    assert spec.build_driver_for({"purpose": "external_cfd"}) is platform
+    for state in ({"purpose": "external_cfd"}, {"purpose": "internal_cfd"}, {"purpose": "cfd", "flow_topology": "internal"},
+                  {"purpose": "cfd", "flow_topology": "external"}, {}):
+        assert spec.build_driver_for(state) is CE.drive
+    assert spec.build_driver is CE.drive
+    assert isinstance(CE.job_for({"purpose": "internal_cfd"}), CE.InternalCfdJob)
+    assert isinstance(CE.job_for({"purpose": "cfd", "flow_topology": "internal"}), CE.InternalCfdJob)
+    assert type(CE.job_for({"purpose": "external_cfd"})) is CE.CfdJob
+    assert CE.internal_flow({"purpose": "internal_cfd"}) and not CE.internal_flow({"purpose": "external_cfd"})
 
 
 def _surface_in_metres(cad: Path, stl: Path) -> None:
@@ -179,16 +181,13 @@ def test_the_delivered_case_is_laid_in_the_run_as_the_hex_cores_and_read_as_the_
     assert CE.is_engineer_cfd(ws) and engineer_delivered({"openfoam_workspace": str(ws)})
 
 
-def test_a_body_with_no_cad_goes_on_with_the_platforms_hex_core_driver(tmp_path, monkeypatch):
-    import meshpipeline.engines.bodyfit.driver as BD
-
-    async def platform(workspace, state, **kw):
-        return "platform", kw["job_id"]
-
-    monkeypatch.setattr(BD, "drive", platform)
+def test_a_triangle_file_is_the_engineers_body_in_metres(tmp_path):
     (tmp_path / "input.stl").write_text("solid x\nendsolid x\n")
-    got = asyncio.run(CE.drive(tmp_path, {"purpose": "external_cfd"}, job_id="j9", publish=None, run=None))
-    assert got == ("platform", "j9")
+    assert CE.staged_cad(tmp_path) is None
+    assert CE.staged_body(tmp_path) == tmp_path / "input.stl"
+    assert CE.staged_to_metres(tmp_path) == 1.0
+    assert CE.CfdJob().staged(tmp_path) == tmp_path / "input.stl"
+    assert CE.staged_body(tmp_path / "nothing") is None
 
 
 def _session(name: str, purpose: str = "external_cfd", plan: bool = True):
@@ -197,14 +196,24 @@ def _session(name: str, purpose: str = "external_cfd", plan: bool = True):
                            intake_gate={"approval": {"payload": {"plan": 1}}} if plan else {})
 
 
-def test_an_external_cfd_session_on_a_cad_body_talks_to_the_engineer_at_the_plan_step():
+def test_every_cfd_session_talks_to_the_engineer_at_the_plan_step():
     from meshpipeline.application import engineer_chat as EC
 
-    assert EC.cfd_path(_session("body.step")) and EC.applies(_session("body.step"))
-    assert EC.purpose_of(_session("body.stp")) == "cfd"
+    for name, purpose in (("body.step", "external_cfd"), ("body.stl", "external_cfd"), ("duct.step", "internal_cfd"),
+                          ("duct.obj", "internal_cfd"), ("missile.glb", "external_cfd")):
+        assert EC.cfd_path(_session(name, purpose=purpose)) and EC.applies(_session(name, purpose=purpose))
+        assert EC.purpose_of(_session(name, purpose=purpose)) == "cfd"
     assert not EC.applies(_session("body.step", plan=False))               # the stage's questions still run
-    assert not EC.cfd_path(_session("body.stl"))                            # a triangle file keeps its route
-    assert not EC.cfd_path(_session("duct.step", purpose="internal_cfd"))
+    assert not EC.cfd_path(_session("bracket.step", purpose="structural"))
+
+
+def test_a_flow_through_a_part_carries_its_kind_and_openings_to_the_talk():
+    from meshpipeline.application import engineer_chat as EC
+
+    s = _session("duct.step", purpose="internal_cfd")
+    s.intake_patches = [{"name": "inlet", "role": "inlet"}, "junk"]
+    assert EC.flow_of(s) == {"flow_topology": "internal", "intake_patches": [{"name": "inlet", "role": "inlet"}]}
+    assert EC.flow_of(_session("body.step")) == {} and EC.flow_of(None) == {}
 
 
 def test_the_talk_turn_is_queued_with_the_cfd_job(monkeypatch):
@@ -229,8 +238,8 @@ def test_the_intake_asks_no_flow_conditions_under_the_engineers_cfd_plan():
         return SimpleNamespace(declared_case=(purpose, "solid-body"),
                                source_ref=SimpleNamespace(suffix_hint="", original_filename=name))
     assert _engineer_cfd(st("external_cfd", "car.step"))
-    assert not _engineer_cfd(st("external_cfd", "car.stl"))
-    assert not _engineer_cfd(st("internal_cfd", "duct.step"))
+    assert _engineer_cfd(st("external_cfd", "car.stl"))
+    assert _engineer_cfd(st("internal_cfd", "duct.step"))
     assert not _engineer_cfd(st("structural", "bracket.step"))
 
 
@@ -410,3 +419,18 @@ def test_a_graded_size_from_the_wall_is_the_fills_own_grading_and_curved_refinem
     assert plan["curvature_points"] == 0
     assert "sharp edges, thin edges" in off[0]["note"]
     assert off[1]["done"] and "sampled" in off[1]["note"], off[1]     # a formula is sampled, and said (16 Dec)
+
+
+def test_an_ecxml_thermal_model_and_a_session_with_no_upload_stay_off_the_engineers_cfd():
+    # ECXML keeps its own electronics-thermal pipeline (it is read as CAD, so the CAD test alone would take it)
+    from types import SimpleNamespace
+
+    from meshpipeline.application import engineer_chat as EC
+    from meshpipeline.engines import cfd_engineer as CE
+    ref = lambda name: SimpleNamespace(suffix_hint="", original_filename=name)  # noqa: E731
+    assert CE.engineer_upload(ref("part.step")) and CE.engineer_upload(ref("part.stl"))
+    assert CE.engineer_upload(ref("part.glb")) and CE.engineer_upload(ref("part.3dm"))
+    assert not CE.engineer_upload(ref("board.ecxml")) and not CE.engineer_upload(ref("board_ec.xml"))
+    assert not CE.engineer_upload(None) and not CE.engineer_upload(ref("notes.txt"))
+    session = SimpleNamespace(id="s", purpose="internal_cfd", geometry_source=ref("board.ecxml"))
+    assert not EC.cfd_path(session) and EC.purpose_of(session) == "fea"

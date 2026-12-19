@@ -141,6 +141,67 @@ def closed_surface(tris: np.ndarray) -> bool:
     return bool(len(counts)) and bool(np.all(counts == 2))
 
 
+#: how long gmsh may take to split a triangle surface into faces, at the least and per triangle, before the part is
+#: read as one face of its triangles instead (19 Dec, lab: a missile STL sent gmsh's face split into an endless loop and
+#: the talk waited on it for good)
+SPLIT_LIMIT_S = 120.0
+SPLIT_S_PER_TRIANGLE = 5e-4
+
+
+def drop_back_to_back(tris: np.ndarray) -> tuple[np.ndarray, int]:
+    """Triangles over the same three corners facing opposite ways enclose nothing, so they cancel in pairs (19 Dec: a
+    pair left on its own is a closed sliver of no volume that gmsh's face split never finishes on); copies facing the
+    same way are one triangle. Returns the triangles kept and how many were dropped."""
+    if len(tris) < 2:
+        return tris, 0
+    pts = tris.reshape(-1, 3)
+    span = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0))) or 1.0
+    _u, inverse = np.unique(np.round(pts / (1e-7 * span)).astype(np.int64), axis=0, return_inverse=True)
+    f = inverse.reshape(-1, 3)
+    _k, group, counts = np.unique(np.sort(f, axis=1), axis=0, return_inverse=True, return_counts=True)
+    if counts.max() < 2:
+        return tris, 0
+    group = group.reshape(-1)
+    o = np.argsort(f, axis=1)
+    # which way a triangle faces, against its corners in sorted order: the parity of the sorting permutation
+    sign = np.where(((o[:, 0] > o[:, 1]).astype(int) + (o[:, 0] > o[:, 2]) + (o[:, 1] > o[:, 2])) % 2 == 0, 1, -1)
+    keep = np.ones(len(tris), bool)
+    for g in np.flatnonzero(counts > 1):
+        rows = np.flatnonzero(group == g)
+        net = int(sign[rows].sum())
+        keep[rows] = False
+        if net:
+            keep[rows[sign[rows] == np.sign(net)][0]] = True
+    return tris[keep], int((~keep).sum())
+
+
+def splits_in_time(stl: Path, limit_s: float) -> bool:
+    """Whether gmsh splits this triangle surface into faces within the limit: tried in a child process of its own, which
+    is stopped at the limit (a C loop inside gmsh cannot be stopped from here)."""
+    import subprocess
+    import sys
+    try:
+        rc = subprocess.run([sys.executable, "-m", "meshpipeline.engineer.gmsh_facts", "split", str(stl)],
+                            capture_output=True, timeout=limit_s, check=False)
+    except subprocess.TimeoutExpired:
+        logger.warning("gmsh did not split %s into faces within %.0f s", stl, limit_s)
+        return False
+    return rc.returncode == 0
+
+
+def _split_only(stl: str) -> None:
+    import gmsh
+    gmsh.initialize(["-noenv"])
+    gmsh.option.setNumber("General.Terminal", 0)
+    try:
+        gmsh.merge(stl)
+        gmsh.model.mesh.removeDuplicateNodes()
+        gmsh.model.mesh.classifySurfaces(math.radians(SURFACE_FOLD_DEG), True, True, math.pi)
+        gmsh.model.mesh.createGeometry()
+    finally:
+        gmsh.finalize()
+
+
 def load_surface(gmsh, path: str | Path, unit_to_mm: float = 1.0) -> dict[str, Any]:
     """A triangle surface (STL) in millimetres: merged, split into faces where it folds sharper than SURFACE_FOLD_DEG
     and given geometry to mesh on - gmsh's own recipe for an STL (engines/gmsh/surface_volume) - and, when it closes,
@@ -151,15 +212,25 @@ def load_surface(gmsh, path: str | Path, unit_to_mm: float = 1.0) -> dict[str, A
     tris = surface_triangles(path)
     if not len(tris):
         raise RuntimeError(f"the surface {path.name} holds no triangles")
-    tris = tris * k
+    tris, dropped = drop_back_to_back(tris * k)
     closed = closed_surface(tris)
     out: dict[str, Any] = {"surface": True, "closed": closed, "triangles": int(len(tris)), "unit_to_mm": k,
                            "bonded": False}
+    if dropped:
+        out["doubled_triangles_dropped"] = dropped
+    limit = max(SPLIT_LIMIT_S, SPLIT_S_PER_TRIANGLE * len(tris))
     with tempfile.TemporaryDirectory(prefix="engineer_surface_") as tmp:
         mm = Path(tmp) / "surface_mm.stl"
         _write_stl(mm, tris)
+        splits = splits_in_time(mm, limit)
         gmsh.merge(str(mm))
     gmsh.model.mesh.removeDuplicateNodes()
+    if not splits:
+        # LOCAL FIX, NEVER FATAL: the part is read as one face of its triangles rather than waited on
+        out["faces_from"] = "the triangle surface as one face (it could not be split into faces)"
+        out["geometry_note"] = f"gmsh did not split the surface into faces within {limit:.0f} s"
+        out["volumes"] = len(gmsh.model.getEntities(3))
+        return out
     try:
         gmsh.model.mesh.classifySurfaces(math.radians(SURFACE_FOLD_DEG), True, True, math.pi)
         gmsh.model.mesh.createGeometry()
@@ -1044,3 +1115,11 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0, *, fea: bool = False) -> tuple[dic
               "MT": np.vstack(tris) if tris else np.zeros((0, 3), dtype=np.int64),
               "MF": np.concatenate(towner) if towner else np.zeros(0, dtype=np.int64)}
     return out, arrays
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] == ["split"]:
+        _split_only(sys.argv[2])
+        sys.exit(0)
+    sys.exit(2)

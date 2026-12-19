@@ -72,6 +72,16 @@ def test_the_users_wall_size_wins():
     s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=3e-5, wall_area_m2=6e-3,
                       layers=5, cell_limit=50_000_000, wall_m=0.004)
     assert np.allclose(s["sizes"], 0.004)
+    # 19 Dec lab: the mesher clamps to the plan's ceiling, which held a 4 mm wall to 2.5 mm (an eighth of the 20 mm
+    # opening): every pipe family level built the same mesh. The typed size lifts it, and that is said
+    assert s["ceiling_m"] == pytest.approx(0.004) and s["floor_m"] <= 0.004
+    assert any("4 mm as set" in n and "2.5 mm" in n for n in s["notes"])
+    held = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=3e-5, wall_area_m2=6e-3,
+                         layers=5, cell_limit=50_000_000, wall_m=0.004, max_m=0.003)
+    assert held["ceiling_m"] == pytest.approx(0.003)            # a largest cell typed still clamps
+    fine = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=3e-5, wall_area_m2=6e-3,
+                         layers=5, cell_limit=50_000_000, wall_m=0.002)
+    assert fine["ceiling_m"] == pytest.approx(0.02 / IP.CEILING_DIVISIONS) and not any("as set" in n for n in fine["notes"])
 
 
 def test_size_file_round_trip(tmp_path):
@@ -674,6 +684,29 @@ def test_closed_faces_are_split_before_gmsh_and_a_part_without_any_is_left_as_it
     assert IM.split_closed_faces(box, tmp_path / "b.brep", rec2) == box and not rec2
 
 
+def test_a_split_that_breaks_a_valid_solid_is_not_kept(tmp_path, monkeypatch):
+    # 12_y_manifold: the split solid failed OpenCASCADE's check, gmsh's wall crossed itself and no 3D algorithm meshed
+    # it; the solid as built meshed. A split that breaks a valid solid is refused and the solid meshes as built
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    cyl = tmp_path / "cyl.brep"
+    BRepTools.Write_s(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0.01, 0.05).Shape(), str(cyl))
+    seen: list = []
+
+    def valid(shape):                       # the solid as built passes, its split does not
+        seen.append(shape)
+        return len(seen) == 1
+    monkeypatch.setattr(IM, "solid_valid", valid)
+    rec: dict = {}
+    assert IM.split_closed_faces(cyl, tmp_path / "s.brep", rec) == cyl
+    assert rec == {"closed_faces_split_refused": [3, rec["closed_faces_split_refused"][1]]}
+    assert rec["closed_faces_split_refused"][1] > 3 and not (tmp_path / "s.brep").exists()
+
+
 def test_the_internal_fill_grows_from_the_layer_top_as_the_hex_core_band_does():
     # LAD-cfd-tmp9: a thin last layer (0.1 mm under a 4 mm wall cell) asks the band's finest cell, half the wall cell;
     # it grows linearly to the wall cell over 1.5 wall cells; past that the plan's own law stands
@@ -688,3 +721,14 @@ def test_the_internal_fill_grows_from_the_layer_top_as_the_hex_core_band_does():
     assert cb(3, 1, 0.0, 7.0, 0.0, 1e22) == 10.0                     # past the band: the plan's law
     assert cb(3, 1, 100.0, 0.0, 0.0, 1e22) == 4.0                    # a thick last layer: the wall cell
     assert rec["top_band_rule"] == IM.RULE_TOP_BAND and rec["top_band_finer_share"] == 0.5
+
+
+def test_a_route_that_stages_its_own_cad_gives_the_fluid_staging_its_scale(tmp_path):
+    """A family or study worker has no run geometry: the internal staging reads the CAD's scale from the route's own
+    staged record (19 Dec lab: every pipe level failed with "CAD tessellation needs the OCC-output coordinate state")."""
+    from meshpipeline.engines.bodyfit import internal as I
+    from meshpipeline.engines.bodyfit.staging import CAD_RECORD
+    (tmp_path / CAD_RECORD).write_text(json.dumps({"file": "bodyfit_input.step", "to_metres": 0.0254}))
+    got = I._prepared({}, tmp_path)
+    assert got is not None and got.already_normalised and math.isclose(got.to_metres, 0.0254)
+    assert I._prepared({}, tmp_path / "none") is None

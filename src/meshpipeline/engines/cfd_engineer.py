@@ -1,7 +1,7 @@
-# Responsibility: The CFD job meshed by the AI mesh engineer (engineer/session.py): external flow round a body on the hex core, the engineer's commands written over the platform's own plan, each build run on the mesh machine, the chosen case delivered exactly as the platform's hex core leaves one.
-# Owns: which CFD runs are the engineer's (applies / driver_for), the CFD job kind the shared engineer run takes (engines/fea_engineer.drive_with), the CFD final check, the delivery of the chosen case, and the marker that says the engineer delivered it.
-# Boundaries: no meshing decision of its own - the engineer decides, engineer/routes/hexcore builds. Internal flow and a triangle-file body keep the platform's own drivers for now (engines/bodyfit/driver.drive).
-# Collaborates with: engines/fea_engineer.py (drive_with, EngineerJob), engineer/routes/hexcore.py, engines/bodyfit/spec.py (the run driver), pipeline/graph.py and agents/reviewer/visual.py (the engineer's review stands), engines/openfoam_criteria.py (the gating bar).
+# Responsibility: The CFD job meshed by the AI mesh engineer (engineer/session.py): every CFD run - external flow round a body and internal flow through a part, from CAD or from a triangle file (STL, OBJ, GLB, 3DM) - on the hex core, the engineer's commands as the plan's inputs, each build run on the mesh machine, the chosen case delivered exactly as the platform's hex core leaves one.
+# Owns: which CFD runs are the engineer's (applies / driver_for: all of them), the CFD job kinds the shared engineer run takes (engines/fea_engineer.drive_with: CfdJob round a body, InternalCfdJob through a part), the CFD final check, the delivery of the chosen case, and the marker that says the engineer delivered it.
+# Boundaries: no meshing decision of its own - the engineer decides, engineer/routes/hexcore (round a body) and engineer/routes/hexcore_internal (through a part) build. Finding the fluid inside a part is engines/bodyfit/internal.stage_fluid's; nothing here plans a mesh by rule.
+# Collaborates with: engines/fea_engineer.py (drive_with, EngineerJob), engineer/routes/hexcore.py, engineer/routes/hexcore_internal.py, engines/bodyfit/spec.py (the run driver), pipeline/graph.py and agents/reviewer/visual.py (the engineer's review stands), engines/openfoam_criteria.py (the gating bar).
 from __future__ import annotations
 
 import json
@@ -16,8 +16,6 @@ from meshpipeline.engines.fea_engineer import EngineerJob, drive_with
 
 logger = logging.getLogger(__name__)
 
-#: THE SWITCH: external CFD on a CAD body is the engineer's. Off, every CFD run takes the platform's own drivers.
-ENABLED = True
 #: the delivered case's quality file (engines/bodyfit/foam_exec) carries the engineer's block under this key
 MARK_KEY = "engineer"
 #: the run's end when no mesh could be made (the ladder does not go on to another engine: the engineer said why)
@@ -30,31 +28,16 @@ ENGINE_LINE = f"Mesh engine: {engine_builds(ROUTE_ENGINE)} - {MESH_ENGINE_WHY[RO
 
 
 def applies(state: Mapping | None) -> bool:
-    """External flow round a body: the engineer's. Internal flow keeps the platform's internal driver for now."""
+    """Every CFD run is the engineer's (every mesh on every route goes through Opus): flow round a body
+    and flow through a part, from CAD or from a triangle file."""
     s = state or {}
     purpose = str(s.get("purpose") or "").strip()
     flow = str(s.get("flow_topology") or "").strip()
-    return ENABLED and (purpose == "external_cfd" or (purpose in ("", "cfd") and flow == "external"))
+    return purpose in ("external_cfd", "internal_cfd") or (purpose in ("", "cfd") and flow in ("external", "internal"))
 
 
-def engineer_reads_words(engine: str, state: Mapping | None) -> bool:
-    """The engineer runs this attempt and reads the user's words itself: the platform's notes reader stays out of it
-    (the audit, 16 Dec)."""
-    return engine == ROUTE_ENGINE and applies(state)
-
-
-def start_engine(purpose: str, geometry_source: Any, asked: str, engine_source: str) -> tuple[str, str] | None:
-    """The engine an external CFD run on the engineer starts on: (engine, the line said), or None to keep `asked`.
-    The engineer's route is the hex core, so the run starts there unless the user named another engine themself
-    (engine_source user_direct or dispute: their engine meshes, as before). Policy kept here, beside the route, never
-    as an engine-name test in the application."""
-    if not (applies({"purpose": str(purpose or "")}) and cad_upload(geometry_source)):
-        return None
-    if engine_source in ("user_direct", "dispute"):
-        return None
-    if asked != ROUTE_ENGINE:
-        logger.info("cfd engineer: the run starts on the hex core (was %r)", asked)
-    return ROUTE_ENGINE, ENGINE_LINE
+#: upload formats that keep a pipeline of their own: an ECXML thermal model is the electronics-thermal route's
+OWN_PIPELINE_FORMATS = ("ecxml",)
 
 
 def cad_upload(ref: Any) -> bool:
@@ -73,6 +56,50 @@ def cad_upload(ref: Any) -> bool:
         return False
 
 
+def engineer_upload(ref: Any) -> bool:
+    """A CFD session's upload the engineer meshes: CAD or a triangle file (STL, OBJ, GLB, 3DM ...), by its suffix hint
+    or its file name's suffix - never an ECXML thermal model (its own pipeline), and no upload is not one."""
+    if ref is None:
+        return False
+    from pathlib import PurePath
+
+    from meshpipeline.contracts.intake_formats import format_for_suffix, is_cad, is_surface
+    suffix = str(getattr(ref, "suffix_hint", "") or "") or PurePath(str(getattr(ref, "original_filename", "")
+                                                                         or "")).suffix
+    try:
+        fmt = format_for_suffix(suffix.lower()) if suffix else None
+        return fmt is not None and fmt.key not in OWN_PIPELINE_FORMATS and (is_cad(suffix) or is_surface(suffix))
+    except Exception:  # noqa: BLE001 - an unknown file is not the engineer's
+        return False
+
+
+def internal_flow(state: Mapping | None) -> bool:
+    """The run is a flow through a part (its purpose, else the flow's kind the run carries)."""
+    s = state or {}
+    purpose = str(s.get("purpose") or "").strip()
+    return purpose == "internal_cfd" or (purpose in ("", "cfd") and str(s.get("flow_topology") or "") == "internal")
+
+
+def engineer_reads_words(engine: str, state: Mapping | None) -> bool:
+    """The engineer runs this attempt and reads the user's words itself: the platform's notes reader stays out of it
+    (the audit, 16 Dec)."""
+    return engine == ROUTE_ENGINE and applies(state)
+
+
+def start_engine(purpose: str, geometry_source: Any, asked: str, engine_source: str) -> tuple[str, str] | None:
+    """The engine a CFD run on the engineer starts on: (engine, the line said), or None to keep `asked`. The
+    engineer's route is the hex core, so the run starts there unless the user named another engine themself
+    (engine_source user_direct or dispute: their engine meshes, as before). Policy kept here, beside the route, never
+    as an engine-name test in the application. `geometry_source` is not read: CAD and triangle files alike."""
+    if not applies({"purpose": str(purpose or "")}):
+        return None
+    if engine_source in ("user_direct", "dispute"):
+        return None
+    if asked != ROUTE_ENGINE:
+        logger.info("cfd engineer: the run starts on the hex core (was %r)", asked)
+    return ROUTE_ENGINE, ENGINE_LINE
+
+
 def driver_for(state: Mapping | None):
     """engines/bodyfit/spec's run driver (EngineSpec.build_driver_for), or None for the platform's own driver."""
     return drive if applies(state) else None
@@ -89,8 +116,19 @@ def staged_cad(ws: Path) -> Path | None:
     return f if rec.get("file") and f.is_file() else None
 
 
+def staged_body(ws: Path) -> Path | None:
+    """What the engineer reads of the staged part: its CAD body, else - a triangle file (STL, OBJ, GLB, 3DM, staged as
+    one metre surface) - that surface. None with neither."""
+    cad = staged_cad(ws)
+    if cad is not None:
+        return cad
+    stl = Path(ws) / "input.stl"
+    return stl if stl.is_file() else None
+
+
 def staged_to_metres(ws: Path) -> float:
-    """The staged CAD's own unit in metres (engines/bodyfit/staging keeps the file's unit and records it)."""
+    """The staged CAD's own unit in metres (engines/bodyfit/staging keeps the file's unit and records it); a triangle
+    file's surface is staged in metres."""
     from meshpipeline.engines.bodyfit.staging import CAD_RECORD
     try:
         k = float(json.loads((ws / CAD_RECORD).read_text()).get("to_metres") or 1.0)
@@ -146,7 +184,8 @@ def is_engineer_cfd(ws: str | Path) -> bool:
 
 
 class CfdJob(EngineerJob):
-    """External CFD on the hex core, for the shared engineer run (engines/fea_engineer.drive_with)."""
+    """External CFD on the hex core, for the shared engineer run (engines/fea_engineer.drive_with): a CAD body, or a
+    triangle file's surface (the hex core wraps it where it is not one clean closed wall, and says so)."""
 
     purpose = "cfd"
     route_name = "bodyfit"
@@ -161,7 +200,7 @@ class CfdJob(EngineerJob):
                "means the body's wall is not closed, or faces overlap. Repairing or re-exporting it should fix it.")
 
     def staged(self, ws: Path) -> Path | None:
-        return staged_cad(ws)
+        return staged_body(ws)
 
     def prepare(self, ws: Path) -> dict:
         # (the hex core sews loose faces in its own CAD import: engines/bodyfit/bodyfit_mesh._import_cad)
@@ -184,13 +223,40 @@ class CfdJob(EngineerJob):
                      delivered=delivered)
 
 
+class InternalCfdJob(CfdJob):
+    """Internal CFD on the hex core: the fluid inside the part, found once before the engineer reads the part
+    (engines/bodyfit/internal.stage_fluid), then planned, built, looked at and fixed by the engineer like any CFD job
+    (engineer/routes/hexcore_internal)."""
+
+    first_words = "Mesh the fluid inside this part for CFD."
+    no_mesh = ("The hex core could not mesh the fluid inside this part, not even with its own plain plan. That usually "
+               "means the inside does not close between the openings, or faces overlap. Checking the openings, or "
+               "repairing or re-exporting the part, should fix it.")
+
+    async def find(self, ws: Path, state: Any, *, publish: Any, job_id: str, source_path: str = "") -> str:
+        from meshpipeline.engines.bodyfit.internal import stage_fluid
+        got = await stage_fluid(ws, state, job_id=job_id, publish=publish, source_path=source_path)
+        return "" if got.get("ok") else str(got.get("words") or "The fluid inside the part could not be found, so "
+                                                                  "nothing was meshed.")
+
+    def turn_facts(self, ws: Path) -> str:
+        from meshpipeline.engines.bodyfit.internal import staged_facts
+        facts = staged_facts(ws)
+        return ("[The fluid inside the part was found for this run (plan every build from it): "
+                + json.dumps(facts, default=str) + "]") if facts else ""
+
+    def route(self, cad: Path, k: float, *, ws: Path, state: Any, job_id: str) -> Any:
+        from meshpipeline.engineer.routes.hexcore_internal import HexCoreInternal
+        return HexCoreInternal(cad, k, base=ws, state=state, job_id=job_id)
+
+
+def job_for(state: Mapping | None) -> CfdJob:
+    """The CFD job kind of this run: through a part, or round a body."""
+    return InternalCfdJob() if internal_flow(state) else CfdJob()
+
+
 async def drive(workspace, state, *, job_id: str, publish, run, source_path: str = ""):
-    """engines/bodyfit/driver.drive's contract, the engineer meshing the air round the body. A body with no CAD (a
-    triangle file, wrapped where it is meshed) goes on with the platform's own hex core driver, as before."""
-    if staged_cad(Path(workspace)) is None:
-        from meshpipeline.engines.bodyfit.driver import drive as platform_drive
-        logger.info("cfd engineer: no CAD body staged - the platform's hex core driver meshes it - job_id=%s", job_id)
-        return await platform_drive(workspace, state, job_id=job_id, publish=publish, run=run,
-                                    source_path=source_path)
+    """engines/bodyfit/driver.drive's contract, the engineer meshing every CFD run: the air round a body (CAD or a
+    triangle file) or the fluid through a part."""
     return await drive_with(workspace, state, job_id=job_id, publish=publish, run=run, source_path=source_path,
-                            kind=CfdJob())
+                            kind=job_for(state))

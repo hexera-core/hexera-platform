@@ -307,7 +307,10 @@ def _route(user_message, approval, selection):
                 return_value=repo),
           patch("meshpipeline.agents.intake.agent.node_intake", _fake_intake),
           patch.object(ap, "confirm_pending_approval", _never),
-          patch("meshpipeline.application.pipeline_run.dispatch", _never)):
+          patch("meshpipeline.application.pipeline_run.dispatch", _never),
+          # the intake's own approval flow, as it runs off Opus's route (an ECXML thermal model, an FEA shell or a
+          # part with named roles): every CFD session from CAD or a triangle file is Opus's (engineer_chat.cfd_path)
+          patch("meshpipeline.application.engineer_chat.cfd_path", lambda _s: False)):
         body = SimpleNamespace(session_id=sid, content=user_message)
         resp = asyncio.run(chat_mod.chat_message(body, owner_id="alice"))
     return resp, calls, repo
