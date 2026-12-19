@@ -60,7 +60,7 @@ def test_the_conditions_alone_ask_for_the_first_layer(tmp_path):
     assert req["physics"]["velocity_ms"] == 10.0 and req["physics"]["fluid"] == "air"
     row = req["rows"][0]
     assert row["field"] == "layers:y_plus" and row["from"] == CR.CONDITIONS_FROM
-    assert MR.words(sec)[0].startswith("From your flow conditions: y+ of about 50 at the walls")
+    assert MR.words(sec)[0].startswith("From your flow conditions: y+ estimate of about 50 at the walls")
     assert "(from your flow conditions)" in MR.line({**row, "met": None, "delivered": "x"})
 
 
@@ -197,14 +197,14 @@ def test_the_cfd_mesh_report_lists_the_users_asks():
     from meshpipeline.render import mesh_report as RPT
     payload = {"quality": {"criteria": []}, "surface": {"quality": {"cells": 100}},
                "asked": {"rows": [
-                   {"asked": "y+ of about 1 at the walls", "delivered": "first layer 0.02243 mm high, as asked; layers "
+                   {"asked": "y+ estimate of about 1 at the walls", "delivered": "first layer 0.02243 mm high, as asked; layers "
                     "on 100% of the wall", "met": True, "applied": True, "from": "flow conditions"},
                    {"asked": "30 cells across the passage", "delivered": "applied as a setting - 30 cells across",
                     "met": None, "applied": True},
                    {"asked": "solver files in mm", "delivered": "not applied - not offered yet", "met": None,
                     "applied": False}]}}
     html = RPT._cfd_limits(payload)
-    assert "You asked: Y+ of about 1 at the walls (from your flow conditions)" in html
+    assert "You asked: Y+ estimate of about 1 at the walls (from your flow conditions)" in html
     assert "first layer 0.02243 mm high, as asked; layers on 100% of the wall" in html
     assert html.count('class="ok">Met<') == 1 and "Set as asked" in html and "Not applied" in html
 

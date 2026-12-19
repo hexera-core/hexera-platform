@@ -54,7 +54,7 @@ def test_a_wall_function_layer_capped_by_its_wall_cell_is_met_at_the_y_plus_it_b
     assert 45 < y < 50
     assert row["met"] is True and row["excess"] == 0
     assert row["y_plus_measured"] == pytest.approx(y, rel=0.01)
-    assert f"y+ about {MR._g(round(y))}" in row["delivered"] and "100% of the wall" in row["delivered"]
+    assert f"y+ estimate of about {MR._g(round(y))}" in row["delivered"] and "100% of the wall" in row["delivered"]
 
 
 def test_a_layer_built_as_planned_is_met_by_its_measured_y_plus_too(tmp_path):
@@ -69,7 +69,7 @@ def test_a_resolved_wall_against_a_typed_50_stays_missed_with_the_y_plus_reached
     row = _y_row(CR.report(ws, _q(written, written), "snappy"))
     assert row["met"] is False and row["excess"] >= 1
     assert row["y_plus_measured"] < 1.0
-    assert "y+ about 0.5, not 50" in row["delivered"] and "wall functions do not suit" in row["delivered"]
+    assert "y+ estimate of about 0.5, not 50" in row["delivered"] and "wall functions do not suit" in row["delivered"]
 
 
 def test_a_resolved_wall_for_an_accepted_50_is_the_proposal_applied_with_why(tmp_path):
@@ -83,7 +83,7 @@ def test_a_first_cell_outside_the_band_or_missing_on_most_of_the_wall_is_missed(
     ws, _ask, written, _n, h = _case(tmp_path, 10.0)
     # thinner than the band (0.6 N): y+ 25 is the buffer layer
     row = _y_row(CR.report(ws, _q(written, 0.5 * written), "snappy"))
-    assert row["met"] is False and "y+ about 25, not 50" in row["delivered"]
+    assert row["met"] is False and "y+ estimate of about 25, not 50" in row["delivered"]
     # thicker than 2 N
     assert _y_row(CR.report(ws, _q(written, 2.5 * written), "snappy"))["met"] is False
     # at the height on a fifth of the wall only

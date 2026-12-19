@@ -1192,7 +1192,7 @@ def test_typed_first_layer_in_another_regime_is_said_and_built_as_that(tmp_path)
     assert lay["treatment"] == "resolved" and lay["first_m"] == pytest.approx(5e-5)
     ask.write(tmp_path)
     fid = ask.rid("layers:first_height")
-    words = ("your 0.05 mm first layer gives y+ of about 3: that suits a resolved-wall (low-Re) model, not wall "
+    words = ("your 0.05 mm first layer gives a y+ estimate of about 3: that suits a resolved-wall (low-Re) model, not wall "
              "functions; set your solver's wall treatment to match")
     assert words in ask.rows[fid]["built"] and ask.rows[fid]["regime"] == "resolved", ask.rows[fid]
     assert any(words in ln for ln in ask.lines())
@@ -1206,7 +1206,7 @@ def test_typed_first_layer_in_another_regime_is_said_and_built_as_that(tmp_path)
 def test_typed_y_plus_in_another_regime_is_said_at_the_plan():
     """A3: a typed y+ of 1 under wall-function conditions: the plan line says it suits a resolved wall."""
     said = " ".join(MR.words(_with_pipe_conditions("cfd.yplus1")))
-    assert ("Your y+ of 1 suits a resolved-wall (low-Re) model, not wall functions; set your solver's wall "
+    assert ("Your y+ target of 1 suits a resolved-wall (low-Re) model, not wall functions; set your solver's wall "
             "treatment to match.") in said, said
 
 

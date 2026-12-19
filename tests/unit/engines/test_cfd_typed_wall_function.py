@@ -104,7 +104,7 @@ def test_first_cells_not_measured_are_said_and_never_judged_on_the_layer_count(t
     for f in ("layers:y_plus", "layers:count"):
         assert rows[f]["met"] is None, f
         assert "not measured" in rows[f]["delivered"] and "not walked" in rows[f]["delivered"]
-    assert "y+ about" not in rows["layers:y_plus"]["delivered"]
+    assert "y+ estimate of about" not in rows["layers:y_plus"]["delivered"]
     v = _layer_row(q)
     assert v["measured"] is None                        # listed as unmeasured: decides nothing
     assert v["said"].startswith("Not measured: wall functions need the first cell")

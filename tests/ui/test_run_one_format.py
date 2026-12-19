@@ -93,7 +93,7 @@ CFD_DESIGN = [_n(10, "say", "The flow goes around your part, so I'm meshing the 
 ROUTES = {
     "cfd_hexcore": {
         "mid": _start(HEX) + [
-            _n(10, "say", "From the flow conditions we assumed: y+ of about 1 at the walls, for water at 2 m/s."),
+            _n(10, "say", "From the flow conditions we assumed: y+ estimate of about 1 at the walls, for water at 2 m/s."),
             _n(12, "say", "The first layer is 0.02 mm high, so the wall is resolved."),
             {"t": 20, "type": "receipt", "stage": "builder", "title": "The mesh design",
              "rows": [{"label": "Size", "value": "", "why": "About 192k cells planned."},

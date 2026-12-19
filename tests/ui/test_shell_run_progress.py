@@ -138,7 +138,7 @@ def test_mesh_partial_events_show_no_mesh_until_delivery(live):
 def test_a_line_another_row_says_is_not_said_again_under_creating(live):
     # WORD-tmp3 (S09-15): the design's y+ line came again under "Creating the mesh"
     out = live.evaluate(_script("""
-      const said = 'From your flow conditions: y+ of about 50 on the walls.';
+      const said = 'From your flow conditions: y+ estimate of about 50 on the walls.';
       ev({type:'stage', stage:'builder'});
       ev({type:'narrate', stage:'builder', kind:'say', text:said});      // said while designing
       ev({type:'meshing', stage:'builder', engine:'snappy', budget_s:1800});
@@ -148,7 +148,7 @@ def test_a_line_another_row_says_is_not_said_again_under_creating(live):
       return {design: lines('design'), build: lines('build'),
               all: [...document.querySelectorAll('.proc')].map(p => p.textContent.split(said).length - 1)[0]};
     """), timeout=60)
-    assert out["design"].count("From your flow conditions: y+ of about 50 on the walls.") == 1, out
-    assert "From your flow conditions: y+ of about 50 on the walls." not in out["build"], out
+    assert out["design"].count("From your flow conditions: y+ estimate of about 50 on the walls.") == 1, out
+    assert "From your flow conditions: y+ estimate of about 50 on the walls." not in out["build"], out
     assert out["all"] == 1, out
     assert_clean(live, "a line said on two rows")

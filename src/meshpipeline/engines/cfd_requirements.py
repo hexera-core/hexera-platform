@@ -457,7 +457,7 @@ def with_conditions(sec: dict, state) -> dict:
         line = f"{lead} the y+ you gave ({MR._g(lay['y_plus'])}) is used, not the wall treatment's."
         # CFDREQ-new13: a typed y+ in another regime than the conditions' wall treatment is said, with the number
         lay["stated_treatment"] = c["wall"]
-        clash = regime_words(y_plus_regime(float(lay["y_plus"])), c["wall"], f"your y+ of {MR._g(lay['y_plus'])}",
+        clash = regime_words(y_plus_regime(float(lay["y_plus"])), c["wall"], f"your y+ target of {MR._g(lay['y_plus'])}",
                              float(lay["y_plus"]))
         if clash:
             line = f"{line[:-1]}. {clash[:1].upper()}{clash[1:]}."
@@ -478,7 +478,7 @@ def with_conditions(sec: dict, state) -> dict:
             ph["velocity_ms"] = float(c["velocity_ms"])
         if ph.get("fluid") is None and c["fluid"] in FC.NU:
             ph["fluid"] = c["fluid"]
-        asked = (f"y+ of about {MR._g(c['y_plus'])} at the walls ({treatment}"
+        asked = (f"y+ estimate of about {MR._g(c['y_plus'])} at the walls ({treatment}"
                  + (f", {FC.DEFAULT_WORDS}" if proposed else "") + f"), for {c['fluid_words']} at {c['speed_words']}")
         req.setdefault("rows", []).append({"id": "c1", "field": "layers:y_plus", "asked": asked,
                                            "quote": f"Fluid: {c['fluid_words']} at {c['speed_words']}; "
@@ -785,7 +785,7 @@ class Ask:
             self.laminar = True
             return None
         yc = y_plus_of(h, how)
-        said = (f"first layer {_mm(h)} high, its centre at y+ about {MR._g(round(yc, 2))} (worked out at Re "
+        said = (f"first layer {_mm(h)} high, its centre at a y+ estimate of about {MR._g(round(yc, 2))} (worked out at Re "
                 f"{MR._g(how['reynolds'])}, with {how['length_from']} as the reference length)")
         if BUFFER_LAYER[0] <= float(self.y_plus) < BUFFER_LAYER[1]:
             said += (" - that is the buffer layer (y+ 5-30), where neither wall functions nor a resolved wall is "
@@ -1222,7 +1222,7 @@ def regime_words(regime: str, stated: str | None, subject: str, y_plus: float, *
     tail = _REGIME_TAIL.get(regime, "")
     if not tail:
         return ""
-    head = f"{subject} {tail}" if typed_y else f"{subject} gives y+ of about {y_s}: that {tail}"
+    head = f"{subject} {tail}" if typed_y else f"{subject} gives a y+ estimate of about {y_s}: that {tail}"
     how = ("use a wall treatment in your solver that works at any y+" if regime == "buffer"
            else "set your solver's wall treatment to match")
     return f"{head}; {how}"
@@ -1681,7 +1681,7 @@ def cfmesh_one_layer_cells(ask: Ask | None, *, bore_D: float, max_cell: float, w
                 f"the wall cells are {_mm(plan_wall)} ({MR._g(round(float(bore_D) / plan_wall, 1))} across the "
                 f"{_mm(float(bore_D))} bore, the cells the passage keeps) and this mesher builds one layer about "
                 f"{MR._g(share)} of the cell it stands on, so the first layer is {_mm(built)}, not the {_mm(h)} a "
-                f"y+ {MR._g(float(ask.y_plus))} needs: y+ about {MR._g(round(y_plus_of(built, how), 1))}, the nearest "
+                f"y+ {MR._g(float(ask.y_plus))} needs: a y+ estimate of about {MR._g(round(y_plus_of(built, how), 1))}, the nearest "
                 "the passage's cells allow")
         ask.cfmesh_one_layer = {"wall_m": plan_wall, "how": how}
         return None
@@ -1715,7 +1715,7 @@ def cfmesh_thin_spot_layer(ask: Ask | None, box_cells) -> None:
     words = (f"; {len(cells)} narrow passage{'s are' if len(cells) != 1 else ' is'} meshed with cells down to "
              f"{_mm(finest)} (the cells across they need), and this mesher's one layer is about "
              f"{MR._g(CFMESH_ONE_LAYER_SHARE)} of the cell it stands on and is evened across the wall towards its "
-             f"thinnest spot, so the first layer may come out near {_mm(thin)}: y+ about {MR._g(round(yp, 1))}")
+             f"thinnest spot, so the first layer may come out near {_mm(thin)}: a y+ estimate of about {MR._g(round(yp, 1))}")
     if yp < WALL_FUNCTIONS_FLOOR:
         words += (f", under the {MR._g(WALL_FUNCTIONS_BAND[0])} wall functions need - these passages are too narrow "
                   "for the y+ asked")
@@ -3232,7 +3232,7 @@ def fit_stack_to_bands(ask: Ask | None, text: str, *, wall_cell_m: float, bands,
     band_y = (yp * ratio) if yp else None
     words = (f"on the thin parts of your model the cells are smaller than the {_mm(first)} first layer"
              + (f" y+ {MR._g(yp)} needs" if yp else "") + ", so the layers there are thinner (down to "
-             f"{_mm(first * ratio)}" + (f", y+ about {MR._g(round(band_y, 1))} there" if band_y else "")
+             f"{_mm(first * ratio)}" + (f", a y+ estimate of about {MR._g(round(band_y, 1))} there" if band_y else "")
              + ") and the solver should use a wall treatment that works at any y+; everywhere else the "
              + (f"y+ {MR._g(yp)} layer" if yp else "first layer asked") + " stands")
     fit = {"rule": RULE_BAND_FIT, "share": round(share, 4), "finest_band_cell_m": finest,
@@ -3311,7 +3311,7 @@ def fit_band_patches(ask: Ask | None, text: str, *, wall_cell_m: float, band_cel
     band_first = BAND_FIRST_REL * finest
     words = (f"on the thin parts of your model the cells are smaller than the {_mm(first)} first layer"
              + (f" y+ {MR._g(yp)} needs" if yp else "") + f", so their layers start thinner (down to {_mm(band_first)}"
-             + (f", y+ about {MR._g(round(yp * band_first / first, 1))} there" if yp else "")
+             + (f", a y+ estimate of about {MR._g(round(yp * band_first / first, 1))} there" if yp else "")
              + ") and the solver should use a wall treatment that works at any y+; everywhere else the "
              + (f"y+ {MR._g(yp)} layer" if yp else "first layer asked") + " stands")
     rid = ask.rid("layers:y_plus") or ask.rid("layers:first_height")
@@ -3903,7 +3903,7 @@ def _say_thick(ask: Ask, thick: tuple, g: float, wall_cell_m: float) -> None:
         ask.layer_note = ask.layer_note or how
         return
     yp = ask.y_plus
-    got = (f"y+ about {MR._g(float(yp) * built / asked)}, not {MR._g(float(yp))}"
+    got = (f"a y+ estimate of about {MR._g(float(yp) * built / asked)}, not {MR._g(float(yp))}"
            if field == "layers:y_plus" and yp is not None else f"not the {_mm(asked)} asked")
     ask.nearest(field, f"first layer {_mm(built)} high ({got}), one layer: a thicker one would not fit the {_mm(stack)} "
                        f"stack our plan gives the {_mm(wall_cell_m)} wall cells, and the mesher could not grow it",
@@ -4032,7 +4032,7 @@ def _say_bridge(ask: Ask, bridged: tuple, g: float, wall_cell_m: float) -> None:
         return
     yp = ask.y_plus
     if field == "layers:y_plus" and yp is not None:
-        got = f"y+ about {MR._g(float(yp) * built / asked)}, not {MR._g(float(yp))}"
+        got = f"a y+ estimate of about {MR._g(float(yp) * built / asked)}, not {MR._g(float(yp))}"
     else:
         got = f"not the {_mm(asked)} asked"
     ask.nearest(field, f"first layer {_mm(built)} high ({got}): {n} layers are the most this mesh takes "
@@ -4435,7 +4435,7 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
         if finer_r and finer_a:
             band_said = (f"; on the faces finer than the plain cell (curves, edges, thin parts: {MR._g(finer_a)}% of "
                          f"the wall) the layers are thinner in step - first cell {MR._g(round(finer_r, 2))} times the "
-                         f"height asked, y+ about {MR._g(round(expected * finer_r, 1))} - and the solver should use a "
+                         f"height asked, a y+ estimate of about {MR._g(round(expected * finer_r, 1))} - and the solver should use a "
                          "wall treatment that works at any y+")
     elif cell and (med := _num_or_none(q.get("layer_first_layer_m"))):
         # CFDREQ-915 + CFDREQ-new11: ONE MEASURE OF THE FIRST LAYER - the census's over the whole wall (median and
@@ -4453,7 +4453,7 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
     y = expected * cell / first
     y_s = MR._g(round(y) if y >= 2 else round(y, 2))
     ok_y, wide = y_plus_met(asked, y), cover >= Y_PLUS_WALL_SHARE
-    said += f", so its centre sits at y+ about {y_s}"
+    said += f", so its centre sits at a y+ estimate of about {y_s}"
     if ok_y:
         said += f", in the wall-function range and near the {MR._g(asked)} asked"
     else:
@@ -4684,14 +4684,14 @@ def ask_share_words(fl: Mapping, expected: float, *, relative: bool = False) -> 
     def yp(r: float) -> str:
         y = e * float(r)
         return MR._g(round(y) if y >= 2 else round(y, 1))
-    out = (f"; the first cell is at the height asked ({ASK_BAND_WORDS}, y+ about {yp(1.0)}) on {MR._g(at)}% of the "
+    out = (f"; the first cell is at the height asked ({ASK_BAND_WORDS}, a y+ estimate of about {yp(1.0)}) on {MR._g(at)}% of the "
            "wall" + ("" if at >= Y_PLUS_WALL_SHARE else f", under the {MR._g(Y_PLUS_WALL_SHARE)}% the row needs"))
     rest = []
     for tag, how in (("under", "thinner"), ("over", "thicker")):
         a, r = _num_or_none(fl.get(f"{tag}_ask_area_pct")), _num_or_none(fl.get(f"{tag}_first_vs_ask"))
         if a and a >= 0.5 and r:
             rest.append(f"on {MR._g(round(a))}% it is {how} (about {MR._g(round(r, 2))} times the height, "
-                        f"y+ about {yp(r)})")
+                        f"a y+ estimate of about {yp(r)})")
     if rest:
         out += "; " + " and ".join(rest)
     low_r, low_a = _num_or_none(fl.get("under_first_vs_ask")), _num_or_none(fl.get("under_ask_area_pct")) or 0.0
@@ -4874,7 +4874,7 @@ def treated_words(q: Mapping, *, yp: float | None = None) -> str:
     said = f"the first cell is at the height asked on {MR._g(round(at, 1))}% of the wall (a layer, or a cell that high)"
     if small >= 0.5:
         said += (f"; on {MR._g(round(small, 1))}% the cells are smaller than the ask because the part is thin there"
-                 + (f" (about {MR._g(round(small_r, 2))} times the height" + (f", y+ about {MR._g(round(yp * small_r, 1))}"
+                 + (f" (about {MR._g(round(small_r, 2))} times the height" + (f", a y+ estimate of about {MR._g(round(yp * small_r, 1))}"
                                                                            if yp else "") + ")" if small_r else "")
                  + " - no layer fits or is needed there")
     misses = []
@@ -4907,15 +4907,15 @@ def wf_truth_words(fl: Mapping, yp: float | None) -> str:
     def where(ratio: float) -> str:
         if yp:
             v = float(yp) * ratio
-            return f"y+ about {MR._g(round(v) if v >= 2 else round(v, 1))}"
+            return f"a y+ estimate of about {MR._g(round(v) if v >= 2 else round(v, 1))}"
         return f"a first cell about {MR._g(round(ratio, 2))} times the height asked"
     ask_part = f"{where(1.0)} on {MR._g(round(at, 1))}% of the wall as asked"
-    thin_part = (f"about {where(r).removeprefix('y+ about ') if yp else where(r)} on {MR._g(round(small, 1))}% "
+    thin_part = (f"about {where(r).removeprefix('a y+ estimate of about ') if yp else where(r)} on {MR._g(round(small, 1))}% "
                  "because the part is thin there (cells are smaller than the first layer you asked for)") if (
         small >= 0.5 and r) else ""
     if thin_part and small > at:
         said = (f"{where(r)} on {MR._g(round(small, 1))}% of the wall because the part is thin there (cells are "
-                f"smaller than the first layer you asked for); {where(1.0).removeprefix('y+ ') if yp else where(1.0)}"
+                f"smaller than the first layer you asked for); {where(1.0).removeprefix('a y+ estimate of ') if yp else where(1.0)}"
                 f" on {MR._g(round(at, 1))}% as asked")
     else:
         said = ask_part + (f"; {thin_part}" if thin_part else "")

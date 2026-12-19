@@ -389,9 +389,9 @@ def test_a_stack_on_each_face_is_judged_on_the_share_of_the_wall_at_the_height_a
     row = CR._y_plus_row(tmp_path, {"layers": {"y_plus": 30.0}}, q, p)
     assert row is not None and row["met"] is False, row
     d = row["delivered"]
-    assert "plain wall's first cell" in d and "34.4% of the wall" in d and "y+ about 29" in d
+    assert "plain wall's first cell" in d and "34.4% of the wall" in d and "y+ estimate of about 29" in d
     assert "on 28.5% of the wall, under the 80% the row needs" in d
-    assert "finer than the plain cell (curves, edges, thin parts: 65.6% of the wall)" in d and "y+ about 7.5" in d
+    assert "finer than the plain cell (curves, edges, thin parts: 65.6% of the wall)" in d and "y+ estimate of about 7.5" in d
     # most of the wall at the ask: met
     q2 = _q(first, layer_area_at_ask_pct=86.0, layer_plain_area_pct=90.0, layer_plain_first_vs_ask=1.0,
             layer_finer_area_pct=10.0, layer_finer_first_vs_ask=0.5)

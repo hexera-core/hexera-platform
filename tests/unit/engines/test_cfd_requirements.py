@@ -65,7 +65,7 @@ def test_the_flow_fields_are_read_checked_and_said_in_cells():
     asked = [r["asked"] for r in req["rows"]]
     assert asked[:3] == ["cell size 20 mm", "cells of 2 mm at the walls", "no cell smaller than 0.5 mm"]
     assert "at most 8 million cells" in asked and "5 boundary layers" in asked
-    assert "first boundary layer 0.02 mm thick" in asked and "y+ of about 1 at the walls" in asked
+    assert "first boundary layer 0.02 mm thick" in asked and "y+ estimate of about 1 at the walls" in asked
     assert "cells of 2 mm at the wing" in asked
     assert all(narration_ok(line) for line in MR.live_words(MR.section("used", requirements=req)))
 
