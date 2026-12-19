@@ -226,7 +226,7 @@ async def test_every_level_is_fixed_and_then_gets_the_same_fix(env):
     _deliver(env, got["study"], b["medium"], [_local(0.5)], cells=1_040_000, under=0, worst=0.24)
     _deliver(env, got["study"], b["fine"], [], cells=2_860_000, under=2, worst=0.07)
     said = await VS.family_facts(got["study"])
-    assert "coarse: #" in said and "its fix: optimise passes 4" in said and "2 under the quality floor" in said
+    assert "coarse: #" in said and "its fix: optimise netgen passes 4" in said and "2 under the quality floor" in said
     assert "not fixed the same way" in said and "Lacking part of it: coarse, medium, fine" in said
     assert "fix_family with roles ['coarse', 'medium', 'fine']" in said and "3 of the 3 build(s) left" in said
 
