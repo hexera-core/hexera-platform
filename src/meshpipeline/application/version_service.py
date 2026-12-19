@@ -964,8 +964,6 @@ SIZE_KEYS = {"size": ("size_mm",), "graded_size": ("near_mm", "far_mm"), "domain
 #: and the same fix goes on every level) - to give a level the family's shared fix, or to put a step right when the
 #: real counts miss the ratio, or both in one build
 FAMILY_FIXES = 3
-#: how far past a level's planned count ("about N cells") a family's build may go once it resizes a level
-FAMILY_CELL_ROOM = 1.25
 #: what a family's workers do: look and fix (the default), or build once untouched when the user's own words ask
 FAMILY_MODES = ("fix", "as_set")
 #: THE COUNT PROBE (application/family_probe.probe, installed where the meshers run; None: the levels are sized by the
@@ -1018,7 +1016,7 @@ def count_test(session_id: str, commands: list[dict], ratio: float, cells: float
         return level_scaled(scaled_commands(commands, k, how, dims=3, engine=engine), k, how, dims=3, engine=engine)
     try:
         points = _count_probe(str(session_id), scaled, ratio=float(ratio), guess=float(cells), engine=engine,
-                              **({"at": at} if at else {}))
+                              levels=len(ROLES), **({"at": at} if at else {}))
         return {**FP.fit(points), "points": [list(x) for x in sorted(points)]}, ""
     except FP.ProbeFailed as why:
         return None, str(why)
@@ -1043,6 +1041,13 @@ FAMILY_FIX_RULE = ("This is one level of a mesh family: every level gets the SAM
                    "and say in your report which commands you added and what is left.")
 #: how far a measured ratio may be from the wanted one and still be called met, as a fact for Opus
 RATIO_TOLERANCE = 0.05
+
+
+def level_band(ratio: float) -> float:
+    """How far one family level's count may move from its plan: its share of the ratio's tolerance. A step is
+    (cells ratio)^(1/3), so a count off by x moves its step by about ratio * x / 3; a step's two levels are built apart and
+    may move opposite ways, so each gets half: x = 3 * RATIO_TOLERANCE / (2 * ratio) (5.8 % at 1.3, 3.75 % at 2)."""
+    return 3.0 * RATIO_TOLERANCE / (2.0 * float(ratio))
 
 
 def _with_engine(commands: list[dict], engine: str | None) -> list[dict]:
@@ -1290,17 +1295,13 @@ def _family_brief(pay: Mapping, m: Mapping, scale: float, cells: int, why: str =
                                    engine=pay.get("engine"))
     commands = level_scaled(commands, scale, how, dims=int(pay.get("dims") or 3), engine=pay.get("engine"))
     if not as_set and not m.get("kept"):
-        note += (f" This level's count sets the family's step: keep it within {int(_SE().FAMILY_LEVEL_BAND * 100)}% "
+        note += (f" This level's count sets the family's step: keep it within {level_band(pay['ratio']):.1%} "
                  f"of about {count_words(cells)} cells. A fix that needs more cells than that is not kept here: say it "
                  "in your report, and the lead puts it on every level.")
     return {"commands": commands, "mode": "as_set" if as_set else "fix", "report": pay["card_numbers"],
             "parent": pay.get("base_build"), "rework_of": None, "note": note,
-            **({"family_cells": int(cells)} if not as_set and not m.get("kept") else {})}
-
-
-def _SE():  # noqa: N802 - the engineer's session module, for its band (imported late: it is heavy)
-    from meshpipeline.engineer import session
-    return session
+            **({"family_cells": int(cells), "family_band": round(level_band(pay["ratio"]), 4)}
+               if not as_set and not m.get("kept") else {})}
 
 
 # ------------------------------------------------------------------------- the same fix on every level of a family
@@ -1366,14 +1367,19 @@ def level_fix(brief_commands: Iterable[Any], delivered: Iterable[Any], scale: fl
     return {"fix": sorted(fix, key=_key), "own_rework": rework}
 
 
-def shared_fix(levels: list[list[dict]], before: Iterable[Any] = ()) -> list[dict]:
+def shared_fix(levels: list[list[dict]], before: Iterable[Any] = (), dropped: Iterable[str] = ()) -> list[dict]:
     """THE FAMILY'S ONE FIX: every setting any level's worker added (and the shared fix so far). Where two levels set
     the same thing differently, a size takes the smaller (the safer for the elements it fixes) and anything else the
-    finer level's (levels come coarse to fine)."""
-    out: dict[str, dict] = {_key(c): _what(c) for c in before or [] if isinstance(c, Mapping) and c.get("op")}
+    finer level's (levels come coarse to fine). `dropped`: the settings the lead took out (fix_family remove, by
+    _key) - no level's fix brings them back."""
+    gone = set(dropped or ())
+    out: dict[str, dict] = {_key(c): _what(c) for c in before or []
+                            if isinstance(c, Mapping) and c.get("op") and _key(c) not in gone}
     for fix in levels:
         for c in fix:
             k = _key(c)
+            if k in gone:
+                continue
             had = out.get(k)
             if had is not None and str(c.get("op")) in SIZE_KEYS:
                 sizes = [(_num(had.get(f)), _num(c.get(f))) for f in SIZE_KEYS[str(c["op"])]]
@@ -1381,6 +1387,20 @@ def shared_fix(levels: list[list[dict]], before: Iterable[Any] = ()) -> list[dic
                     continue
             out[k] = dict(c)
     return sorted(out.values(), key=_key)
+
+
+def _removed(remove: Iterable[Any], have: list[Mapping]) -> set[str]:
+    """The keys of the settings `remove` names (op and places; a size need not match), each one that is in `have`.
+    A name that matches none is refused with what the shared fix holds."""
+    keys = {_key(c): c for c in have if isinstance(c, Mapping) and c.get("op")}
+    out = set()
+    for c in remove or []:
+        k = _key(c) if isinstance(c, Mapping) else None
+        if k not in keys:
+            raise VersionError(f"nothing in the family's fix is {fix_words([c]) if isinstance(c, Mapping) else c!r}; "
+                               f"it holds: {fix_words(list(keys.values()))}. Name a setting by its op and places")
+        out.add(k)
+    return out
 
 
 def fix_words(fix: Iterable[Any]) -> str:
@@ -1576,8 +1596,9 @@ def _fix_lines(pay: Mapping, table: Mapping, fixes: dict[str, dict], off: list[s
             out.append("The ratio is met. End the family with end_study (no best): its meshes are then saved "
                        "together and the card shows the table.")
         return out
-    have = {r: {_rounded(c) for c in f["fix"]} for r, f in fixes.items()}
-    shared = shared_fix([fixes[r]["fix"] for r in ROLES if r in fixes], pay.get("shared_fix") or [])
+    gone = set(pay.get("dropped_fix") or ())
+    have = {r: {_rounded(c) for c in f["fix"] if _key(c) not in gone} for r, f in fixes.items()}
+    shared = shared_fix([fixes[r]["fix"] for r in ROLES if r in fixes], pay.get("shared_fix") or [], gone)
     want = {_rounded(c) for c in shared}
     lacking = [m["role"] for m in table["members"] if m["delivered"] and m["role"] in have
                and have[m["role"]] != want]
@@ -1631,10 +1652,12 @@ def off_roles(off: Iterable[str]) -> list[str]:
 
 
 async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str],
-                            fix: Iterable[Any] = (), notes: list[str] | None = None) -> tuple[list[dict], list[str]]:
+                            fix: Iterable[Any] = (), notes: list[str] | None = None,
+                            remove: Iterable[Any] = ()) -> tuple[list[dict], list[str]]:
     """The builds that put members right inside a running family: each one's size scale from its own real cell count to
     the count the wanted ratio asks of it, around the medium's real count (or the nearest built member's). (briefs,
-    roles)."""
+    roles). `remove`: settings to take out of the shared fix (each named by its op and places, as the shared fix lists
+    them: 19 Dec lab shaft, the coarse level's finer chamfer size went on every level and could not be taken off)."""
     p = await _family_of(session_id, study_id)
     if p["status"] != "started":
         raise VersionError("that mesh family has not started, or its set is saved already")
@@ -1657,8 +1680,14 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
         # floor on each level and 3 approved builds unused)
         fixes = await asyncio.to_thread(level_fixes, str(study_id), pay, members)
         lead_fix = [dict(c) for c in own if c.get("op") not in _NOT_SHARED]
+        gone = _removed(remove, [*(pay.get("shared_fix") or []), *(c for f in fixes.values() for c in f["fix"])])
+        # (a setting the lead puts back with its own fix is back; one it takes out stays out of every later round)
+        gone = (set(pay.get("dropped_fix") or ()) - {_key(c) for c in lead_fix}) | gone
+        pay["dropped_fix"] = sorted(gone)
         pay["shared_fix"] = shared_fix([fixes[x]["fix"] for x in ROLES if x in fixes],
-                                       [*(pay.get("shared_fix") or []), *lead_fix])
+                                       [*(pay.get("shared_fix") or []), *lead_fix], gone)
+        if notes is not None and remove:
+            notes.append(f"The shared fix is now: {fix_words(pay['shared_fix'])}.")
     kept = [m["role"] for m in pay["plan"] if m.get("kept") and m["role"] in want]
     if kept and not pay.get("shared_fix"):
         raise VersionError(f"the {kept[0]} mesh is build #{pay['base_build']} as it is; scale the others to it")
@@ -1700,7 +1729,8 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
         # stayed at 1.20): the count the approved ratio asks, with room for "about"
         raise_to = getattr(_studies(), "raise_cell_ceiling", None)
         if raise_to is not None:
-            await asyncio.to_thread(raise_to, str(study_id), int(round(top * FAMILY_CELL_ROOM)))
+            # (no further than a level may keep: its share of the ratio's tolerance, level_band)
+            await asyncio.to_thread(raise_to, str(study_id), int(round(top * (1.0 + level_band(r)))))
     await store().update_proposal(p["id"], payload=pay, updated_at=_now())
     return briefs, want
 
@@ -2089,7 +2119,7 @@ async def flush_offers(session_id: str) -> list[tuple[str, dict]]:
     return out
 
 
-__all__ = ["FIELDS", "LINK_LIFE", "PROPOSALS", "ROLES", "VERSIONS", "Item", "MemoryStore", "NotFound", "SqlStore",
+__all__ = ["level_band", "FIELDS", "LINK_LIFE", "PROPOSALS", "ROLES", "VERSIONS", "Item", "MemoryStore", "NotFound", "SqlStore",
            "VersionError", "available_items", "bundle_link", "bundle_prefix", "count_words", "delete", "diff",
            "family_budget_words", "family_facts", "family_fix_briefs", "family_fix_started", "family_members",
            "family_table", "family_targets", "finish_family", "fix_card_words", "fix_words", "flush_offers",

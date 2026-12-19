@@ -405,6 +405,8 @@ def start_round(study_id: str, *, why: str, briefs: list[dict]) -> Any:
         if b.get("family_cells"):
             # (a mesh family's level: its planned count, the band its worker keeps to - engineer/session)
             brief["family_cells"] = int(b["family_cells"])
+            if b.get("family_band"):
+                brief["family_band"] = float(b["family_band"])
         if engine:
             brief["engine"] = engine
         workers.append({"build": number, "state": "waiting", "doing": "Waiting for a place", "step": None, "of": None,

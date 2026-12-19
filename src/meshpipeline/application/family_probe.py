@@ -26,17 +26,13 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: the most cells the finer test mesh aims at: the fine level itself when it is no bigger, else every size grown until
-#: the estimate comes to this
+#: THE ONE NUMBER THE PROBE KEEPS - what a test mesh may cost: the most cells the finer test aims at (the fine level
+#: itself when it is no bigger, else every size grown until the estimate comes to this). It cannot come from the part:
+#: it is the price of the test, not a fact of the part. Too few and a thin wall has one element through it, so the
+#: count follows the wall, not the part's law (19 Dec lab plate, 5 mm: steps 1.17-1.29 below ~2,000 cells); too many
+#: and the test costs a level. 20,000 built in 1-5 s on the lab block, plate and stepped shaft, and the round-1 steps
+#: from it landed 1.27-1.33 for 1.3 on all three.
 PROBE_CELLS = 20_000
-#: the coarser test mesh is the finer one's sizes x ratio^PROBE_STEPS (the coarse level when the finer is the fine one)
-PROBE_STEPS = 2
-#: a fix round tests at the levels' own finest and coarsest scales while the finer is estimated at no more than this
-PROBE_BRACKET_CELLS = 50_000
-#: a finer test mesh this many times off its aim is built once more at the size its own count says
-PROBE_RETRY = 3.0
-#: the range a fitted level size may take, as a multiple of the reference level's
-SCALE_RANGE = (0.05, 20.0)
 
 Builder = Callable[[list[dict[str, Any]]], int]
 
@@ -89,10 +85,17 @@ def exponent(model: Mapping[str, float], k: float) -> float:
 
 def scale_for(model: Mapping[str, float], cells: float) -> float:
     """The size scale that gives `cells` (the count falls as k grows)."""
-    lo, hi = SCALE_RANGE
-    if not (count(model, hi) <= cells <= count(model, lo)):
-        raise ProbeFailed(f"{int(cells):,} cells is outside what these sizes can give")
-    lo, hi = math.log(lo), math.log(hi)
+    if not cells > 0:
+        raise ProbeFailed("no cell count to size for")
+    lo, hi = 0.0, 0.0                                  # (log scales) widened until they hold the count asked
+    while count(model, math.exp(lo)) < cells:
+        lo -= 1.0
+        if lo < -50:
+            raise ProbeFailed(f"{int(cells):,} cells is outside what these sizes can give")
+    while count(model, math.exp(hi)) > cells:
+        hi += 1.0
+        if hi > 50:
+            raise ProbeFailed(f"{int(cells):,} cells is outside what these sizes can give")
     for _ in range(80):
         mid = (lo + hi) / 2
         if count(model, math.exp(mid)) > cells:
@@ -124,16 +127,19 @@ def probe_scale(guess: float | None, ratio: float) -> float:
 
 
 def run(build: Builder, scaled: Callable[[float], list[dict[str, Any]]], ratio: float,
-        guess: float | None, at: tuple[float, float] | None = None) -> list[tuple[float, float]]:
-    """The two test meshes: (scale, cells) at the finer one's scale and ratio^PROBE_STEPS coarser. A finer one far off
-    its aim (the estimate was off) is built once more at the size its own count says. `at` (a fix round: the finest
-    and coarsest scale the levels are at now) puts the two test meshes there when the finer is no bigger than
-    PROBE_BRACKET_CELLS, so the levels are read between them, not past them (19 Dec lab block: a coarse level read at 1.66
-    from tests at 0.77 and 1.3 came out 18 % over)."""
+        guess: float | None, at: tuple[float, float] | None = None, levels: int = 3) -> list[tuple[float, float]]:
+    """The two test meshes: (scale, cells) at the finer one's scale and as much coarser as the family's levels span
+    (ratio^(levels - 1)). A finer one that lands nearer another level's count than its own aim (more than ratio^3 off:
+    the estimate was off) is built once more at the size its own count says. `at` (a fix round: the finest and coarsest
+    scale the levels are at now) puts the coarser test at the coarsest level and the finer at the finest level, or as
+    near it as a test may cost (PROBE_CELLS), so the levels are read between the tests, not past them (19 Dec lab
+    block: a coarse level read at 1.66 from tests at 0.77 and 1.3 came out 18 % over)."""
     if at is not None:
         lo, hi = sorted(float(x) for x in at)
+        g = float(guess or 0)
+        lo = max(lo, (g / PROBE_CELLS) ** (1.0 / 3.0)) if g > 0 else lo
         hi = max(hi, lo * ratio)
-        if lo > 0 and float(guess or 0) * lo ** -3 <= PROBE_BRACKET_CELLS:
+        if lo > 0:
             try:
                 n1, n2 = build(scaled(lo)), build(scaled(hi))
                 if n1 > 0 and n2 > 0:
@@ -145,12 +151,13 @@ def run(build: Builder, scaled: Callable[[float], list[dict[str, Any]]], ratio: 
     if n1 <= 0:
         raise ProbeFailed("the first test mesh did not build")
     aim = min(PROBE_CELLS, float(guess or 0) * k1 ** -3) or PROBE_CELLS
-    if n1 > aim * PROBE_RETRY or (n1 * PROBE_RETRY < aim and k1 > 1.0 / ratio + 1e-9):
+    off = ratio ** 3                                   # one level's step in count
+    if n1 > aim * off or (n1 * off < aim and k1 > 1.0 / ratio + 1e-9):
         k1 = max(1.0 / ratio, k1 * (n1 / aim) ** (1.0 / 3.0))
         n1 = build(scaled(k1))
         if n1 <= 0:
             raise ProbeFailed("the first test mesh did not build")
-    k2 = k1 * ratio ** PROBE_STEPS
+    k2 = k1 * ratio ** max(1, int(levels) - 1)
     n2 = build(scaled(k2))
     if n2 <= 0:
         raise ProbeFailed("the second test mesh did not build")
@@ -170,10 +177,13 @@ def part_builder(session_id: str, engine: str | None) -> tuple[Builder, Callable
     def done() -> None:
         shutil.rmtree(here, ignore_errors=True)
     try:
-        source, purpose = _session_info(str(session_id))
+        # (read as study_workers.engineer_runner reads it: the upload, the purpose, the named faces, a CFD flow)
+        info = _session_info(str(session_id))
+        source, purpose = info[0], info[1]
+        flow = info[3] if len(info) > 3 else None
         REC.restore(str(session_id), here)
         as_worker_record(here, {"commands": []}, purpose)
-        part = talk_part(here, str(session_id), source, purpose)
+        part = talk_part(here, str(session_id), source, purpose, flow=flow)
     except Exception as exc:  # noqa: BLE001 - the plain reason, said
         done()
         raise ProbeFailed(f"the part could not be read for the test meshes ({type(exc).__name__})") from exc
@@ -208,14 +218,15 @@ def _elements_of(res: Any) -> int:
 
 
 def probe(session_id: str, scaled: Callable[[float], list[dict[str, Any]]], *, ratio: float, guess: float | None,
-          engine: str | None, at: tuple[float, float] | None = None) -> list[tuple[float, float]]:
-    """THE PROBE ON THE PART: two counts (scale, cells), or ProbeFailed with the plain reason."""
+          engine: str | None, at: tuple[float, float] | None = None, levels: int = 3) -> list[tuple[float, float]]:
+    """THE PROBE ON THE PART: two counts (scale, cells), or ProbeFailed with the plain reason. `levels`: how many
+    levels the family has (version_service.ROLES), so the tests span them."""
     build, done = part_builder(session_id, engine)
     try:
-        return run(build, scaled, ratio, guess, at)
+        return run(build, scaled, ratio, guess, at, levels)
     finally:
         done()
 
 
-__all__ = ["PROBE_BRACKET_CELLS", "PROBE_CELLS", "PROBE_STEPS", "ProbeFailed", "calibrated", "count", "exponent", "fit", "level_plan", "probe",
+__all__ = ["PROBE_CELLS", "ProbeFailed", "calibrated", "count", "exponent", "fit", "level_plan", "probe",
            "probe_scale", "run", "scale_for"]
