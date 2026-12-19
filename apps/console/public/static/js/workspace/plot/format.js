@@ -122,13 +122,13 @@ export function ramp(lowRgb, highRgb) {
 }
 
 /** The measures a histogram can be drawn of, said as the viewer says them. */
-const MEASURE_WORDS = { scaled_jacobian: "Element shape", aspect_ratio: "Aspect ratio", skewness: "Skewness",
-                        non_orthogonality: "Non-orthogonality", min_angle: "Smallest angle", size: "Size" };
+const MEASURE_WORDS = { scaled_jacobian: "Element shape", jacobian: "Element shape", aspect_ratio: "Aspect ratio",
+                        skewness: "Skewness", non_orthogonality: "Non-orthogonality", non_ortho: "Non-orthogonality",
+                        min_angle: "Smallest angle", min_dihedral: "Smallest angle", max_angle: "Largest angle",
+                        max_dihedral: "Largest angle", size: "Element size", size_step: "Growth between neighbours",
+                        first_layer_mm: "First layer height", layer_stack_mm: "Wall layer thickness",
+                        layer_step: "Growth along the wall layers", layers: "Layers on the wall",
+                        y_plus_est: "y+ estimate" };
 export function measureWords(m) {
   return MEASURE_WORDS[m] || keyWords(m);
-}
-
-/** The noun a build's count is said in: cells on a flow mesh, elements elsewhere. */
-export function nounOf(engine) {
-  return /^(gmsh|gmsh_fea|ftetwild|netgen_fea|shell)$/i.test(String(engine || "")) ? "elements" : "cells";
 }

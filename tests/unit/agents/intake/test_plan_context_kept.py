@@ -1,7 +1,8 @@
 # Responsibility: Verify NOTE-18 with NOTE-25 on the live path: a statement of context at the plan step ("the part is
 #       cast aluminium", the analysis, the loads, the solver) sent through the same entry the API uses
-#       (agents/intake/message.accept) is kept as the user's note and answered as kept - never "Start the mesh now?",
-#       never a start - whatever the go reader's model says; "ok", "sure", "yep let's do it" behave as before.
+#       (agents/intake/message.accept) is kept as the user's note and answered as kept - never told to press Proceed,
+#       never a start - whatever the go reader's model says; "ok", "sure", "yep let's do it" start nothing either:
+#       they are pointed at the card's Proceed.
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +21,7 @@ from meshpipeline.agents.intake import plan_go as PG
 from meshpipeline.agents.intake import plan_talk as PT
 
 SID = uuid.UUID("cccc1111-2222-4333-8444-555566667777")
-PLAN = "Here's the plan. Tell me any mesh requirements here, then say go or press Proceed."
+PLAN = "Here's the plan. Tell me any mesh requirements here, then press Proceed."
 #: as on the live site: FEA solid, static stress, the plan step after three requirement messages
 TRANSCRIPT = [
     {"role": "user", "content": "static stress analysis of this bracket"},
@@ -96,17 +97,16 @@ def test_any_other_plain_statement_the_model_is_unsure_of_is_kept(monkeypatch, t
     assert out.status is M.MessageStatus.requirement and PT.ASK_LINE not in repo.said
 
 
-@pytest.mark.parametrize("text,model_says,want", [
-    ("ok", "go", M.MessageStatus.approve), ("sure", "go", M.MessageStatus.approve),
-    ("yep let's do it", "go", M.MessageStatus.approve), ("yep let's do it", None, M.MessageStatus.approve),
-    ("ok", "other", M.MessageStatus.approval_deferred), ("sure", "other", M.MessageStatus.approval_deferred),
-    ("maybe", "other", M.MessageStatus.approval_deferred),
+@pytest.mark.parametrize("text,model_says,line", [
+    ("ok", "go", M.PRESS_PROCEED), ("sure", "go", M.PRESS_PROCEED), ("yep let's do it", "go", M.PRESS_PROCEED),
+    ("yep let's do it", None, M.PRESS_PROCEED),
+    ("ok", "other", PT.ASK_LINE), ("sure", "other", PT.ASK_LINE), ("maybe", "other", PT.ASK_LINE),
 ])
-def test_a_yes_and_a_hedge_behave_as_before(monkeypatch, text, model_says, want):
+def test_a_yes_and_a_hedge_start_nothing_and_point_at_proceed(monkeypatch, text, model_says, line):
     out, repo = _accept(monkeypatch, text, model_says)
-    assert out.status is want, (text, model_says, out.status)
-    if want is M.MessageStatus.approval_deferred:
-        assert repo.said[-1] == PT.ASK_LINE
+    assert out.status is M.MessageStatus.approval_deferred, (text, model_says, out.status)
+    assert out.reply == repo.said[-1] == line and "press Proceed" in line.replace("Press", "press")
+    assert repo.session.job_id is None and ap.is_live(repo.session.intake_gate["approval"])
 
 
 def test_an_analysis_other_than_the_plans_is_still_a_change_to_the_plan():

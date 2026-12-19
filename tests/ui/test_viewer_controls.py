@@ -23,6 +23,11 @@ def _angle(a, b) -> float:
 def test_right_drag_pans_left_drag_turns_and_the_up_axis_is_the_users(live, tmp_path):
     payload = _payload(tmp_path)
     _open(live, payload, JOB)
+    # the chat folded: the view runs under it, and its middle is where the mouse goes. The "Colour by" line checked at the
+    # end is the one a page without the workspace's own Colour by menu has (workspace.css hides it on #workbench.ws-on)
+    live.evaluate("document.getElementById('wb-toggle').click()")
+    live.evaluate("document.getElementById('workbench').classList.remove('ws-on')")
+    live.settle(0.4)
     ext = ws_rows(live, payload)
 
     # the hint says the mapping in plain words

@@ -36,6 +36,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any
 
@@ -1157,12 +1158,44 @@ def plan_numbers(plan: Mapping | None) -> dict:
 # the brief and the prompt
 # #
 
+#: when the message being answered reached the app (api/v1/chat sets it): how long it has waited is then a fact
+MESSAGE_AT: ContextVar[float | None] = ContextVar("message_at", default=None)
+PART_READ_ONCE = ("the part's file was read and measured once, after the upload. The measurements are kept and used for "
+                  "every reply: a message does not read, measure or check the part again")
+PART_BEING_READ = ("the part's file is being read and measured now. This happens once for an upload, not again for each "
+                   "message")
+NOT_KNOWN = "not known"
+
+
+def about_this_app(session_id: str, *, now: float | None = None) -> dict:
+    """THE TRUE FACTS ABOUT ITSELF a reply may be asked for (dev, 18 Dec, "why do u take so long to reply, what r u
+    doing"): the part is read once, what the app is doing now, how long this message has waited. What is not known is
+    said as not known. Never raises."""
+    import time
+    out: dict[str, Any] = {"this_reply": "you are writing it now, from the conversation and this note"}
+    at = MESSAGE_AT.get()
+    out["seconds_this_message_has_waited"] = max(0, round((now or time.time()) - at)) if at else NOT_KNOWN
+    out["why_an_earlier_reply_took_long"] = NOT_KNOWN
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        check = read_check(str(session_id)) if session_id else None
+        if isinstance(check, Mapping) and check.get("status"):
+            working = check.get("status") in ("pending", "scouted")
+            out["the_part"] = PART_BEING_READ if working else PART_READ_ONCE
+            step = (check.get("progress") or {}).get("current") if isinstance(check.get("progress"), Mapping) else ""
+            if working and step:
+                out["happening_now"] = str(step)
+    except Exception:  # noqa: BLE001 - said without it
+        pass
+    return out
+
+
 def brief(*, words: str, stage: str, did: Sequence[Mapping] = (), faces: Sequence[Any] = (), pictures: int = 0,
           route: str = "", part: Mapping | None = None, plan: Mapping | None = None, facts: Mapping | None = None,
           next_step: str = "", open_question: str = "", plain: str = "") -> dict:
     """Everything the writer is told about this turn. On a turn where the app did nothing with the message (a
     question, a remark, small talk) the note is their message and the context only - no did-list, next step or plain
-    sentence for the model to read back ("nothing changed", "say go or press Proceed"): CHAT-llm12. Pure."""
+    sentence for the model to read back ("nothing changed", "press Proceed"): CHAT-llm12. Pure."""
     labels = [str(f.get("label") or f.get("id") or "") if isinstance(f, Mapping) else str(f) for f in faces or ()]
     did = [dict(i) for i in did or ()]
     acted = any(i.get("status") != NOTHING for i in did)
@@ -1215,7 +1248,12 @@ SYSTEM_PROMPT = (
     "place (a face, a body, a kind of place such as a hole or the thinnest wall); you have no other tools and no "
     "connection to anything outside this console: you "
     "cannot look up or check anything else (the weather, the news, the time, the web, their files or accounts) and "
-    "you know nothing about them beyond what the conversation says.\n"
+    "you know nothing about them beyond what the conversation says.\n\n"
+    # dev, 18 Dec (session f6682737): asked "why do u take so long to reply", it said every message measured the part,
+    # checked it and looked at renders again - none of it true
+    "Asked about yourself or the app - what you are doing, how a reply is made, why one took long - answer from "
+    "about_this_app in the note and nothing else. What it does not hold you do not know: say plainly that you don't know. "
+    "Never describe steps, checks, measurements or pictures as the reason, and never guess how the app works.\n"
 )
 
 
@@ -1335,6 +1373,28 @@ def _claims(sentence: str) -> bool:
                for m in _CLAIM.finditer(sentence))
 
 
+#: asking for the file again: "re-export it as a STEP", "upload a closed solid"
+_ANOTHER_FILE = re.compile(r"\bre-?(?:export|upload|save)(?:ing|ed)?\b|\b(?:export|upload|send|save)(?:ing)?\s+(?:me\s+)?"
+                           r"(?:it|the\s+(?:part|file|model)|this|your\s+(?:part|file|model)|a|an|another)\b[^.?!]*"
+                           r"\b(?:again|step|stp|solid|watertight)\b", re.I)
+#: ... said as not needed ("no need to re-export it"); "it isn't one closed solid, so re-export it" is an ask
+_NOT_NEEDED = re.compile(r"\bno\s+need\b|\bneedn['\u2019]?t\b|\b(?:without|instead\s+of|rather\s+than)\b|"
+                         r"(?:\b(?:not|never)|n['\u2019]t)\s+(?:need|have\s+to|necessary|required)", re.I)
+
+
+def _turns_away(text: str, b: Mapping) -> str:
+    """Whether the reply asks for another file when the app's own route takes this one as a solid ("" when not): dev,
+    18 Dec, session f6682737 - "a solid mesh needs a STEP re-export" of a file the FEA route then planned."""
+    fea = ((b.get("facts") or {}).get(ROUTES_KEY) or {}).get("FEA") or {}
+    if not fea.get("goes_ahead") or fea.get("meshed_as") != "solid":
+        return ""
+    for sentence in _SENTENCE.split(text):
+        if _ANOTHER_FILE.search(sentence) and not _NOT_NEEDED.search(sentence):
+            return (f"'{sentence.strip()}' asks for another file, but FEA takes this one as it is: {fea.get('how')} "
+                    f"(facts.{ROUTES_KEY})")
+    return ""
+
+
 def check(reply: str, b: Mapping, *, conversation: Sequence[Any] = ()) -> str:
     """THE TRUTH CHECK, and only that (CHAT-llm1): what in the reply claims the app DID something it did not, in
     words the model can act on ("" when nothing does). A claim that something was set when did_this_turn set nothing;
@@ -1351,6 +1411,9 @@ def check(reply: str, b: Mapping, *, conversation: Sequence[Any] = ()) -> str:
                 "your own words (part.part_check and part.each_part hold it)")
     did = list(b.get("did_this_turn") or ())
     set_values = _set_values(b)
+    turned_away = _turns_away(text, b)
+    if turned_away:
+        return turned_away
     any_set = any(i.get("status") in SETS for i in did)
     held = _numbers(json.dumps(b, ensure_ascii=False))
     held |= _numbers(" ".join(str(m.get("content") or "") for m in conversation or () if isinstance(m, Mapping)))
@@ -1645,6 +1708,7 @@ async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, 
     # the tool loop rides the live model call; a caller or a test that replaced the words-only call keeps it
     ask = ask_fn or (asker_with_lookup(lookup) if lookup is not None and _ask is _ask_model else _ask)
     b = one_story(await with_part_check(b, conversation, session_id))
+    b = {**b, "about_this_app": await asyncio.to_thread(about_this_app, str(session_id or ""))}
     if session_id:
         b = with_part_names(b, await asyncio.to_thread(part_names, str(session_id)))
         b = await with_part_seen(b, conversation, str(session_id), owner_id=str(user_id or ""))
@@ -1706,7 +1770,7 @@ async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, 
 # #
 
 PLAN_NEXT = ("add any mesh requirement in the chat (a size, a finer spot, a count), click faces on the part and say "
-             "what they need, or say go / press Proceed to start the mesh")
+             "what they need, or press Proceed on the card to start the mesh")
 RUNNING_NEXT = ("watch the run in the box above; once it finishes they can ask about the result or ask for a change "
                 "on it")
 AFTER_RUN_NEXT = "look at the result, ask about it, or ask for a change on the finished mesh"
@@ -1745,8 +1809,8 @@ def intake_next_step_block(state: Mapping, part: Mapping | None = None) -> str:
 
 
 #: CHAT-llm1: said when the model cannot reply to small talk or an off-topic message at the plan step
-CHAT_FALLBACK = ("I can only help with this part's mesh here. Add a requirement, ask about the plan, or say go to "
-                 "start the mesh.")
+CHAT_FALLBACK = ("I can only help with this part's mesh here. Add a requirement, ask about the plan, or press Proceed on "
+                 "the card to start the mesh.")
 #: said to a message while a run is going, when the model cannot write the reply (no ids: CHAT-llm5)
 RUNNING_FALLBACK = ("The mesh is still being made, so nothing can change in this run now. Watch it in the box above; "
                     "once it finishes, ask about the result or tell me what to change.")
@@ -1825,7 +1889,7 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
                   did=[item("made the mesh plan shown on the card", SET)], part=part, plan=plan,
                   facts={"what_this_message_is": "the words that go with the plan the app just made; the app's own "
                                                  "line follows them on screen: \"Here's the plan. Tell me any mesh "
-                                                 "requirements here, then say go or press Proceed.\""})
+                                                 "requirements here, then press Proceed on the card.\""})
         got = await write(b, conversation=[*msgs, {"role": "user", "content": words}], fallback="",
                           where="plan_lead", session_id=session_id, user_id=user_id, ask_fn=ask_fn)
         return got["text"] if got["source"] != SOURCE_FALLBACK else ""
@@ -1836,7 +1900,7 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
 
 REVISION_STAGE = ("a finished mesh was delivered; their newest message asks for a change to it, and the app has just "
                   "made a new mesh plan with it for another run - on the card; nothing is meshed again until they "
-                  "press Proceed or say go")
+                  "press Proceed on the card")
 REVISION_NEW_PLAN = "a new mesh plan for another run, with their newest words"
 
 
@@ -1867,7 +1931,7 @@ async def revision_reply(conversation: Sequence[Any], session: Any, *, job_id: s
                   facts={**({"the_delivered_mesh": delivered} if delivered else {}),
                          "what_this_message_is": "the reply to their change; the app's own line follows it on "
                                                  "screen: \"Here's the plan. Tell me any mesh requirements here, then "
-                                                 "say go or press Proceed.\""})
+                                                 "press Proceed on the card.\""})
         got = await write(b, conversation=msgs, fallback="", where="revision", session_id=sid, user_id=user_id,
                           ask_fn=ask_fn)
         return got["text"] if got["source"] != SOURCE_FALLBACK else ""
@@ -1937,6 +2001,44 @@ BEFORE_ROUTE_STAGE = ("the part is on screen and measured; no analysis is chosen
                       "the app asks that itself when they ask to start")
 
 
+#: the note's key for what each analysis will do with the file (surface_check.routes_for_chat)
+ROUTES_KEY = "what_each_analysis_does_with_this_file"
+
+
+def route_facts(session_id: str, messages: Sequence[Any] = ()) -> dict:
+    """What each analysis will do with this session's file, from the stored check. {} when it cannot be read."""
+    try:
+        from meshpipeline.application import surface_check
+        from meshpipeline.application.fea_check import check_live
+        from meshpipeline.application.geometry_check import read_check
+        check = read_check(str(session_id)) or {}
+        return surface_check.routes_for_chat(check.get("facts") or {}, list(messages), live=check_live(check))
+    except Exception:  # noqa: BLE001 - said without it
+        return {}
+
+
+#: the reply to words sent while only the file's unit holds the part check up
+UNIT_STAGE = ("the part is measured; nothing is being drawn or worked out now. The app is waiting for one thing from the "
+              "user: what unit the file's numbers are in")
+
+
+async def unit_holds(conversation: Sequence[Any], text: str, *, question: str, session_id: str = "", user_id: str = "",
+                     ask_fn: Callable | None = None) -> str:
+    """Words that are no unit while the unit is all that is missing: answered by the writer, always ending on the unit
+    question itself. Never raises."""
+    try:
+        part = await asyncio.to_thread(part_facts, str(session_id)) if session_id else {}
+        b = brief(words=text, stage=UNIT_STAGE, part=part, did=[item(text, NOTHING, why="no unit was named")],
+                  facts={"the_app_asks_after_your_reply": question})
+        got = await write(b, conversation=conversation, fallback="", where="unit_holds", session_id=session_id,
+                          user_id=user_id, ask_fn=ask_fn)
+        if got["text"] and got["source"] != SOURCE_FALLBACK:
+            return f"{got['text']}\n\n{question}"
+    except Exception as exc:  # noqa: BLE001 - the question alone
+        logger.info("chat reply: the unit reply fell back (%s) - session=%s", type(exc).__name__, session_id)
+    return question
+
+
 async def before_route(conversation: Sequence[Any], text: str, *, session_id: str = "", user_id: str = "",
                        faces: Sequence[Any] = (), ask_fn: Callable | None = None) -> str:
     """CHAT-llm12: the reply to words before any route is chosen that do not choose one ("lol fair enough", "thanks",
@@ -1945,7 +2047,9 @@ async def before_route(conversation: Sequence[Any], text: str, *, session_id: st
     the conversation, so it sees whether that was asked. Never raises."""
     try:
         part = await asyncio.to_thread(part_facts, str(session_id)) if session_id else {}
+        routes = await asyncio.to_thread(route_facts, str(session_id), list(conversation or ())) if session_id else {}
         b = brief(words=text, stage=BEFORE_ROUTE_STAGE, faces=faces, part=part,
+                  facts={ROUTES_KEY: routes} if routes else None,
                   did=[item(text, NOTHING, why="no analysis chosen yet")])
         got = await write(b, conversation=conversation, fallback=BEFORE_ROUTE_FALLBACK, where="before_route",
                           session_id=session_id, user_id=user_id, ask_fn=ask_fn)

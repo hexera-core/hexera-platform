@@ -247,8 +247,8 @@ def _thick_plate():
 
 
 def test_a_click_on_a_mid_surface_is_its_mid_face_not_the_nearest_cad_face(monkeypatch):
-    from meshpipeline.application import face_pick as FP
     from meshpipeline.api.v1 import simulation as SIM
+    from meshpipeline.application import face_pick as FP
     monkeypatch.setattr(FP, "current", lambda sid: (_thick_plate(), 1.0))
     on_mid = [0.05, 0.05, -0.009]                        # on the mid-surface, 9 mm under the top face
     assert FP.face_at("s", on_mid) == {"id": None}       # by distance: nothing within the pick's reach

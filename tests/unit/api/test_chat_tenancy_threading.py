@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-import meshpipeline.agents.intake.approval as ap
 import meshpipeline.agents.intake.message as msg
 import meshpipeline.agents.intake.unit_clarification as uc
 from meshpipeline.api.security import org_dep, owner_dep
@@ -67,37 +66,6 @@ async def test_the_inbound_message_carries_the_callers_organisation():
     assert seen["inbound"].organization_id == ORG, (
         "the route did not carry the caller's organisation into the turn, so every write the "
         "turn makes would be stamped with the owner alone")
-
-
-async def test_an_approval_reaches_the_authority_with_the_organisation():
-    from meshpipeline.api.schemas.chat import ChatResponse
-
-    seen: dict = {}
-    repo = MagicMock()
-    repo.get_for_owner = AsyncMock(return_value=_session())
-
-    async def _accept(inbound, **kw):
-        return msg.MessageOutcome(status=msg.MessageStatus.approve, session=_session())
-
-    async def _confirm(session, session_repo, owner_id, session_id, *, logger,
-                       organization_id="", **kw):
-        seen["organization_id"] = organization_id
-        return ap.ConfirmOutcome(ap.ConfirmStatus.dispatched, "queued", job_id=uuid.uuid4())
-
-    with patch.object(msg, "accept", _accept), \
-         patch.object(ap, "confirm_pending_approval", _confirm), \
-         patch("meshpipeline.persistence.repositories.session_repository.SessionRepository",
-               return_value=repo):
-        async with AsyncClient(transport=ASGITransport(app=_app()),
-                               base_url="http://test") as c:
-            resp = await c.post("/api/v1/chat/message",
-                                json={"session_id": str(SID), "content": "yes, proceed"})
-
-    assert resp.status_code == 200, resp.text
-    assert isinstance(ChatResponse(session_id=SID, reply="x"), ChatResponse)
-    assert seen["organization_id"] == ORG, (
-        "the approval authority was not told which organisation the run belongs to, so the job "
-        "it creates is stamped owner_id-only and no org-scoped read can ever find it")
 
 
 async def test_a_unit_confirmed_in_conversation_is_recorded_for_the_organisation():

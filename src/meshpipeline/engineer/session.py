@@ -567,16 +567,17 @@ class EngineerSession:
                 logger.warning("engineer: a line was not shown live", exc_info=True)
 
     async def _take_inbox(self) -> int:
-        """MESSAGES SENT DURING THIS RUN, before its first build: they go into this mesh - the engineer gets them now,
-        while the plan can still change (the checklist locks at the first build), and the user is told so. One that
-        comes later waits: this mesh is handed over, then the job's end starts a change run with it
-        (application/engineer_followup)."""
+        """MESSAGES SENT DURING THIS RUN that fit the plan the user approved (the engineer's own reading of each:
+        reply's about_run), before its first build: they go into this mesh, and the user is told so. One that changes
+        the plan never touches this build, nor does one that comes later: at the job's end it goes on the card, and only
+        its Proceed builds it (application/engineer_followup)."""
         if self.t["mode"] == "talk" or self.t["locked"] or self.t["phase"] != "working":
             return 0
         # (a message the record took in as this run began - sent after Proceed - is this run's too)
-        notes = [n for n in self.s.get("midrun") or [] if not n.get("taken")]
+        notes = [n for n in self.s.get("midrun") or [] if not n.get("taken") and n.get("about") == "fits_plan"]
         try:
-            new = await asyncio.to_thread(self.inbox) if self.inbox is not None else []
+            new = [n for n in (await asyncio.to_thread(self.inbox) if self.inbox is not None else [])
+                   if n.get("about") == "fits_plan"]
             if self.claim_this is not None:
                 # (each one claimed for this mesh: one the talk already sent to the next run stays for that run)
                 new = [n for n in new if await asyncio.to_thread(self.claim_this, str(n.get("id") or ""))]
@@ -620,7 +621,7 @@ class EngineerSession:
         # (two workers may keep a message in the same millisecond: the id is unique anyway)
         return {"id": f"m{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}", "time": user.get("time"), "words": user.get("text") or "",
                 "picks": user.get("picks") or [], "pictures": user.get("pictures") or [], "answer": answer,
-                "chat": entries}
+                "chat": entries, "about": str(self.t.get("about_run") or "")}
 
     def _user_meshes(self, also: str | None = None) -> dict[str, int]:
         """Each delivered build's number as the USER knows it: the 1st, 2nd... mesh they were given in this chat
@@ -715,24 +716,23 @@ class EngineerSession:
         if self.t["running"] and into in ("this", "next"):
             # THE MESSAGE IS ALREADY KEPT, and where it goes is decided (live run 4, 16 Dec: "can't change anything
             # from here yet... if this mesh's first build hasn't started..."): said plainly, in a line
-            where = ("it goes into the mesh being built now: the run reads it before its first build"
-                     if into == "this" else
-                     "this mesh's first build has already started, so this mesh is handed over first and a new run "
-                     "with their change starts right after it")
-            text += (f"\nA RUN IS GOING NOW. Their message is already kept, and {where}. Say exactly that in one short "
-                     "plain sentence, with no 'if', then answer anything else they asked from the record in a line or "
-                     "two. You can set nothing from here; never say anything is done.")
+            where = ("the run reads it before its first build" if into == "this" else
+                     "the first build has already started, so it is built next: it goes on the card when this run ends")
+            text += (f"\nA RUN IS GOING NOW. Their message is kept. Say with reply's about_run what it is. fits_plan: "
+                     f"{where}. changes_plan: the running build is not touched; the change goes on the card when this "
+                     "run ends and they press Proceed on it then. question: just answer it. Say which in one short plain "
+                     "sentence, with no 'if', then answer anything else they asked from the record in a line or two. You "
+                     "can set nothing from here; never say anything is done or will start by itself.")
         elif self.t["running"]:
             text += ("\nA RUN IS GOING NOW. You can set nothing from here: answer with reply from the record as it "
-                     "stands, and say plainly that the run is still going. Nothing they ask is lost: a change goes "
-                     "into this mesh if its first build has not started yet; otherwise this mesh is handed over first "
-                     "and a new run with their change starts right after it - the run tells them which. Say that; "
-                     "never that anything is done.")
+                     "stands, with about_run, and say plainly that the run is still going. What changes the plan does "
+                     "not touch the running build: it goes on the card when the run ends, and they press Proceed on it "
+                     "then. Never say anything is done or will start by itself.")
         elif notes:
             said, more = self._notes_said(notes)
             urls = more + urls
             text += ("\nTHE USER WROTE THESE DURING THE LAST RUN, after its first build had started. This run is the "
-                     "change they asked for (it started by itself; they were told so): " + said + ". "
+                     "change they asked for, approved on its card: " + said + ". "
                      + FOLLOWUP_FROM.get(self.followup_from, FOLLOWUP_FROM["delivered"])
                      + " Then plan, build, check and report as always.")
         elif mode == "talk":
@@ -2265,11 +2265,16 @@ class EngineerSession:
         if plan:
             self.s["card_plan"] = plan
             self.s["plan_to_build"] = True
+            self.t["plan_given"] = True         # (the plan goes on the live card: engineer_chat._plan_card)
         elif self.s.get("delivered"):
             # PROCEED FOLLOWS WHAT IS SET, not whether the reply filled `plan` (live run 2, 15 Dec: five change plans
             # after a run said "Press Proceed to build" and none had a Proceed - the model left `plan` out): commands
             # that differ from the delivered mesh's are a change waiting to be built
             self.s["plan_to_build"] = self._change_waits()
+        if self.t.get("running"):
+            # (unsorted is a change: it waits for the card's Proceed, never touches the running build)
+            about = str(a.get("about_run") or "")
+            self.t["about_run"] = about if about in TL.ABOUT_RUN else "changes_plan"
         self.t["reply"] = message
         # CORRECTED (Areen, 17 Dec): the words that streamed are not the words kept - the page replaces the bubble with
         # the checked reply and says so

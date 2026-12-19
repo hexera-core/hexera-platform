@@ -1,9 +1,9 @@
 # Responsibility: Verify the plan step is a conversation (NOTE-18, NOTE-19): one input (the chat box); a requirement
-#   typed with a picked face shows the user's bubble with its chip, a quiet "Reading…", the reply; the list of what will
-#   be applied and the one Proceed stay in reach in a slim bar pinned above the chat box (a count that opens the list,
-#   Proceed at its right end, the narrow panel too) and not in the card; a reply whose reading takes longer than the
-#   send waits arrives with the card's poll and takes the place of "Reading…"; "I'm good to mesh" starts the run; over
-#   the file limit the box says so before anything is sent.
+#   typed with a picked face shows the user's bubble with its chip, a quiet "Reading…", the reply; no plan bar and no
+#   Proceed on the plan card (the one Proceed is the live card's, above the chat box: test_ws_chat_live_card.py); a
+#   reply whose reading takes longer than the send waits arrives with the card's poll and takes the place of
+#   "Reading…"; words never start the run (only the card's Proceed does, Areen 18 Dec); over the file limit the box
+#   says so before anything is sent.
 # Boundaries: the page's own wiring (ui/js/main.js); only the network and the run's start are stood in for. It reads
 #   the DOM; with HEXERA_SHOTS set it also saves screenshots there for a person to look at.
 from __future__ import annotations
@@ -64,7 +64,7 @@ SETUP = """
       const t = body.content;
       const answer = (x) => { window.__sent.push(performance.now() - t0); return json(x); };
       if (t === 'static stress') return answer({session_id: 's-conv', reply: BRIEF.proceed_ask, brief: brief()});
-      if (/good to mesh/.test(t)) return answer({session_id: 's-conv', reply: 'queued', done: true, job_id: 'job-1'});
+      if (/good to mesh/.test(t)) return answer({session_id: 's-conv', reply: 'Press Proceed on the card when you are ready.'});
       // A READING THAT TAKES LONGER THAN THE SEND WAITS: the send answers at once, the reply comes with the poll
       if (/rail/.test(t)) {
         window.__parts = [{status: 'reading'}, {...done(), rows: [...ROWS, __ROW_RAIL__], reply: __REPLY_RAIL__}];
@@ -92,7 +92,7 @@ SETUP = """
     inp.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true})); };
   const paste = (files) => { const dt = new DataTransfer(); files.forEach(f => dt.items.add(f));
     inp.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); };
-  // THE PLAN BAR as drawn: its count, hint, Proceed, open list, rows and where it sits
+  // THE OLD PLAN BAR, if one were drawn (there is none: the one Proceed is the live card's)
   const bar = () => { const b = document.getElementById('plan-bar'); if (!b) return null;
     const vis = (e) => !!e && !e.hidden && e.getBoundingClientRect().height > 0;
     const count = b.querySelector('.pb-count'), go = b.querySelector('.rc-go'), list = b.querySelector('.pb-list');
@@ -134,7 +134,7 @@ def _shot(live, name: str) -> None:
         fh.write(base64.b64decode(data))
 
 
-def test_the_plan_step_has_one_input_and_the_plan_bar_with_proceed_above_the_chat_box(live):
+def test_the_plan_step_has_one_input_and_no_proceed_of_its_own(live):
     _size(live, 1280, 860)
     out = live.evaluate("(async () => {" + _setup() + """
       const card = document.querySelector('.req-card');
@@ -142,21 +142,21 @@ def test_the_plan_step_has_one_input_and_the_plan_bar_with_proceed_above_the_cha
               finalize: /Finalize notes|Add a note/.test(document.body.innerText),
               inCard: card.querySelectorAll('.rc-go, .rc-pm').length, heads: [...card.querySelectorAll('.rc-h')].map(h => h.textContent),
               chat: !document.getElementById('chat-input').disabled, bar: window.__t.bar(),
+              proceed: [...document.querySelectorAll('button')].filter(b => /proceed/i.test(b.textContent)
+                && b.getBoundingClientRect().height > 0).length,
               plan: document.getElementById('cc').innerText.includes('say go or press Proceed')};
     })()""", timeout=60)
     assert out["notesBox"] == 0 and not out["finalize"], out
     assert out["chat"] and out["plan"], out
     # the card keeps the plan and the checks; the list and Proceed are not in it (no duplicates)
     assert out["inCard"] == 0 and out["heads"] == ["Mesh plan", "Checked"], out
-    b = out["bar"]
-    # with no requirement yet: a quiet hint and Proceed, at the right end, just above the chat box
-    assert b["count"] == "" and b["hint"] == "Tell me anything about the mesh, or press Proceed.", b
-    assert b["go"] == "Proceed" and b["aboveBox"] and abs(b["goRight"]) <= 1 and b["inside"], b
+    # no plan bar, and no Proceed but the live card's (none here: the stand-in server serves no card)
+    assert out["bar"] is None and out["proceed"] == 0, out
     _shot(live, "01_plan_step_empty.png")
     assert_clean(live, "the plan step")
 
 
-def test_requirements_are_answered_and_kept_in_reach_in_the_plan_bar_and_saying_go_starts_the_run(live):
+def test_requirements_are_answered_in_the_chat_and_words_never_start_the_run(live):
     _size(live, 1280, 860)
     live.evaluate("(async () => {" + _setup() + "})()", timeout=60)
     # 1) a size with a face picked on the model
@@ -199,8 +199,8 @@ def test_requirements_are_answered_and_kept_in_reach_in_the_plan_bar_and_saying_
     assert len({k for _w, k in walk["steps"]}) == len(walk["kinds"]) >= 4 and walk["drawn"], walk
     assert "Face 32" in first["during"]["chip"] and first["during"]["words"].startswith("can you do"), first
     assert first["reply"] == REPLY_FACE and first["pendingLeft"] == 0, first
-    # NO CHECKLIST (Areen, 14 Dec): no count of requirements and no list - only the hint and Proceed
-    assert first["bar"]["count"] == "" and not first["bar"]["open"] and first["bar"]["go"] == "Proceed", first
+    # NO CHECKLIST (Areen, 14 Dec) and no plan bar (one live card, 18 Dec)
+    assert first["bar"] is None, first
     assert first["sent"]["faces"] == [FACE] and first["chipsLeft"] == 0, first
     # 2) a picture pasted, with words
     second = live.evaluate("""(async () => {
@@ -215,7 +215,7 @@ def test_requirements_are_answered_and_kept_in_reach_in_the_plan_bar_and_saying_
               bar: bar()};
     })()""", timeout=60)
     assert second["img"] and len(second["sent"]["attachments"]) == 1, second
-    assert second["reply"] == REPLY_PIC and second["bar"]["count"] == "", second
+    assert second["reply"] == REPLY_PIC and second["bar"] is None, second
     # 3) A READING SLOWER THAN THE SEND WAITS: the send answers at once, "Reading…" stays, and the reply arrives with
     #    the card's poll of the reading, in the place "Reading…" held
     third = live.evaluate("""(async () => {
@@ -224,8 +224,7 @@ def test_requirements_are_answered_and_kept_in_reach_in_the_plan_bar_and_saying_
       await type('2 mm on the rail');
       await sleep(200);
       const held = {pending: document.querySelectorAll('#cc .im-pending').length,
-                    replies: document.querySelectorAll('#cc .im.assistant').length - before, took: window.__sent[window.__sent.length - 1],
-                    hint: bar().hint};
+                    replies: document.querySelectorAll('#cc .im.assistant').length - before, took: window.__sent[window.__sent.length - 1]};
       for (let i = 0; i < 120 && document.querySelector('#cc .im-pending'); i++) await sleep(100);
       const last = document.querySelector('#cc').lastElementChild;
       return {held, pendingLeft: document.querySelectorAll('#cc .im-pending').length,
@@ -234,26 +233,18 @@ def test_requirements_are_answered_and_kept_in_reach_in_the_plan_bar_and_saying_
               bar: bar()};
     })()""", timeout=60)
     h = third["held"]
-    assert h["pending"] == 1 and h["took"] < 50 and h["hint"] == "Reading…", third   # the bubble, "Reading…": no long wait
+    assert h["pending"] == 1 and h["took"] < 50, third   # the bubble, "Reading…": no long wait
     assert third["pendingLeft"] == 0 and third["reply"] == REPLY_RAIL and third["after"] == ["user", "assistant"], third
-    assert third["bar"]["count"] == "" and not third["bar"]["open"], third
-    # the bar never opens a list: there is nothing to click but Proceed
-    assert live.evaluate("[...document.querySelectorAll('#plan-bar button')]"
-                         ".filter(e => !e.hidden && e.getBoundingClientRect().height > 0).length") == 1
+    assert third["bar"] is None, third
     _shot(live, "02_three_said_no_checklist.png")
-    # THE NARROW PANEL: the bar fits, Proceed at its right end
-    _size(live, 400, 820)
-    narrow = live.evaluate("window.__t.bar()")
-    assert narrow["inside"] and abs(narrow["goRight"]) <= 1 and not narrow["open"], narrow
-    _size(live, 1280, 860)
-    # 4) saying so starts the mesh, the same as the button; the bar goes with the plan step
+    # 4) saying so starts nothing: the words go to Opus as typed, and only the card's Proceed starts a mesh
     go = live.evaluate("""(async () => {
       const {sleep, type} = window.__t;
       await type("all right, I'm good to mesh");
       await sleep(200);
       return {started: window.__started, said: window.__calls[window.__calls.length - 1].content};
     })()""", timeout=60)
-    assert go == {"started": ["job-1"], "said": "all right, I'm good to mesh"}, go
+    assert go == {"started": [], "said": "all right, I'm good to mesh"}, go
 
 
 def test_over_the_file_limit_the_box_says_it_in_words_and_sends_nothing(live):

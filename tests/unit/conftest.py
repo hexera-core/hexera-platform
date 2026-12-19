@@ -703,3 +703,22 @@ def _stub_export_check(request):
     # test_builder_settings.py) then re-imported its settings with the bad env still set.
     monkeypatch = request.getfixturevalue("monkeypatch")
     monkeypatch.setattr(delivery_check, "export_check", lambda *args, **kwargs: "")
+
+
+@_pytest.fixture(autouse=True)
+def _a_card_was_pressed(request):
+    """NOTHING STARTS WITHOUT THE CARD'S PROCEED (contracts/start_gate): a run, a study or a version asked for outside a
+    press is refused. A unit test of what comes AFTER the press (the dispatch, a round's builds) calls it directly, so
+    the press is taken as given here. A module that tests the rule itself says `START_GATE = True` and meets the real
+    gate. Put back by hand, not through monkeypatch (see the fixtures above)."""
+    from meshpipeline.contracts import start_gate
+    if getattr(request.module, "START_GATE", False):
+        yield
+        return
+    names = ("require_job", "require_study", "require_version")
+    held = {n: getattr(start_gate, n) for n in names}
+    for n in names:
+        setattr(start_gate, n, lambda *a, **k: None)
+    yield
+    for n, f in held.items():
+        setattr(start_gate, n, f)

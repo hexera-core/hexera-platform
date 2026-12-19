@@ -365,9 +365,10 @@ async def test_the_dispute_route_itself_owns_its_dispatch_connection(lifecycle, 
     before = h.checked_out
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
-        await route.dispute_job(parent_id, DisputeIn(comment="please refine the wake region",
+        # (the card's Proceed on that change: sending it only puts it on the card - CHAT-card1)
+        await route.send_change(parent_id, DisputeIn(comment="please refine the wake region",
                                                      flags=[], mode="rebuild"),
-                                owner_id="route-owner")
+                                owner_id="route-owner", plan="", organization_id="", pressed=True)
     assert exc.value.status_code == 500, "the dispatch failure did not surface as a server error"
     # NOT vacuous: the route must actually have reached the dispatch write, or this proves
     # nothing about the dispatch session at all.

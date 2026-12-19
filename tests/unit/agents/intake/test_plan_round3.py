@@ -149,20 +149,21 @@ def _route_with(monkeypatch, said, label):
 
 
 @pytest.mark.parametrize("label", ["go", None])
-def test_the_live_sentence_starts_the_run_through_the_chat_route(monkeypatch, label):
+def test_the_live_sentence_starts_nothing_and_points_at_proceed(monkeypatch, label):
+    from meshpipeline.agents.intake import message as M
     resp, calls, _ = _route_with(monkeypatch, "ok I'm good to mesh", label)
-    assert calls == {"intake": 0, "dispatch": 1}
+    assert calls == {"intake": 0} and resp.reply == M.PRESS_PROCEED and resp.done is False
 
 
 def test_a_go_like_sentence_the_model_is_unsure_of_is_asked_never_told_it_is_unreadable(monkeypatch):
     resp, calls, _ = _route_with(monkeypatch, "alright, we're sorted", "other")
-    assert resp.reply == PT.ASK_LINE and calls == {"intake": 0, "dispatch": 0}
+    assert resp.reply == PT.ASK_LINE and calls == {"intake": 0}
     assert "couldn't read" not in resp.reply
 
 
 def test_wait_from_the_model_is_held(monkeypatch):
     resp, calls, _ = _route_with(monkeypatch, "give me a sec", "wait")
-    assert resp.reply == PT.HOLD_LINE and calls == {"intake": 0, "dispatch": 0}
+    assert resp.reply == PT.HOLD_LINE and calls == {"intake": 0}
 
 
 # item 2: replies that answer the person
@@ -409,7 +410,7 @@ def test_a_flow_session_whose_parts_view_is_none_answers_with_the_kept_line(monk
     rec, sel = _approval(msg_count=1)
     resp, calls, repo = _route("y+ of 1 on the walls please", rec, sel)
     assert resp.reply == f"I've kept y+ of 1 for the mesh. {PT.NO_CHECKLIST}"
-    assert "couldn't read" not in resp.reply and calls == {"intake": 0, "dispatch": 0}
+    assert "couldn't read" not in resp.reply and calls == {"intake": 0}
     assert repo.append_message.await_args_list[-1][0][2:] == ("assistant", resp.reply)
 
 

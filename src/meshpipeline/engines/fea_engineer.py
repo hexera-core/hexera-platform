@@ -850,9 +850,9 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
             await N.astep(publish, "plan", line, op_id=f"fea:engineer:step:{steps[0]}")
 
     session.on_tool = on_tool
-    # MESSAGES SENT WHILE THIS RUN GOES ("like any LLM chat: nothing is thrown away"): before the first build they go
-    # into this mesh (session._take_inbox); after it, this mesh is handed over first and the job's end starts a change
-    # run with them (application/engineer_followup). THIS RUN IS THAT CHANGE RUN only when the messages were claimed
+    # MESSAGES SENT WHILE THIS RUN GOES ("like any LLM chat: nothing is thrown away"): before the first build, one that
+    # fits the plan the user approved goes into this mesh (session._take_inbox); any other goes on the part's card when
+    # the job ends, and only its Proceed builds it (application/engineer_followup). THIS RUN IS THAT CHANGE RUN only when the messages were claimed
     # by the run it changes: they are then this turn's input, and the turn starts from that run's mesh - or, when it
     # delivered none, from the last mesh delivered before it, or from scratch, and says which. Any other message no
     # build took up (a run picked up by a new worker, a stopped run's, one whose change run could not start) goes into
@@ -860,7 +860,9 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
     seen: set[str] = set()
 
     def inbox() -> list[dict]:
-        notes = REC.read_midrun(sid, here, skip=seen | set(session.s.get("midrun_merged") or []))
+        # (one the talk is still reading has no `about` yet: read again at the next step)
+        notes = [n for n in REC.read_midrun(sid, here, skip=seen | set(session.s.get("midrun_merged") or []))
+                 if n.get("about")]
         seen.update(str(n.get("id")) for n in notes)
         return notes
     session.inbox = inbox if sid else None

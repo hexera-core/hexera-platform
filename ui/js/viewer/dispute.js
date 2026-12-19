@@ -17,11 +17,13 @@
 import { esc } from "../core/format.js";
 import { disputeReview } from "../api/endpoints.js";
 
-let onRerun = () => {};
+let onRerun = () => {}, onWaits = () => {};
 /** Installed by the entrypoint: onRerun (newJobId, message, disputedJobId, sessionId?) -> void. The disputed run is
- *  named so the new one can belong to the same conversation - not to whatever the page holds. */
-export function configureDispute({ onRerun: fn } = {}) {
+ *  named so the new one can belong to the same conversation - not to whatever the page holds. onWaits(answer): what was
+ *  asked is on the part's card and starts with its Proceed (Areen, 18 Dec). */
+export function configureDispute({ onRerun: fn, onWaits: waits } = {}) {
   onRerun = fn || (() => {});
+  onWaits = waits || (() => {});
 }
 
 function modal(html) {
@@ -61,12 +63,12 @@ export function acceptMesh(job, findings) {
   const { el: m, close } = modal(`<div class="box">
     <h3>Is this mesh good enough for your study?</h3>
     <div>It was held back on ${findings.length ? "<b>" + findings.map(esc).join("</b>, <b>") + "</b>" : "quality"}.
-      Everything a solver needs to run it passed. Say why it is good enough for you: I'll check it
-      again against what you say and deliver it if it holds up. It can still be held back.</div>
+      Everything a solver needs to run it passed. Say why it is good enough for you. On Proceed
+      I'll check it again against what you say and deliver it if it holds up. It can still be held back.</div>
     <textarea id="v-acc-note" placeholder="e.g. Thinner layers at the wing root are fine: I only need the pressure on the surface."></textarea>
     <p class="v-acc-err" role="status" hidden></p>
     <div class="row2"><button class="v-btn" id="v-acc-cancel">Cancel</button>
-      <button class="v-btn primary" id="v-acc-go" disabled>Check it against my reason</button></div></div>`);
+      <button class="v-btn primary" id="v-acc-go" disabled>Put the check on the card</button></div></div>`);
 
   const ta = m.querySelector("#v-acc-note"), go = m.querySelector("#v-acc-go");
   ta.addEventListener("input", () => { go.disabled = !ta.value.trim(); });
@@ -76,6 +78,7 @@ export function acceptMesh(job, findings) {
     try {
       const d = await disputeReview(job, { flags: [], comment: ta.value, mode: "accept" });
       close();
+      if (!d.job_id) { onWaits(d); return; }
       document.getElementById("viewer-" + job)?.remove();
       onRerun(d.job_id,
         "Understood. I'll check the same mesh again against what you said, and deliver it if it holds up.",

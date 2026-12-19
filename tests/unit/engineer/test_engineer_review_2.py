@@ -192,7 +192,7 @@ def test_a_message_sent_after_the_runs_save_stays_beside_the_record_until_the_ne
 # ------------------------------------------ 2b. nothing thrown away: a message sent during a run is applied
 def _note(words, nid="m9"):
     return {"id": nid, "time": 5.0, "words": words, "picks": [], "pictures": [],
-            "answer": "Kept: it goes into this mesh.",
+            "answer": "Kept: it goes into this mesh.", "about": "fits_plan",
             "chat": [{"role": "user", "text": words, "time": 5.0, "during_run": True},
                      {"role": "assistant", "text": "Kept: it goes into this mesh.", "time": 5.1}]}
 

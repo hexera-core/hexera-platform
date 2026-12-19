@@ -108,7 +108,8 @@ def test_the_chat_box_takes_a_pasted_picture_a_dropped_file_and_says_its_limits(
     assert out["limitLine"] == "Only 5 files per message." and out["count"] == 5, out
     uploads = [c[1] for c in out["calls"] if c[0] == "upload"]
     assert uploads == ["image.png", "spec.txt", "p1.png", "p2.png", "p3.png", "p4.png"], uploads
-    assert not [c for c in out["calls"] if c[0] == "other"], "a drop on the box reached the CAD upload"
+    # (the frame reads the part's own records, /parts/<id>/..., as soon as there is a part)
+    assert not [c for c in out["calls"] if c[0] == "other" and "/api/v1/parts/" not in c[1]], "a drop on the box reached the CAD upload"
     assert_clean(live, "attaching in the chat box")
 
 

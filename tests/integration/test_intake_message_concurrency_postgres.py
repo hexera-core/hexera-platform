@@ -164,6 +164,19 @@ async def test_1_an_ordinary_message_records_and_changes_no_gate(SessionLocal):
     assert after["jobs"] == 0 and after["linked_job"] is None
 
 
+async def _press(SessionLocal, sid) -> str:
+    """The card's Proceed on a plan (application/card_press._start_plan): the plan armed for the press, then the
+    approval authority. Words start nothing (Areen, 18 Dec)."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def db():
+        async with SessionLocal() as s:
+            yield s
+    why, _held = await msg.arm_for_press(sid, OWNER, session_repo=repo, db_factory=db)
+    return why or await _dispatch(SessionLocal, sid)
+
+
 async def test_2_a_requirement_changing_message_invalidates_the_approval_atomically(SessionLocal):
     sid, _, snap = await _seed(SessionLocal)
     assert ap.is_live(snap)
@@ -186,7 +199,8 @@ async def test_3_an_approval_relevant_message_that_is_a_bare_yes_does_not_invali
     sid, _, _ = await _seed(SessionLocal)
     out = await _accept(SessionLocal, sid, "yes, proceed")
     after = await _state(SessionLocal, sid)
-    assert out.status is msg.MessageStatus.approve
+    assert out.status is msg.MessageStatus.approval_deferred and out.reply == msg.PRESS_PROCEED
+    assert after["jobs"] == 0, "a word started a run"
     assert after["approval_status"] == ap.AWAITING, "a bare approval invalidated its own snapshot"
     assert after["approval_live"] is True
 
@@ -374,13 +388,11 @@ async def test_8c_the_lock_covers_the_READ_so_two_messages_cannot_classify_the_s
 async def test_9_a_correction_racing_a_confirmation_never_lets_the_stale_snapshot_dispatch(
         SessionLocal):
     sid, _, _ = await _seed(SessionLocal)
-    approving = await _accept(SessionLocal, sid, "yes, proceed")
-    assert approving.status is msg.MessageStatus.approve
     assert (await _state(SessionLocal, sid))["approval_live"] is True
 
     correction, dispatch = await asyncio.gather(
         _accept(SessionLocal, sid, "no, change the engine to snappy"),
-        _dispatch(SessionLocal, sid),
+        _press(SessionLocal, sid),
     )
     after = await _state(SessionLocal, sid)
 
@@ -399,8 +411,7 @@ async def test_9_a_correction_racing_a_confirmation_never_lets_the_stale_snapsho
 
 async def test_10_a_message_arriving_after_dispatch_is_recorded_and_changes_nothing(SessionLocal):
     sid, _, _ = await _seed(SessionLocal)
-    assert (await _accept(SessionLocal, sid, "yes, proceed")).status is msg.MessageStatus.approve
-    assert await _dispatch(SessionLocal, sid) == "dispatched"
+    assert await _press(SessionLocal, sid) == "dispatched"
     before = await _state(SessionLocal, sid)
 
     out = await _accept(SessionLocal, sid, "actually, stop")
@@ -437,10 +448,10 @@ async def test_12_a_deferred_snapshot_still_answers_the_users_next_clear_reply(S
     assert mid["revision"] != before["revision"], "the conversation revision did not advance"
     assert mid["approval_status"] == ap.AWAITING, "a hedge invalidated the snapshot"
     assert await _dispatch(SessionLocal, sid) != "dispatched", (
-        "the deferred snapshot dispatched without a clear answer")
+        "the deferred snapshot dispatched without a press")
 
-    assert (await _accept(SessionLocal, sid, "yes, proceed")).status is msg.MessageStatus.approve
-    assert await _dispatch(SessionLocal, sid) == "dispatched"
+    assert (await _accept(SessionLocal, sid, "yes, proceed")).status is msg.MessageStatus.approval_deferred
+    assert await _press(SessionLocal, sid) == "dispatched"
     assert (await _state(SessionLocal, sid))["jobs"] == 1
 
 

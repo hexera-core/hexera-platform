@@ -401,6 +401,8 @@ async def measure_build(session_id: str, job_id: str) -> dict:
             if facts:
                 await L.aadd_facts(session_id, number, facts)
             await stored_grid(str(job_id), surface=surface)
+            from meshpipeline.render import plot_spreads as PS
+            await PS.of_job(str(job_id), surface=surface)
     except Exception:  # noqa: BLE001 - the build keeps the facts it has; its checks are still written
         logger.warning("build measures not read - session=%s job=%s", session_id, job_id, exc_info=True)
     checks = await asyncio.to_thread(BC.check_build, session_id, number)

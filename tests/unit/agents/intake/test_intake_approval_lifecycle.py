@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -274,6 +275,10 @@ def _session_with(approval, selection, messages):
         intake_gate={"selection": selection, "admission": None, "approval": approval})
 
 
+async def _never(*_a, **_k):
+    raise AssertionError("a typed message reached the approval authority")
+
+
 def _route(user_message, approval, selection):
     sid = uuid.UUID("bbbbcccc-2222-4222-b222-bbbbbbbbbbbb")
     msgs = [{"role": "user", "content": "earlier"}]
@@ -286,17 +291,12 @@ def _route(user_message, approval, selection):
     repo.get_for_update = AsyncMock(return_value=session)
     repo.append_message = AsyncMock()
     repo.set_intake_gate = AsyncMock()
-    calls = {"intake": 0, "dispatch": 0}
+    calls = {"intake": 0}
 
     async def _fake_intake(_state):
         calls["intake"] += 1
         return {"messages": [{"role": "assistant", "content": "let me re-check that"}],
                 "dispatch_confirmed": False, "intake_gate": {}}
-
-    async def _fake_dispatch(*_a, **_k):
-        calls["dispatch"] += 1
-        return chat_mod.ChatResponse(session_id=sid, reply="Starting mesh generation.",
-                                     done=True, job_id=uuid.uuid4())
 
     @asynccontextmanager
     async def _db():
@@ -306,35 +306,29 @@ def _route(user_message, approval, selection):
           patch("meshpipeline.persistence.repositories.session_repository.SessionRepository",
                 return_value=repo),
           patch("meshpipeline.agents.intake.agent.node_intake", _fake_intake),
-          patch.object(chat_mod, "_confirm_pending_approval", _fake_dispatch)):
+          patch.object(ap, "confirm_pending_approval", _never),
+          patch("meshpipeline.application.pipeline_run.dispatch", _never)):
         body = SimpleNamespace(session_id=sid, content=user_message)
         resp = asyncio.run(chat_mod.chat_message(body, owner_id="alice"))
     return resp, calls, repo
 
 
-def test_a_bare_approval_dispatches_with_zero_model_calls():
+@pytest.mark.parametrize("said", ["yes, proceed", "Proceed", "looks good", "sounds good to me, go for it", "ok",
+                                  "yes go ahaed", "That sounds great, let's do it!", "fine by me", "\U0001f44d"])
+def test_a_yes_in_words_starts_nothing_keeps_the_plan_and_points_at_proceed(said):
+    """Only the card's Proceed starts a run (Areen, 18 Dec); the plan is never thrown away by a yes either."""
+    from meshpipeline.agents.intake import message as msg
     rec, sel = _approval(msg_count=1)
-    resp, calls, _ = _route("yes, proceed", rec, sel)
-    assert calls["dispatch"] == 1
-    assert calls["intake"] == 0, "the model must not be called on a confirmation turn"
-    assert resp.done is True
-
-
-@pytest.mark.parametrize("said", ["looks good", "sounds good to me, go for it", "ok", "yes go ahaed",
-                                  "That sounds great, let's do it!", "fine by me", "👍"])
-def test_a_natural_yes_dispatches_with_zero_model_calls(said):
-    # the grammar used to read each of these as a correction (or "ok" as a hedge): the approved
-    # summary was thrown away and the user was shown another one
-    rec, sel = _approval(msg_count=1)
-    resp, calls, _ = _route(said, rec, sel)
-    assert calls["dispatch"] == 1 and calls["intake"] == 0, said
-    assert resp.done is True
+    resp, calls, repo = _route(said, rec, sel)
+    assert resp.done is False and resp.job_id is None and calls["intake"] == 0, said
+    assert resp.reply == msg.PRESS_PROCEED and resp.awaiting_confirmation is True
+    assert repo.set_intake_gate.call_args_list[-1][0][2]["approval"]["status"] == ap.AWAITING
 
 
 def test_an_ambiguous_reply_asks_once_and_dispatches_nothing():
     rec, sel = _approval(msg_count=1)
     resp, calls, repo = _route("maybe", rec, sel)
-    assert calls["dispatch"] == 0 and calls["intake"] == 0
+    assert calls["intake"] == 0
     # NOTE-18: a hedge at the plan step is asked the one go question
     from meshpipeline.agents.intake import plan_talk as PT
     assert resp.reply == PT.ASK_LINE and resp.awaiting_confirmation is True
@@ -343,7 +337,6 @@ def test_an_ambiguous_reply_asks_once_and_dispatches_nothing():
 def test_a_correction_invalidates_the_snapshot_and_returns_to_intake():
     rec, sel = _approval(msg_count=1)
     resp, calls, repo = _route("change the engine to gmsh", rec, sel)
-    assert calls["dispatch"] == 0, "the old payload must never dispatch"
     assert calls["intake"] == 1
     stored = repo.set_intake_gate.call_args_list[0][0][2]   # the invalidating write
     assert stored["approval"]["status"] == ap.INVALIDATED
@@ -363,7 +356,7 @@ def test_after_a_clarification_the_users_next_clear_answer_still_dispatches():
 def test_the_hedge_branch_persists_the_deferred_snapshot():
     rec, sel = _approval(msg_count=1)
     _, calls, repo = _route("maybe", rec, sel)
-    assert calls["dispatch"] == 0 and calls["intake"] == 0
+    assert calls["intake"] == 0
     stored = repo.set_intake_gate.call_args_list[0][0][2]["approval"]
     assert stored["status"] == ap.AWAITING                        # still alive, not invalidated
     assert stored["expected_confirmation_msg_count"] == rec["expected_confirmation_msg_count"] + 1
@@ -372,7 +365,7 @@ def test_the_hedge_branch_persists_the_deferred_snapshot():
 def test_a_dead_snapshot_does_not_capture_the_turn():
     rec, sel = _approval(msg_count=1, status=ap.INVALIDATED)
     _, calls, _ = _route("yes, proceed", rec, sel)
-    assert calls["dispatch"] == 0 and calls["intake"] == 1
+    assert calls["intake"] == 1
 
 
 # the dispatch path itself: what the builder receives, and exactly-once
@@ -433,7 +426,11 @@ def _dispatch_once(session_gate, session_overrides=None, msgs=None):
           patch("meshpipeline.application.pipeline_run.dispatch", _fake_dispatch),
           source_lookup(_SOURCE),
           interpretation_lookup(_INTERPRETATION, owner_id="alice")):
-        resp = asyncio.run(chat_mod._confirm_pending_approval(locked, repo, "alice", sid))
+        # (the authority itself, as the card's press calls it; a refusal carries its outcome)
+        try:
+            resp = asyncio.run(ap.confirm_pending_approval(locked, repo, "alice", sid, logger=logging.getLogger("t")))
+        except ap.ApprovalTransactionError as exc:
+            resp = exc.outcome
     return resp, sent.get("payload"), made
 
 
@@ -443,7 +440,7 @@ _SID = "bbbbcccc-2222-4222-b222-bbbbbbbbbbbb"
 def test_the_builder_receives_the_approved_snapshot_not_the_session_columns():
     rec, sel = _approval(msg_count=1, owner="alice", session=_SID)
     resp, payload, made = _dispatch_once({"selection": sel, "admission": None, "approval": rec})
-    assert resp.done is True and len(made) == 1
+    assert resp.ok and len(made) == 1
     # every run-determining value came from the APPROVED SNAPSHOT, not the stale session row
     assert payload["request_txt"] == _R and payload["review_brief_txt"] == _B
     assert payload["intake_patches"] == _PATCHES
@@ -465,7 +462,7 @@ def test_an_already_dispatched_snapshot_makes_no_second_job():
     dead = {**rec, "status": ap.DISPATCHED, "job_id": str(uuid.uuid4())}
     resp, payload, made = _dispatch_once({"selection": sel, "admission": None, "approval": dead})
     assert made == [], "a duplicate confirmation must not create a second paid job"
-    assert payload is None and resp.done is True
+    assert payload is None and resp.ok
 
 
 def test_a_summary_shown_by_a_nudged_turn_dispatches_on_the_users_real_yes():
@@ -483,8 +480,8 @@ def test_a_summary_shown_by_a_nudged_turn_dispatches_on_the_users_real_yes():
     persisted = real + [{"role": "user", "content": "yes, go ahead"}]
     resp, payload, made = _dispatch_once(
         {"selection": sel, "admission": None, "approval": rec}, msgs=persisted)
-    assert len(made) == 1 and payload is not None, resp.reply
-    assert resp.done and resp.job_id
+    assert len(made) == 1 and payload is not None, resp.message
+    assert resp.ok and resp.job_id
 
 
 def test_a_stale_or_replaced_snapshot_refuses_to_dispatch():
@@ -495,10 +492,10 @@ def test_a_stale_or_replaced_snapshot_refuses_to_dispatch():
         msgs=[{"role": "user", "content": "a"}, {"role": "user", "content": "b"},
               {"role": "user", "content": "yes"}])
     assert made == [] and payload is None
-    assert "did not start anything" in resp.reply
+    assert "did not start anything" in resp.message
 
     # and a snapshot whose selection was replaced
     resp2, payload2, made2 = _dispatch_once(
         {"selection": _sel(owner="alice", session=_SID), "admission": None, "approval": rec})
     assert made2 == [] and payload2 is None
-    assert "did not start anything" in resp2.reply
+    assert "did not start anything" in resp2.message

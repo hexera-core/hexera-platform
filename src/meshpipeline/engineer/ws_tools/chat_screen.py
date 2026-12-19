@@ -13,6 +13,7 @@ Viewer). Opus picks what to show and which rows; code fills every value from the
 by Opus, and a row the record does not hold is left out, never shown as a dash or a zero."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -237,13 +238,19 @@ SHOW = _tool(
 
 PLOT = _tool(
     "plot",
-    "Open the Plot window on the part's builds: kind scatter, line, histogram or bar; x and y are field keys from the "
-    "builds' facts (a histogram takes one build and a measure as x); colour_by and lines_by are field keys too; builds "
-    "empty means every build; checks draws the limits. A card with the plot lands in the chat.",
+    "Open the Plot window. From one finished mesh: kind histogram, how its elements are spread over one measure "
+    "(how many elements at each value, the limit, how many are past it); name up to 4 builds to lay them over each "
+    "other, none for the newest. measure: scaled_jacobian (element shape), size (mm), size_step (growth between "
+    "neighbours), max_dihedral or max_angle (largest angle), non_ortho, skewness, aspect_ratio, first_layer_mm, "
+    "layer_stack_mm (wall layer thickness), layer_step (growth along the wall layers), layers, y_plus_est; left out: "
+    "the mesh's main shape measure. A measure the mesh does not have is refused with the ones it has. Builds against "
+    "each other: kind scatter, line or bar; x and y are field keys from the builds' facts, colour_by and lines_by too; "
+    "builds empty means every build; checks draws the limits. To change a plot, call it again with what the user "
+    "wants now. A card with the plot lands in the chat.",
     {"kind": {"type": "string", "enum": list(PLOT_KINDS)}, "x": {"type": "string"}, "y": {"type": "string"},
-     "colour_by": {"type": "string"}, "lines_by": {"type": "string"},
+     "measure": {"type": "string"}, "colour_by": {"type": "string"}, "lines_by": {"type": "string"},
      "builds": {"type": "array", "items": {"type": "integer"}}, "checks": {"type": "boolean"}},
-    ["kind", "x"])
+    ["kind"])
 
 
 def _ints(v: Any) -> list[int]:
@@ -318,8 +325,61 @@ def show(session, args: dict[str, Any]) -> dict[str, Any]:
     return {"shown": show_}
 
 
+#: the builds a spread is drawn of at most, and how many of the newest when none is named (the Plot window's own rule)
+SPREAD_MAX, SPREAD_NEWEST = 4, 2
+
+
+def _and(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+async def _spread(session, args: dict[str, Any], have: dict, builds: list[int]) -> dict[str, Any]:
+    """A histogram: one measure's spread over the elements of one build, or of a few laid over each other."""
+    from meshpipeline.application.build_spreads import WITH_MESH, spreads_for
+    if len(builds) > SPREAD_MAX:
+        return {"refused": f"a histogram lays at most {SPREAD_MAX} builds over each other: name the ones that matter"}
+    ns = builds or sorted((n for n, b in have.items() if b.get("status") in WITH_MESH), reverse=True)[:SPREAD_NEWEST]
+    if not ns:
+        return {"refused": "no finished mesh to plot yet"}
+    ns = sorted(ns)
+    try:
+        got = list(await asyncio.gather(*(spreads_for(have[n]) for n in ns)))
+    except Exception:  # noqa: BLE001 - the store is a dependency: said, and the turn goes on
+        logger.warning("plot: spreads unreadable - session=%s", session.session_id, exc_info=True)
+        return {"refused": "the meshes' numbers are not reachable right now; try again in a moment"}
+    with_any = [g for g in got if g["measures"]]
+    if not with_any:
+        return {"refused": " ".join(g["note"] for g in got)}
+    # (older callers named the measure as x)
+    key = str(args.get("measure") or args.get("x") or "") or with_any[0]["default"]
+    rows_of = {g["build"]: next((m for m in g["measures"] if m["measure"] == key), None) for g in got}
+    drawn = [(n, m) for n, m in rows_of.items() if m]
+    if not drawn:
+        out = {"refused": f"{key} was not measured on {_and([f'#{n}' for n in ns])}",
+               "measures": {m["measure"]: m["label"] for g in with_any for m in g["measures"]}}
+        notes = sorted({g["note"] for g in got if g["note"]})
+        return {**out, "note": " ".join(notes)} if notes else out
+    spec = {"kind": "histogram", "x": None, "y": None, "colour_by": None, "lines_by": None, "builds": builds,
+            "checks": bool(args.get("checks", True)), "measure": key}
+    WR.emit_view(str(session.session_id), {"window": "plot", "builds": builds, "colour_by": None, "range": None,
+                                           "parts": None, "camera": None, "step": None, "plot": spec})
+    rows = []
+    for n, m in drawn:
+        said = f"{m['n']:,} {m['noun']}{'' if m['n'] == 1 else 's'}"
+        if m["limit"] is not None:
+            said += f", {m['past']:,} past limit {fmt('', m['limit'])}" if m["past"] else f", none past limit {fmt('', m['limit'])}"
+        rows.append([f"#{n}", said])
+    card = {"kind": "plot", "ref": [n for n, _m in drawn],
+            "title": f"{drawn[0][1]['label']} · build{'' if len(drawn) == 1 else 's'} {_and([f'#{n}' for n, _m in drawn])}",
+            "rows": rows, "more": 0, "buttons": []}
+    WR.emit_card(str(session.session_id), card)
+    out = {"shown": spec, "card": card, "measures": {m["measure"]: m["label"] for g in with_any for m in g["measures"]}}
+    left = [f"#{n}" for n, m in rows_of.items() if not m]
+    return {**out, "not_measured_on": left} if left else out
+
+
 @WR.tool(PLOT, lists=("look", "talk", "running"), roles=("lead",))
-def plot(session, args: dict[str, Any]) -> dict[str, Any]:
+async def plot(session, args: dict[str, Any]) -> dict[str, Any]:
     kind = str(args.get("kind") or "scatter")
     if kind not in PLOT_KINDS:
         return {"refused": f"kind is one of {', '.join(PLOT_KINDS)}"}
@@ -332,8 +392,8 @@ def plot(session, args: dict[str, Any]) -> dict[str, Any]:
     if unknown:
         return {"refused": f"no build {', '.join('#' + str(n) for n in unknown)} in this part's record",
                 "builds": sorted(n for n in have if isinstance(n, int))}
-    if kind == "histogram" and len(builds) != 1:
-        return {"refused": "a histogram is of one build: name it in builds"}
+    if kind == "histogram":
+        return await _spread(session, args, have, builds)
     keys: set[str] = set()
     for b in (have[n] for n in builds) if builds else all_builds:
         keys |= set((b.get("facts") or {}).keys())
@@ -341,17 +401,16 @@ def plot(session, args: dict[str, Any]) -> dict[str, Any]:
     spec = {"kind": kind, "x": str(args.get("x") or "") or None, "y": str(args.get("y") or "") or None,
             "colour_by": str(args.get("colour_by") or "") or None, "lines_by": str(args.get("lines_by") or "") or None,
             "builds": builds, "checks": bool(args.get("checks", True))}
-    named = [f for f in ("y", "colour_by", "lines_by") if spec[f]] + ([] if kind == "histogram" else ["x"])
-    if kind != "histogram" and not spec["y"]:
-        return {"refused": f"a {kind} plot needs y"}
+    named = [f for f in ("y", "colour_by", "lines_by") if spec[f]] + (["x"] if spec["x"] else [])
+    if not spec["y"] or (kind != "bar" and not spec["x"]):
+        return {"refused": f"a {kind} plot needs {'y' if kind == 'bar' else 'x and y'}"}
     off = [spec[f] for f in named if spec[f] not in keys]
     if off:
         return {"refused": f"not measured on these builds: {', '.join(off)}", "fields": sorted(keys)}
     WR.emit_view(str(session.session_id), {"window": "plot", "builds": builds, "colour_by": None, "range": None,
                                            "parts": None, "camera": None, "step": None, "plot": spec})
     n = len(builds) or len(all_builds)
-    title = (f"{label(spec['x'])} spread · build #{builds[0]}" if kind == "histogram"
-             else f"{label(spec['y'])} against {label(spec['x'])}")
+    title = f"{label(spec['y'])} against {label(spec['x'])}" if spec["x"] else label(spec["y"])
     rows = [["Builds", str(n)]]
     if spec["colour_by"]:
         rows.append(["Colour", label(spec["colour_by"])])
@@ -396,7 +455,7 @@ def _turn_end(session, outcome) -> None:
 WR.prompt(
     "SHOWING THINGS. When the user asks to see a build, a step or a comparison, show it: show_card puts a build or "
     "step card in the chat (you pick the rows, code fills the values from the record), show opens a window the way "
-    "their click would, plot opens a plot of the builds. Then say in one or two lines what it shows and what you "
+    "their click would, plot opens a plot: of how one mesh's elements are spread, or of the builds against each other. Then say in one or two lines what it shows and what you "
     "make of it; say doubt plainly ('promising, not confirmed'). Never write a number that is not on a card or in "
     "the record.", roles=("lead",))
 

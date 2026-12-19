@@ -5,6 +5,7 @@
 //             reports hover and click through callbacks; the window owns data, state and the tooltip.
 import { axisTitle, buildList, fieldOf, lin, lowerLabel, measureWords, niceDomain, num, ramp, rgbOf, withUnit }
   from "./format.js";
+import { alignBins, nouns } from "./spread.js";
 
 const NS = "http://www.w3.org/2000/svg";
 /** The frame around the plotting area, in CSS pixels. Points sit PAD inside it so none is cut by an axis. */
@@ -46,7 +47,8 @@ function labelEvery(ticks, px, minGap) {
 function frame(svg, o, dx, dy, ttlX, ttlY, top) {
   const { width: W, height: H } = o;
   const L = MARGIN.l, R = W - MARGIN.r, T = top, B = H - MARGIN.b;
-  const sx = lin(dx.lo, dx.hi, L + PAD, R - PAD);
+  const at = lin(dx.log ? Math.log(dx.lo) : dx.lo, dx.log ? Math.log(dx.hi) : dx.hi, L + PAD, R - PAD);
+  const sx = dx.log ? (v) => at(Math.log(v)) : at;
   const sy = lin(dy.lo, dy.hi, B - PAD, T + PAD);
   const g = svgEl("g", {
     class: "pl-frame", "data-x0": dx.lo, "data-x1": dx.hi, "data-y0": dy.lo, "data-y1": dy.hi,
@@ -59,11 +61,11 @@ function frame(svg, o, dx, dy, ttlX, ttlY, top) {
     if (i % ky === 0) text(g, L - 8, y + 3.5, dy.fmt ? dy.fmt(t) : num(t), "pl-tick", "end");
   });
   if (dx.ticks) {
-    const kx = labelEvery(dx.ticks, R - L - 2 * PAD, 44);
+    const kx = dx.log ? 1 : labelEvery(dx.ticks, R - L - 2 * PAD, 44);
     dx.ticks.forEach((t, i) => {
       const x = sx(t);
       svgEl("line", { class: "pl-tickmark", x1: f1(x), x2: f1(x), y1: B, y2: B + 4 }, g);
-      if (i % kx === 0) text(g, x, B + 17, num(t), "pl-tick", "middle");
+      if (i % kx === 0) text(g, x, B + 17, dx.fmt ? dx.fmt(t) : num(t), "pl-tick", "middle");
     });
   }
   svgEl("line", { class: "pl-axis", x1: L, x2: L, y1: T, y2: B }, g);
@@ -87,7 +89,9 @@ function limitLine(svg, f, l, dir) {
   } else {
     const x = f.sx(l.value);
     svgEl("line", { x1: f1(x), x2: f1(x), y1: f.T, y2: f.B }, g);
-    text(g, x + 5, f.T + 10, label, "pl-limlab", "start");
+    // (beside the line, on its left where the plot ends)
+    const right = x + 5 + 7 * label.length <= f.R + MARGIN.r;
+    text(g, right ? x + 5 : x - 5, f.T + 10, label, "pl-limlab", right ? "start" : "end");
   }
 }
 
@@ -101,12 +105,12 @@ function mark(o, g, info, { pointer = true } = {}) {
   if (pointer) {
     g.addEventListener("pointerenter", on);
     g.addEventListener("pointerleave", off);
-    g.addEventListener("click", () => o.onPick && o.onPick(info.build));
+    g.addEventListener("click", () => o.onPick && o.onPick(info.build, info));
   }
   g.addEventListener("focus", on);
   g.addEventListener("blur", off);
   g.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); o.onPick && o.onPick(info.build); }
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); o.onPick && o.onPick(info.build, info); }
   });
 }
 
@@ -335,47 +339,97 @@ function drawBar(svg, host, o) {
 }
 
 /* ---------------------------------------------------------------- histogram -------------------------------------- */
+/** Ticks on an axis of equal factors: 1, 2 and 5 times a power of ten, more when there is room, fewer when not. */
+function logTicks(lo, hi, px) {
+  for (const ms of [[1, 1.5, 2, 3, 4, 5, 7], [1, 2, 5], [1, 3], [1]]) {
+    const t = [];
+    for (let k = Math.floor(Math.log10(lo)); k <= Math.ceil(Math.log10(hi)); k++)
+      ms.forEach((m) => { const v = Number((m * 10 ** k).toPrecision(3)); if (v >= lo * 0.9999 && v <= hi * 1.0001) t.push(v); });
+    const gap = Math.min(...t.slice(1).map((v, i) => Math.log(v / t[i]))) / Math.log(hi / lo) * px;
+    if (t.length >= 2 && gap >= 40) return t;
+  }
+  return [Number(lo.toPrecision(3)), Number(hi.toPrecision(3))];
+}
+
 function drawHist(svg, host, o) {
-  const hists = (o.hists || []).filter((h) => h && h.hist && Array.isArray(h.hist.bins) && h.hist.bins.length);
-  const noun = o.noun || "cells";
+  const hists = alignBins((o.hists || []).filter((h) => h && h.hist && Array.isArray(h.hist.bins) && h.hist.bins.length));
+  const first = hists[0] ? hists[0].hist : {};
+  const noun = nouns(first, 2);
   const checks = o.spec.checks !== false;
   const bins = hists.flatMap((h) => h.hist.bins);
-  const limit = hists.map((h) => h.hist.limit).find(isNum);
-  const lo = Math.min(...bins.map((b) => b.from), ...(checks && isNum(limit) ? [limit] : []));
-  const hi = Math.max(...bins.map((b) => b.to), ...(checks && isNum(limit) ? [limit] : []));
+  const log = hists.some((h) => h.hist.scale === "log") && bins.every((b) => b.from > 0);
+  let limit = checks ? hists.map((h) => h.hist.limit).find(isNum) : null;
+  let lo = Math.min(...bins.map((b) => b.from)), hi = Math.max(...bins.map((b) => b.to));
+  if (isNum(limit)) {
+    // a limit the mesh is far inside of is said over the bars: drawn, it would squeeze them into a corner
+    const at = (v) => (log ? Math.log(v) : v), p = Math.min(lo, limit), q = Math.max(hi, limit);
+    if ((log && !(p > 0)) || at(q) - at(p) > 1.6 * (at(hi) - at(lo))) limit = null;
+    else { lo = p; hi = q; }
+  }
+  // one or two bars (every wall face grows by 1.2): room for two more on either side, so a bar stays a bar
+  const spans = [...new Set(bins.map((b) => b.from))].length;
+  if (spans < 3 && bins.length) {
+    const b = bins[0];
+    if (log) { const r = b.to / b.from; lo /= r * r; hi *= r * r; }
+    else { const w = b.to - b.from; lo = lo >= 0 ? Math.max(0, lo - 2 * w) : lo - 2 * w; hi += 2 * w; }
+  }
   const maxC = Math.max(1, ...bins.map((b) => Number(b.count) || 0));
-  const ticksX = niceDomain(lo, hi, Math.max(3, Math.round((o.width - 84) / 110))).ticks
-    .filter((t) => t >= lo - 1e-9 && t <= hi + 1e-9);
+  const ticksX = log ? logTicks(lo, hi, o.width - MARGIN.l - MARGIN.r - 2 * PAD)
+    : niceDomain(lo, hi, Math.max(3, Math.round((o.width - 84) / 110))).ticks.filter((t) => t >= lo - 1e-9 && t <= hi + 1e-9);
+  // an end bar that also holds everything beyond it says so: "3+"
+  const over = hists.some((h) => h.hist.held_high && h.hist.bins[h.hist.bins.length - 1].to >= hi * 0.9999);
+  const fmtX = (t) => (over && Math.abs(t - hi) < 1e-6 * Math.max(1, hi) ? `${num(t)}+` : num(t));
   // counts on a square-root axis, as the viewer's histogram draws them, so a handful past the limit still shows
   // (the axis ends at the biggest bin; its ticks are round counts placed at their roots)
   const counts = niceDomain(0, maxC, 4).ticks.filter((t) => t <= maxC * 1.0001);
   const dy = { lo: 0, hi: Math.sqrt(maxC), ticks: counts.map(Math.sqrt), fmt: (t) => num(Math.round(t * t)) };
-  const measure = hists[0] ? hists[0].hist.measure : "";
+  const measure = first.measure || "";
+  const name = first.label || measureWords(measure);
   const top = MARGIN.t + (hists.length > 1 ? 12 : 0);
-  const f = frame(svg, o, { lo, hi, ticks: ticksX }, dy, measureWords(measure), `${noun} · root scale`, top);
-  if (checks && isNum(limit)) limitLine(svg, f, { field: measure, value: limit, label: `limit ${num(limit)}` }, "v");
+  const f = frame(svg, o, { lo, hi, ticks: ticksX, log, fmt: fmtX }, dy, first.unit ? `${name} · ${first.unit}` : name,
+                  `${noun} · root scale`, top);
+  if (isNum(limit)) limitLine(svg, f, { field: measure, value: limit }, "v");
 
   const K = hists.length;
   const bg = svgEl("g", { class: "pl-points" }, svg);
   const out = [];
+  const base = f.B - PAD;
+  const topOf = (c) => (c > 0 ? Math.min(f.sy(Math.sqrt(c)), base - 2) : base);
   hists.forEach((h, k) => {
     const op = HIST_OPACITY[Math.min(k, HIST_OPACITY.length - 1)];
-    h.hist.bins.forEach((b) => {
+    const of = Number(h.hist.n) || 0, bs = h.hist.bins;
+    const unit = h.hist.unit ? ` ${h.hist.unit}` : "";
+    bs.forEach((b, i) => {
       const c = Number(b.count) || 0;
       if (!(b.to > b.from)) return;
+      // (an older answer says only that a bar is past: all of it then)
+      const p = Math.min(c, isNum(b.past) ? b.past : b.band === "past" ? c : 0);
+      const end = i === bs.length - 1;
       const x0 = f.sx(b.from), x1 = f.sx(b.to);
-      const sub = Math.max(1, (x1 - x0 - 1) / K);
-      const bx = x0 + 0.5 + k * sub, w = Math.max(1, sub - (K > 1 ? 1 : 0));
-      const top_ = c > 0 ? Math.min(f.sy(Math.sqrt(c)), f.B - PAD - 2) : f.B - PAD;
-      const g = svgEl("g", { class: `pl-pt pl-bing band-${b.band || "ok"}`, "data-build": h.build,
-                              "data-from": b.from, "data-to": b.to, "data-count": c }, bg);
-      const r = svgEl("rect", { class: "pl-bin", x: f1(bx), y: f1(top_), width: f1(w),
-                                height: f1(Math.max(0, f.B - PAD - top_)), rx: 1 }, g);
-      r.style.fillOpacity = String(op);
+      const sub = Math.max(1, (x1 - x0 - 2) / K);
+      const bx = x0 + 1 + k * sub, w = Math.max(1, sub - (K > 1 ? 1 : 0));
+      const top_ = topOf(c);
+      const g = svgEl("g", { class: `pl-pt pl-bing band-${p && p === c ? "past" : "ok"}`, "data-build": h.build,
+                              "data-from": b.from, "data-to": b.to, "data-count": c, "data-past": p }, bg);
+      const bar = (cls, y) => {
+        const r = svgEl("rect", { class: cls, x: f1(bx), y: f1(y), width: f1(w), height: f1(Math.max(0, base - y)), rx: 1 }, g);
+        r.style.fillOpacity = String(op);
+      };
+      bar("pl-bin", top_);
+      // some of the bar is past the limit, not all of it: that many, from the axis up, on the same scale
+      if (p && p < c) bar("pl-bin pl-binpast", topOf(p));
       svgEl("rect", { class: "pl-hit", x: f1(bx), y: f.T, width: f1(w), height: f1(f.B - f.T) }, g);
-      const words = `#${h.build} · ${num(b.from)} to ${num(b.to)} · ${c.toLocaleString("en-US")} ${noun}`;
-      mark(o, g, { build: h.build, words, fails: b.band === "past" && c > 0 ? ["Past the limit"] : [], x: bx + w / 2,
-                   y: top_ });
+      const range = h.hist.held_high && end ? `${num(b.from)}${unit} and over`
+        : h.hist.held_low && i === 0 ? `${num(b.to)}${unit} and under`
+        : measure === "layers" ? num((b.from + b.to) / 2) : `${num(b.from)} to ${num(b.to)}${unit}`;
+      const share = !of || !c ? "" : c / of < 0.001 ? " (under 0.1 %)" : ` (${num(Math.round(1000 * c / of) / 10)} %)`;
+      const words = `#${h.build} · ${range} · ${c.toLocaleString("en-US")} ${nouns(h.hist, c)}${share}`;
+      mark(o, g, { build: h.build, words, x: bx + w / 2, y: top_,
+                   fails: !p ? [] : [p === c ? "Past the limit" : `${p.toLocaleString("en-US")} past the limit`],
+                   bar: c && h.hist.drawn !== false
+                     ? { measure, label: name, unit: h.hist.unit || "", noun: h.hist.noun || "element",
+                         from: b.from, to: b.to, first: i === 0, last: end, past: p > 0 && p === c,
+                         count: c, seen: isNum(b.seen) ? b.seen : null } : null });
       out.push({ build: h.build, from: b.from, to: b.to, count: c, px: bx, w });
     });
   });
@@ -390,12 +444,12 @@ function drawHist(svg, host, o) {
       x -= 26;
     });
   }
-  svg.setAttribute("aria-label", `${measureWords(measure)} spread of ${buildList(hists.map((h) => h.build))}`);
+  svg.setAttribute("aria-label", `${name} of the ${noun} of ${buildList(hists.map((h) => h.build))}`);
   return { points: out, frame: f };
 }
 
-/** Draw `o.kind` into `host` (emptied first). o = { kind, spec, series | hists, fields, width, height, noun,
- *  onHover(info, el), onLeave(), onPick(build) }. Returns { points, frame } - each mark's build and pixel place. */
+/** Draw `o.kind` into `host` (emptied first). o = { kind, spec, series | hists, fields, width, height,
+ *  onHover(info, el), onLeave(), onPick(build, info) }. Returns { points, frame } - each mark's build and pixel place. */
 export function drawChart(host, o) {
   host.replaceChildren();
   const W = Math.max(240, Math.round(o.width || 600)), H = Math.max(180, Math.round(o.height || 300));

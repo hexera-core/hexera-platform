@@ -141,17 +141,97 @@ button.wsx-more:hover{color:var(--text-muted)}
 @keyframes wsx-step-in{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion: reduce){#cc .wsx-live-steps .wsx-step.wsx-new{animation:none}}
 
-/* ONE CARD WAITS (replaced.js): a card a newer one replaced stays where it stood, greyed, "Replaced" beside its title,
-   with no button - any kind of card */
-#cc .im-card[data-card-state="replaced"]{opacity:.55;filter:grayscale(1)}
-#cc .im-card[data-card-state="replaced"] button,
-#cc .im-card[data-card-state="replaced"] [data-button]{display:none!important}
-.wsx-replaced-tag{margin-left:8px;font:400 11px/1.4 var(--sans);color:var(--text-faint);letter-spacing:.02em;white-space:nowrap}
-.sv-card-state>.wsx-replaced-tag{margin-left:0}
-.wsx-replaced-line{margin:0 0 6px}
-.wsx-replaced-line>.wsx-replaced-tag{margin-left:0}
-
 /* SEE-THROUGH (01's see-through chat, 18 Dec: once a part is drawn, the 3D canvas runs under the chat's veil): every
    fill above is a lift of the text colour, not a solid surface - the user's bubble 7.5 %, the cards, the folded steps
    and the question card 2.5 %. Over the solid chat (--background) they read as --surface-raised and --surface-1 did;
    over the veil the part still shows through them. */
+
+/* ---- THE ONE SLOT right above the chat box (chat/live_card.js), one thing at a time: the part being read, "Part read",
+   the one thing missing, or the live card that waits for Proceed. The one-line states and a closed card without a repair
+   choice are one height (40 px), so nothing jumps between them; the chat box never moves - the conversation gives way.
+   The same card in the conversation once approved (.lc-record). */
+#input-bar>#live-card{order:0;box-sizing:border-box;width:100%;max-width:var(--chat-col,1060px);margin:0 auto 8px;
+  animation:lc-in .18s ease-out both}
+.lc,#cc .im-card.lc-record{container-type:inline-size;padding:0;border:1px solid var(--border);border-radius:10px;
+  background:var(--surface-raised);color:var(--text);font:400 var(--fs-sm)/1.45 var(--sans);overflow:hidden}
+#cc .im-card.lc-record{display:block;width:100%;max-width:none;box-sizing:border-box;background:color-mix(in srgb,var(--text) 2.5%,transparent);
+  border-color:transparent}
+.lc.lc-fading{opacity:0;transition:opacity .4s ease-out}
+/* a one-line state: the part being read, "Part read", the one thing missing */
+.lc-say{display:flex;align-items:center;gap:9px;min-height:38px;margin:0;padding:0 14px;color:var(--text-muted)}
+.lc-say>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lc-say .tk-mark{width:15px;height:15px}
+.lc-say .lc-tick{width:13px;height:13px}
+.lc-ask{color:var(--text)}
+/* the card: its title and one line (Proceed at the right when there is no repair choice) */
+.lc-bar{display:flex;align-items:center;gap:6px;min-height:38px;padding:0 7px 0 4px}
+.lc-head{flex:1 1 0;display:flex;align-items:baseline;gap:8px;min-width:0;padding:8px 4px 8px 8px;border:0;background:none;
+  color:inherit;font:inherit;text-align:left;cursor:pointer;border-radius:var(--radius)}
+.lc-chev,.lc-tick{flex:none;align-self:center;width:12px;height:12px;fill:none;stroke:var(--text-faint);stroke-width:1.4;
+  stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease-out}
+.lc-tick{stroke:var(--text-muted)}
+.lc-open .lc-chev{transform:rotate(180deg)}
+.lc-title{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--text-bright)}
+.lc-short{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);
+  font-variant-numeric:tabular-nums}
+.lc-open .lc-short{white-space:normal}
+.lc-state{flex:none;margin-left:auto;color:var(--text-faint);font-size:var(--fs-xs);white-space:nowrap}
+.lc-state:empty{display:none}
+.lc-foot>.lc-state:empty+.lc-go{margin-left:auto}
+.lc-go{flex:none;height:28px;padding:0 14px;border:0;border-radius:var(--radius);background:var(--rf-stone,var(--primary));
+  color:var(--rf-stone-ink,var(--primary-ink));font:600 var(--fs-sm)/1 var(--sans);cursor:pointer;transition:filter .15s ease-out}
+.lc-go:hover:not(:disabled){filter:brightness(1.06)}
+.lc-go:disabled{background:var(--border);color:var(--text-faint);cursor:default}
+.lc-link{flex:none;padding:4px 9px;border:0;border-radius:var(--radius);background:none;color:var(--text-muted);
+  font:500 var(--fs-xs)/1.4 var(--sans);cursor:pointer}
+.lc-link:hover{color:var(--text);background:var(--hover)}
+:is(.lc-head,.lc-go,.lc-link,.lc-opt):focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.lc-go:focus-visible{outline-offset:2px}
+/* the repair choice, beside Proceed: two options, one picked; one quiet line under it */
+.lc-foot{display:flex;align-items:center;gap:8px;min-height:38px;padding:0 7px 0 12px}
+.lc-seg{display:inline-flex;flex:none;gap:2px;padding:2px;border:1px solid var(--border);border-radius:var(--radius)}
+.lc-opt{display:inline-flex;align-items:baseline;gap:6px;padding:3px 10px;border:0;border-radius:calc(var(--radius) - 2px);
+  background:none;color:var(--text-muted);font:500 var(--fs-xs)/1.5 var(--sans);white-space:nowrap;cursor:pointer;
+  transition:background-color .15s ease-out,color .15s ease-out}
+.lc-opt:hover{color:var(--text)}
+.lc-opt[aria-checked="true"]{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text-bright)}
+.lc-sug{font:500 9.5px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint)}
+.lc-fixed{color:var(--text);font-size:var(--fs-xs)}
+.lc-rq{margin:-4px 12px 10px;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.5}
+.lc-line{margin:-2px 12px 10px;color:var(--text-muted)}
+.lc:not(.lc-has-repair) .lc-line{margin-left:32px}
+.lc-one .lc-line{margin-left:14px}
+/* the card open: its rows, the ones that changed since the last revision marked */
+.lc-plan{max-height:min(38vh,320px);overflow:auto;padding:2px 12px 10px 32px;border-top:1px solid var(--border)}
+.lc-has-repair .lc-plan{border-bottom:1px solid var(--border)}
+.lc-record .lc-plan{max-height:none;border-top:0}
+.lc-rows{margin:6px 0 0}
+.lc-row{display:grid;grid-template-columns:minmax(96px,28%) minmax(0,1fr);gap:14px;padding:3px 6px;margin:0 -6px;border-radius:4px;
+  transition:background-color .6s ease-out}
+.lc-row dt{color:var(--text-muted)}
+.lc-row dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.lc-tablewrap{overflow-x:auto;margin-top:6px}
+.lc-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.lc-table th{padding:3px 10px 3px 0;color:var(--text-faint);font-weight:400;text-align:left;white-space:nowrap}
+.lc-table td{padding:3px 10px 3px 0;text-align:left;white-space:nowrap}
+.lc-new{box-shadow:inset 2px 0 0 var(--text-muted)}
+.lc-new.lc-glow{background:color-mix(in srgb,var(--text) 10%,transparent)}
+.lc-marked:not(.lc-open) .lc-short{color:var(--text-bright)}
+.lc[data-state="updating"] .lc-short,.lc[data-state="updating"] .lc-plan{opacity:.6}
+/* (a Proceed's own words in an older conversation, and a card that waited in the chat: the record says it now) */
+#cc .im.user.lc-said,#cc .im-card.lc-gone{display:none}
+@container (max-width:380px){
+  .lc-head{flex-wrap:wrap;row-gap:0}
+  .lc-short{flex:1 0 100%;order:1;padding-left:20px;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;
+    -webkit-line-clamp:2}
+  .lc-foot{flex-wrap:wrap;row-gap:6px;padding-top:6px;padding-bottom:6px}
+  .lc-row{grid-template-columns:1fr;gap:0}
+  .lc-plan{padding-left:12px}
+  .lc:not(.lc-has-repair) .lc-line{margin-left:12px}
+}
+@keyframes lc-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){
+  #input-bar>#live-card{animation:none}
+  .lc-chev,.lc-row,.lc-opt,.lc-go{transition:none}
+  .lc.lc-fading{transition:none}
+}

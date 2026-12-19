@@ -180,48 +180,54 @@ async def _settle(monkeypatch, content: str, session, approval=None):
 
 
 @pytest.mark.asyncio
-async def test_nothing_but_the_users_yes_starts_the_run(monkeypatch):
+async def test_no_word_starts_the_run(monkeypatch):
+    """Only the card's Proceed does (Areen, 18 Dec): the check's own turn, a button of ours and a yes start nothing."""
     session, queued, _ = _world(monkeypatch, notes=[_note(SENTENCE)], request_txt="Static stress.")
     PM.finalize(session)
     await asyncio.to_thread(lambda: PM.run_reading(**queued.pop()))
-    out, _ = await _settle(monkeypatch, gh.CONTINUE_TEXT, session)      # the geometry check's own turn
-    assert out.status is not msg.MessageStatus.approve
-    out, _ = await _settle(monkeypatch, "Static stress", session)       # the analysis button
-    assert out.status is not msg.MessageStatus.approve
-    out, _ = await _settle(monkeypatch, "yes", session)                 # finalized and read: the yes runs
-    assert out.status is msg.MessageStatus.approve
+    for words in (gh.CONTINUE_TEXT, "Static stress", "yes"):
+        out, _ = await _settle(monkeypatch, words, session)
+        assert out.job_id is None and session.job_id is None, words
+    assert out.status is msg.MessageStatus.approval_deferred and out.reply == msg.PRESS_PROCEED
+
+
+async def _pressed(session, queued, monkeypatch, *, read: bool = True):
+    """The card's Proceed, up to the run's start: what was typed at the plan is read first (card_press)."""
+    from meshpipeline.application import card_press as CP
+    from meshpipeline.application import model_spec as SPEC
+    monkeypatch.setattr(msg, "typed_at_plan", lambda s: True)
+    monkeypatch.setattr(SPEC, "mark_for_run", lambda s, owner_id="": "kept")
+    monkeypatch.setattr(CP, "NOTES_WAIT_S", 5.0 if read else 0.3)
+    going = asyncio.create_task(CP._read_notes_first(session, "o1"))
+    if read:
+        while not queued and not going.done():
+            await asyncio.sleep(0.01)
+        if queued:
+            await asyncio.to_thread(lambda: PM.run_reading(**queued.pop()))
+    await asyncio.wait_for(going, 10)
 
 
 @pytest.mark.parametrize("route", [PM.ROUTE_FEA, PM.ROUTE_CFD])
 @pytest.mark.asyncio
-async def test_a_yes_before_finalize_reads_the_notes_first_then_runs_on_the_same_yes(monkeypatch, route):
+async def test_a_press_before_finalize_reads_the_notes_first_then_runs_on_the_same_press(monkeypatch, route):
     session, queued, _ = _world(monkeypatch, route, notes=[_note(SENTENCE)], request_txt="Static stress.")
-    out, repo = await _settle(monkeypatch, "yes", session)
-    assert out.status is msg.MessageStatus.reading_first and out.answered and out.awaiting_confirmation
-    assert len(queued) == 1                                              # the reading started on the yes
-    held = repo.set_intake_gate.await_args.args[2]["approval"]
-    assert held["status"] == ap.AWAITING and held["notes_read_first"]
-    assert held["expected_confirmation_msg_count"] == 3                  # the console's repeat lands on it
-    await asyncio.to_thread(lambda: PM.run_reading(**queued.pop()))
-    out, _ = await _settle(monkeypatch, "yes", session, approval=held)   # the same yes, once the rows are shown
-    assert out.status is msg.MessageStatus.approve
+    await _pressed(session, queued, monkeypatch)
+    assert PM.view(session)["status"] == "done"
     assert PM.for_run(SID, session.user_notes, session.request_txt)["status"] == "used"
 
 
 @pytest.mark.asyncio
-async def test_a_reading_that_is_slow_never_traps_the_yes(monkeypatch):
+async def test_a_reading_that_is_slow_never_traps_the_press(monkeypatch):
     session, queued, _ = _world(monkeypatch, notes=[_note(SENTENCE)], request_txt="Static stress.")
-    _out, repo = await _settle(monkeypatch, "yes", session)
-    held = repo.set_intake_gate.await_args.args[2]["approval"]
-    out, _ = await _settle(monkeypatch, "yes", session, approval=held)   # still reading: the run starts anyway
-    assert out.status is msg.MessageStatus.approve
+    await _pressed(session, queued, monkeypatch, read=False)             # still reading: the run starts anyway
+    assert len(queued) == 1 and PM.view(session)["status"] == "reading"
 
 
 @pytest.mark.asyncio
-async def test_no_words_to_read_runs_on_the_yes_as_before(monkeypatch):
+async def test_no_words_to_read_holds_no_press(monkeypatch):
     session, queued, _ = _world(monkeypatch, notes=[], request_txt="")
-    out, _ = await _settle(monkeypatch, "yes", session)
-    assert out.status is msg.MessageStatus.approve and not queued
+    await _pressed(session, queued, monkeypatch)
+    assert not queued
 
 
 @pytest.mark.asyncio
@@ -232,9 +238,10 @@ async def test_the_card_carries_the_approval_question_while_the_plan_waits(monke
     live = ap.create(owner_id="a", session_id=SID, selection_id="s", token_id="t", canonical={}, fingerprint="f",
                      payload={}, summary="s", proposal_revision="r", proposal_msg_count=1)
     waiting = SimpleNamespace(id=SID, request_txt="x", job_id=None, intake_gate={"approval": live})
-    assert (await chat._brief(waiting, "a"))["proceed_ask"] == ap.PROCEED_ASK
-    started = SimpleNamespace(id=SID, request_txt="x", job_id=uuid.uuid4(), intake_gate={"approval": live})
-    assert "proceed_ask" not in await chat._brief(started, "a")
+    # (the part's live card says whether Proceed can be pressed: card_press.current)
+    card = {"kind": "plan", "state": "waiting", "can_approve": True}
+    assert (await chat._brief(waiting, "a", card))["proceed_ask"] == ap.PROCEED_ASK
+    assert "proceed_ask" not in await chat._brief(waiting, "a", {**card, "state": "approved", "can_approve": False})
 
 
 # # NOTES-CFD-1: a flow model with no parts to tie the words to still finalizes its notes
@@ -296,14 +303,10 @@ def test_a_flow_part_with_no_notes_shows_nothing(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_yes_before_finalize_on_a_single_flow_part_reads_the_notes_first(monkeypatch):
+async def test_a_press_before_finalize_on_a_single_flow_part_reads_the_notes_first(monkeypatch):
     session, queued, _ = _single(monkeypatch, FLOW_WORDS, notes=[_note(f"Put {LAYERS}.")])
-    out, repo = await _settle(monkeypatch, "yes", session)
-    assert out.status is msg.MessageStatus.reading_first and len(queued) == 1
-    held = repo.set_intake_gate.await_args.args[2]["approval"]
-    await asyncio.to_thread(lambda: PM.run_reading(**queued.pop()))
-    out, _ = await _settle(monkeypatch, "yes", session, approval=held)
-    assert out.status is msg.MessageStatus.approve
+    await _pressed(session, queued, monkeypatch)
+    assert PM.view(session)["status"] == "done"
 
 
 @pytest.mark.asyncio

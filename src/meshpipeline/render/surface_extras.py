@@ -45,6 +45,8 @@ from typing import Any
 
 import numpy as np
 
+from meshpipeline.render import plot_spreads as PS
+
 logger = logging.getLogger(__name__)
 
 #: the new per-face metrics (contract workspace-v1, 8.6), each packed as "<key>_b64" per patch
@@ -435,8 +437,10 @@ def cfd(resp: dict, polymesh_dir, extras: dict) -> None:
                 heights[n] = h[at:at + len(ids)]
                 at += len(ids)
             _put(fields, "first_layer_mm", {n: v * k_mm for n, v in heights.items()}, "mm")
+            PS.add(fields, "first_layer_mm", h, scale=k_mm, noun="wall face", where="wall")
             if visc and visc > 0:
                 yp = {n: y_plus_of_height(v * k_mm * 1e-3, visc) for n, v in heights.items()}
+                PS.add(fields, "y_plus_est", np.concatenate(list(yp.values())), noun="wall face", where="wall")
                 if _put(fields, "y_plus_est", yp, "", from_speed=True):
                     _summary(fields)["y_plus_est_max"] = _r(np.nanmax(np.concatenate(list(yp.values()))), 3)
         ca = cells_across_min(q)
@@ -447,7 +451,7 @@ def cfd(resp: dict, polymesh_dir, extras: dict) -> None:
         extras.clear()
         del mesh, fc, vols
         if wall_ids:
-            _layers(fields, pm, wall_ids, drawn_counts, n_asked, q)
+            _layers(fields, pm, wall_ids, drawn_counts, n_asked, q, k_mm)
     except Exception:  # noqa: BLE001 - the workspace's measures are never worth the heatmap
         logger.warning("workspace measures not added to the flow mesh's view", exc_info=True)
     finally:
@@ -455,7 +459,7 @@ def cfd(resp: dict, polymesh_dir, extras: dict) -> None:
 
 
 def _layers(fields: dict, pm: Path, wall_ids: Mapping[str, np.ndarray], counts: Mapping[str, int],
-            n_asked: int, quality: Mapping) -> None:
+            n_asked: int, quality: Mapping, k_mm: float = 1000.0) -> None:
     """`layers` per wall face (the census's own count, uncapped), the first layer as built (the census's whole-wall
     median) and the layer cover (the run's own figure when it recorded one, else the wall's area share with every
     layer asked)."""
@@ -481,6 +485,13 @@ def _layers(fields: dict, pm: Path, wall_ids: Mapping[str, np.ndarray], counts: 
             arr[order[at[ok]]] = rc[ok]
         got[n] = arr
     _put(fields, "layers", got, "", asked=int(n_asked or 0))
+    wall = {"noun": "wall face", "where": "wall"}
+    if got:
+        PS.add(fields, "layers", np.concatenate(list(got.values())), **wall)
+    recs = [pf[n] for n in wall_ids if pf.get(n)]
+    if recs:
+        PS.add(fields, "layer_stack_mm", np.concatenate([r["stack"] for r in recs]), scale=k_mm, **wall)
+        PS.add(fields, "layer_step", np.concatenate([r["growth"] for r in recs]), **wall)
     s = _summary(fields)
     wl = LC.first_layer_quality(per)
     if _num(wl.get("layer_first_layer_m")) is not None and n_asked:

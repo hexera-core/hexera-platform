@@ -409,7 +409,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
     finer is the plan, not a miss.
 
     RESULT-9: `per_face`, a dict, is filled with each measured set's own faces: {name: {"ids": the global face ids in
-    the order walked, "count": the layers found on each (uncapped)}} - for the view that colours the walls."""
+    the order walked, "count": the layers found on each (uncapped), "stack": their height together, "growth": the
+    second layer's height over the first's}} - for the view that colours the walls and its plots."""
     if n_layers <= 0:
         return {}, "no layers were asked for"
     mesh, why = _read_mesh(polymesh)
@@ -494,7 +495,11 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             cur_c[nxt] = far_c[rows[go]]
         capped = np.minimum(count, n_layers)
         if per_face is not None:
-            per_face[name] = {"ids": np.asarray(wall, dtype=np.int64), "count": count.copy()}
+            # (the whole stack's height, and the second layer's over the first's: NaN where there is none)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                per_face[name] = {"ids": np.asarray(wall, dtype=np.int64), "count": count.copy(),
+                                  "stack": np.where(count >= 1, heights.sum(axis=1), np.nan),
+                                  "growth": np.where(count >= 2, heights[:, 1] / heights[:, 0], np.nan)}
         total = float(A.sum())
         with_any = count >= 1
         two = count >= 2

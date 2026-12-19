@@ -1,10 +1,8 @@
-// Responsibility: Wire the version screens into the workspace: the "version" and "family" card kinds and the
-//                 Versions window (in the window bar, last).
+// Responsibility: Wire the version screens into the workspace: the Versions window (in the window bar, last). The
+//                 version and family cards are the one live card and its record (chat/live_card.js).
 // Boundaries: everything comes in `reg` (ui/js/workspace/registry.js) and `api` (ui/js/api/workspace.js), so a test
-//             can hand it fakes. Proceed goes through the shared wait (studies/waiting.js).
-import { renderFamilyCard, renderVersionCard } from "./cards.js";
+//             can hand it fakes.
 import { mountVersionsWindow } from "./window.js";
-import { installWaiting } from "../studies/waiting.js";
 import { fieldMap } from "../studies/words.js";
 
 /* Hexera's own 16 px line icon: three stacked sheets, the newest on top */
@@ -16,7 +14,6 @@ export function installVersions(reg, api, opts = {}) {
   let fields = new Map();
   let fieldsSid = null;
   let win = null;
-  const idleWaiters = new Set();
 
   const sid = () => {
     try { const p = reg.currentPart && reg.currentPart(); return p && p.sid; } catch { return null; }
@@ -34,41 +31,11 @@ export function installVersions(reg, api, opts = {}) {
     if (got) fields = fieldMap(got);
   }
   const getVersion = async (id) => { const v = await call("getVersion", id); return v && v.id === id ? v : null; };
-  const getStudy = async (id) => { const s = await call("getStudy", sid(), id); return s && s.id === id ? s : null; };
   const openVersions = (id) => { try { reg.openWindow("versions", id ? { version: id } : {}); } catch {} };
-  const showStudy = (id) => { try { reg.openWindow("study", { study: id }); } catch {} };
 
-  // a Proceed's result is read once the turn it started has finished (no polling)
+  // what a turn changed (a version saved, a build tagged) is read once the turn has ended (no polling)
   const chat = reg.chat || {};
-  if (typeof chat.onTurnState === "function") {
-    chat.onTurnState((state) => {
-      if (state !== "idle") return;
-      for (const fn of [...idleWaiters]) { idleWaiters.delete(fn); try { fn(); } catch (e) { console.warn(e); } }
-      if (win) win.refresh();
-    });
-  }
-  const onIdle = (fn) => {
-    if (typeof chat.onTurnState === "function") idleWaiters.add(fn);
-    else setTimeout(fn, 1500);
-  };
-
-  reg.registerCard("version", {
-    render(el, card) { loadFields(); renderVersionCard(el, card, { getVersion, openVersions, onIdle }); },
-  });
-
-  const familyCards = new Map();
-  reg.registerCard("family", {
-    render(el, card) {
-      const c = renderFamilyCard(el, card, { getStudy, showStudy });
-      if (card && card.ref) familyCards.set(card.ref, c);
-    },
-  });
-  // a family is a study of kind "family": its card follows the study pushes too
-  reg.onPush("study", (msg) => {
-    const s = msg && msg.study;
-    const c = s && familyCards.get(s.id);
-    if (c) c.update(s);
-  });
+  if (typeof chat.onTurnState === "function") chat.onTurnState((state) => { if (state === "idle" && win) win.refresh(); });
 
   let shown = false;
   reg.registerWindow({
@@ -89,7 +56,6 @@ export function installVersions(reg, api, opts = {}) {
     unmount() { win = null; },
   });
 
-  installWaiting(reg);
   return { openVersions };
 }
 

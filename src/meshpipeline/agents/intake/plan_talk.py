@@ -1,7 +1,7 @@
 # Responsibility: The plan step as a conversation (NOTE-18): read what one message at the plan step means - start the
 #       mesh, ask once, a mesh requirement, or a turn for the intake - and say back, in plain words, what the checklist
 #       really took from a requirement.
-# Owns: the "go" reading of the plan step, the one "Start the mesh now?" line, the reply built from checklist rows.
+# Owns: the "go" reading of the plan step, the one line that only Proceed starts it, the reply built from checklist rows.
 # Boundaries: pure text in, a reading or a reply out. What a "go" starts is the approval authority's
 #       (agents/intake/message, approval); the rows are application/part_matches' own; nothing here calls a model.
 """THE PLAN STEP IS A CONVERSATION (NOTE-18).
@@ -12,7 +12,7 @@ here, in code, as one of:
 - GO: it plainly says to start the mesh ("proceed", "I'm good to mesh", "let's proceed to mesh generation", "that's
   all, run it"). Whole message only: every clause is a go clause or filler. A number, a mesh word ("finer", "size",
   "layers"), a place, a negation or anything unknown makes it no go - "go finer on the bore" is a requirement.
-- ASK: a go asked back ("ready to mesh?") or a hedge ("maybe"): "Start the mesh now?" is asked, once. Asked already,
+- ASK: a go asked back ("ready to mesh?") or a hedge ("maybe"): that only Proceed on the card starts it is said, once. Asked already,
   the message is kept as a requirement.
 - INTAKE: a question with no requirement in it, or a change to the plan itself (the engine, the kind of flow, the
   domain): the intake answers it, as before.
@@ -48,7 +48,9 @@ BOTH = "both"
 QUESTION = "question"
 
 #: the one question when a "go" is not plain
-ASK_LINE = "Start the mesh now?"
+ASK_LINE = "To start the mesh, press Proceed on the card."
+#: ...as it was asked before 18 Dec, when a yes in words started it: kept conversations still hold it
+ASKED_BEFORE = "Start the mesh now?"
 #: the answer to a "wait"
 HOLD_LINE = "OK, I won't start yet. Tell me when you're ready, or add anything else you want first."
 #: the answer to "OK" to the flow conditions the plan assumed (CFDREQ-37): the plan line stands just above it, so it is
@@ -320,7 +322,7 @@ def answers_another_question(text: str, last_line: str) -> bool:
     question, never a go."""
     words = _words(text)
     last = str(last_line or "").strip()
-    return bool(words) and _filler_only(words) and last.endswith("?") and last != ASK_LINE
+    return bool(words) and _filler_only(words) and last.endswith("?") and last not in (ASK_LINE, ASKED_BEFORE)
 
 
 #: NOTE-18: a word that could ask to start - only a message holding one (or a yes, a hedge, a go asked back) is ever
@@ -396,7 +398,7 @@ def asked_last(messages: Iterable[Mapping]) -> bool:
     """Whether our last line in the conversation was the one go question."""
     for m in reversed(list(messages or ())):
         if isinstance(m, Mapping) and m.get("role") == "assistant":
-            return str(m.get("content") or "").strip() == ASK_LINE
+            return str(m.get("content") or "").strip() in (ASK_LINE, ASKED_BEFORE)
     return False
 
 
@@ -1182,7 +1184,7 @@ def lines_mine(view: Mapping | None, text: str) -> list[str]:
                                          asks=(view or {}).get("asks"))][:MAX_SAID]
 
 
-__all__ = ["ASKS_RULE", "CHAT_TRUE_RULE", "ask_said", "asks_mine", "ASK", "ASK_LINE", "BOTH", "CLICK_RULE", "GO", "HOLD", "HOLD_LINE", "INTAKE", "KEPT_LINE", "NOTE", "QUESTION",
+__all__ = ["ASKS_RULE", "CHAT_TRUE_RULE", "ask_said", "asks_mine", "ASK", "ASKED_BEFORE", "ASK_LINE", "BOTH", "CLICK_RULE", "GO", "HOLD", "HOLD_LINE", "INTAKE", "KEPT_LINE", "NOTE", "QUESTION",
            "QUESTION_RULE", "RULE", "WAITING", "about_the_mesh", "after_turn", "points_only", "waiting_ask",
            "answers_another_question", "asked_last", "asks", "COUNT_RULE", "count_asks", "count_clash",
            "count_line", "count_rows", "exact_go", "KEPT_RULE", "asks_of_the_mesh", "geometry_edit", "kept_reply", "took_nothing", "face_words", "fixed_reply", "lines_mine",

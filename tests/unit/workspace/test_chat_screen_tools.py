@@ -4,7 +4,10 @@
 # Boundaries: the real seam with the in-memory ledger (test_chat_fakes); no model, no store beyond the in-memory one.
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+from pathlib import Path
 
 import pytest
 from tests.unit.workspace.test_chat_fakes import B6, B14, BUILDS, Session, install
@@ -16,7 +19,8 @@ def screen(monkeypatch):
 
 
 def _call(reg, name, args, session=None):
-    return reg.tools[name]["fn"](session or Session(), args)
+    got = reg.tools[name]["fn"](session or Session(), args)
+    return asyncio.run(got) if asyncio.iscoroutine(got) else got
 
 
 def _opus(reg, calls, session=None):
@@ -142,8 +146,73 @@ def test_plot_opens_the_plot_window_on_its_spec_with_a_card_from_the_record(scre
     assert card == {"kind": "plot", "ref": None, "title": "Worst shape against Base size",
                     "rows": [["Builds", str(len(BUILDS))], ["Colour", "Growth"]], "more": 0, "buttons": []}
     assert "not measured" in _call(reg, "plot", {"kind": "scatter", "x": "base_size_mm", "y": "lift"})["refused"]
-    assert _call(reg, "plot", {"kind": "histogram", "x": "scaled_jacobian", "builds": [6, 14]})["refused"]
-    assert _call(reg, "plot", {"kind": "histogram", "x": "scaled_jacobian", "builds": [14]})["shown"]
+    assert "needs x and y" in _call(reg, "plot", {"kind": "scatter", "y": "worst_shape"})["refused"]
+
+
+@pytest.fixture
+def spreads(monkeypatch):
+    """The builds' spreads: #6 and #14 measured (the contract's example), #9 a mesh with none."""
+    from meshpipeline.application import build_spreads as BS
+    one = json.loads((Path(__file__).parents[2] / "fixtures" / "workspace" / "spreads.json").read_text())
+
+    async def of(build):
+        n = build["number"]
+        if n == 9:
+            return {"build": 9, "default": None, "measures": [], "note": "Build #9 has no mesh to plot."}
+        got = {**one, "build": n}
+        if n == 6:                     # an older mesh: its shape, with two elements past the limit, and no size step
+            got["measures"] = [{**m, "past": 2} if m["measure"] == "scaled_jacobian" else m for m in one["measures"]
+                               if m["measure"] != "size_step"]
+        return got
+    monkeypatch.setattr(BS, "spreads_for", of)
+    return one
+
+
+def test_one_mesh_is_plotted_by_words_with_its_counts_on_the_card(screen, spreads):
+    reg, _, _ = screen
+    got = _call(reg, "plot", {"kind": "histogram", "builds": [14]})
+    assert got["shown"]["measure"] == "scaled_jacobian" and got["shown"]["builds"] == [14]
+    assert reg.views[-1][1]["plot"] == got["shown"] and reg.views[-1][1]["window"] == "plot"
+    card = reg.cards[-1][1]
+    assert card["title"] == "Element shape \u00b7 build #14" and card["ref"] == [14]
+    assert card["rows"] == [["#14", "6,785 elements, none past limit 0.10"]]
+    assert got["measures"]["size_step"] == "Growth between neighbours"        # what it may change to, by its name
+    # "show me the element size instead": no limit on it, so none is said
+    got = _call(reg, "plot", {"kind": "histogram", "measure": "size", "builds": [14]})
+    assert reg.cards[-1][1]["title"] == "Element size \u00b7 build #14"
+    assert reg.cards[-1][1]["rows"] == [["#14", "6,785 elements"]]
+
+
+def test_two_meshes_lie_over_each_other_and_none_named_means_the_newest(screen, spreads):
+    reg, _, _ = screen
+    _call(reg, "plot", {"kind": "histogram", "builds": [14, 6]})
+    card = reg.cards[-1][1]
+    assert card["title"] == "Element shape \u00b7 builds #6 and #14"
+    assert card["rows"][0] == ["#6", "6,785 elements, 2 past limit 0.10"]
+    # the newest two are #9 and #14 (#15 still builds): the one with nothing measured is said back to Opus
+    got = _call(reg, "plot", {"kind": "histogram"})
+    assert got["shown"]["builds"] == [] and got["not_measured_on"] == ["#9"] and reg.cards[-1][1]["ref"] == [14]
+    # a measure one of them never had
+    assert _call(reg, "plot", {"kind": "histogram", "measure": "size_step", "builds": [6, 14]})["not_measured_on"] == ["#6"]
+
+
+def test_a_number_the_mesh_does_not_have_is_refused_with_the_ones_it_has(screen, spreads):
+    reg, _, _ = screen
+    n = len(reg.cards)
+    got = _call(reg, "plot", {"kind": "histogram", "measure": "skewness", "builds": [14]})
+    assert got["refused"] == "skewness was not measured on #14" and got["measures"]["max_dihedral"] == "Largest angle"
+    assert _call(reg, "plot", {"kind": "histogram", "builds": [9]})["refused"] == "Build #9 has no mesh to plot."
+    assert len(reg.cards) == n
+
+
+def test_an_unreachable_store_is_said_and_never_ends_the_turn(screen, monkeypatch):
+    from meshpipeline.application import build_spreads as BS
+    reg, _, _ = screen
+
+    async def down(build):
+        raise ConnectionError("store")
+    monkeypatch.setattr(BS, "spreads_for", down)
+    assert "not reachable" in _call(reg, "plot", {"kind": "histogram", "builds": [14]})["refused"]
 
 
 def test_the_three_tools_are_the_leads_and_allowed_while_a_run_goes(screen):

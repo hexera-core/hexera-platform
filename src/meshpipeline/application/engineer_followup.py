@@ -1,16 +1,16 @@
-# Responsibility: A message the user sent while a run was going that the run did not build (it came after the first build started, or as the run ended) gets its own run when the job ends: the finished mesh is handed over first, as its own version, and a change run of the same part starts with the message, the user told so in the chat. A run that was stopped builds nothing: the user is told plainly that their message was not built, and is kept for the next run.
+# Responsibility: A message the user sent while a run was going that the run did not build (it changes the plan they approved, or it came after the first build started) goes on the part's card when the job ends, the finished mesh handed over first; the user is told so in one line. Only the card's Proceed builds it (application/card_press.py, which calls start_change).
 # Boundaries: the job's row and the session's chat (its own database engine: it runs inside a worker's event loop); the engineer's record and its mid-run slots (engineer/record). Never raises: a step that fails is logged, and the message stays in the record for the next conversation turn.
 # Collaborates with: application/pipeline_run.py (the job's end), application/engineer_chat.py (a talk that keeps a message after the run's end), application/change_request.py (the change run's payload), engines/fea_engineer.py (the change run takes the messages up).
-"""NOTHING SENT DURING A RUN IS THROWN AWAY (review 3, Areen's decision of 14 Dec: "it's just another LLM chat").
+"""NOTHING SENT DURING A RUN IS THROWN AWAY, AND NOTHING STARTS BY ITSELF (Areen, 18 Dec: "The chat will never go on to
+mesh unless u click the approve/proceed button").
 
-Before the run's first build, a message goes into that mesh (engineer.session._take_inbox). After it, the mesh is
-finished first and handed over - the user sees and downloads it, and it is its own version in the chat - and then a
-change run starts with the message, whose mesh is the next version. This module is that second step, run once the
-job has ended: by the worker whose final write went through, by the owner's cancel, and by a talk worker that keeps
-a message after the run's end (the run's "over" mark says so). Each message is claimed once
-(engineer/record.claim_midrun), so it is built once. A run parked on a repair question has not ended: its messages
-wait. A stopped run, or a change run that cannot start, builds nothing now: the message is kept and the next run takes
-it in before its first build (engineer.session._take_inbox), the user told so.
+A message that fits the approved plan goes into that mesh before its first build (engineer.session._take_inbox). Any
+other change waits for the run's end: the mesh is handed over as it is, and the change is put on the part's one card.
+The press of its Proceed starts a change run with it, whose mesh is the next version. This module is that second step, run
+once the job has ended: by the worker whose final write went through, by the owner's cancel, and by a talk worker that
+keeps a message after the run's end (the run's "over" mark says so). Each message is claimed once
+(engineer/record.claim_midrun), so it is said once. A question asks for nothing and is left out. A run parked on a
+repair question has not ended: its messages wait.
 """
 from __future__ import annotations
 
@@ -22,16 +22,16 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: what the user reads when their message gets its own run (their words follow)
-HANDED_OVER = "Here's the mesh. Now making the change you sent while it was building: "
+#: what the user reads when their message waits on the card (their words follow, then PRESS)
+HANDED_OVER = "Here's the mesh. The change you sent while it was building is on the card: "
 #: ... when the run delivered no mesh
-NO_MESH = "This run did not deliver a mesh. Now trying again with the change you sent while it was building: "
-#: ... when the run was stopped (nothing is built; the message is kept for the next run)
-STOPPED = "The run was stopped, so the change you sent while it was building was not made: "
-#: ... when the change run could not be started (the reason follows the words)
-NOT_STARTED = "The change you sent while it was building could not be started: "
-#: what happens to a message that was not built (it is not lost: the next run takes it in before its first build)
-KEPT = "It's kept, and the next run you start builds it."
+NO_MESH = "This run did not deliver a mesh. The change you sent while it was building is on the card, to build it with: "
+#: ... when the run was stopped
+STOPPED = "The run was stopped, so the change you sent while it was building was not made. It is on the card: "
+#: ... and how it starts
+PRESS = " Press Proceed to start it."
+#: what is said once that Proceed was pressed (their words follow)
+CHANGING = "Now making the change you sent: "
 
 
 def quoted(notes: list[dict[str, Any]]) -> str:
@@ -113,20 +113,29 @@ async def keep_in_chat(db, session_id: str, owner_id: str, text: str, extra: dic
                                   also=marks or None, session_repo=SessionRepository(), db_factory=this_db)
 
 
+def _on_the_card(session_id: str, job_id: str, notes: list[dict[str, Any]], delivered: bool) -> None:
+    """These messages are what the part's card says now: one change run of the same part, started by its Proceed."""
+    from meshpipeline.application import card_rule as CR
+    CR.put_up(session_id, "change", job_id,
+              CR.title("change", "the delivered mesh" if delivered else "the last run, again"),
+              rows=[["Change", str(n.get("words") or "").strip()] for n in notes],
+              what=CR.finger([n.get("id") for n in notes]),
+              data={"of_job": job_id, "notes": [{"id": n.get("id"), "words": n.get("words")} for n in notes]})
+
+
 async def after_run(job_id: str, *, db_factory: Callable[[], Any] | None = None, store: Any = None,
-                    start: Callable[..., Awaitable[str]] | None = None,
                     keep: Callable[..., Awaitable[None]] | None = None) -> dict[str, Any]:
     """The job has ENDED (succeeded, failed or stopped: never one still going, or parked on a repair question that
-    waits for the user - its messages stay queued for when it goes on or ends): its messages that no build took up get
-    a change run, or, for a stopped run, a plain line that they are kept. Called by the worker whose final write went
-    through, by the cancel, and by a talk that keeps a message after the end. Returns what was done ({"job": new id}
-    / {"said": line} / {}). Never raises."""
+    waits for the user - its messages stay queued for when it goes on or ends): its messages that no build took up go on
+    the part's card as one change. NOTHING IS STARTED HERE. Called by the worker whose final write went through, by the
+    cancel, and by a talk that keeps a message after the end. Returns what was done ({"said": line, "card": True} /
+    {}). Never raises."""
     import asyncio
 
     from meshpipeline.engineer import record as REC
     from meshpipeline.persistence.job_state import TERMINAL_STATES
     from meshpipeline.persistence.models import JobStatus
-    start, keep = start or start_change, keep or keep_in_chat
+    keep = keep or keep_in_chat
     sid = ""
     try:
         async with (db_factory() if db_factory is not None else _own_db()) as db:
@@ -139,32 +148,22 @@ async def after_run(job_id: str, *, db_factory: Callable[[], Any] | None = None,
                 return {}
             delivered = status == JobStatus.succeeded.value
             await asyncio.to_thread(REC.mark_run_over, sid, str(job_id), store=store)
-            left = await asyncio.to_thread(REC.leftovers, sid, store=store)
+            left = [n for n in await asyncio.to_thread(REC.leftovers, sid, store=store)
+                    if n.get("about") != "question" and str(n.get("words") or "").strip()]
             mine = [n for n in left
                     if await asyncio.to_thread(REC.claim_midrun, sid, str(n.get("id")), str(job_id),
                                                delivered=delivered, store=store)]
             if not mine:
                 return {}
-            words, ids = quoted(mine), [str(n.get("id")) for n in mine]
-            if status == JobStatus.cancelled.value:
-                line = STOPPED + words + ". " + KEPT
-                await keep(db, sid, str(job.owner_id), line, {"followup_of": str(job_id), "followup": ids})
-                return {"said": line}
-            try:
-                new = await start(db, job, mine)
-            except Exception as exc:  # noqa: BLE001 - said plainly: never a promise left unkept in silence
-                if not isinstance(exc, ValueError):
-                    logger.warning("engineer followup: the change run for job %s did not start", job_id,
-                                   exc_info=True)
-                why = str(exc) if isinstance(exc, ValueError) else "something went wrong on our side"
-                await db.rollback()
-                line = NOT_STARTED + words + f". {why.rstrip('.').capitalize()}. " + KEPT
-                await keep(db, sid, str(job.owner_id), line, {"followup_of": str(job_id), "followup": ids})
-                return {"said": line}
-            line = (HANDED_OVER if delivered else NO_MESH) + words + "."
+            # (the card holds every message of this run still to be built, one put there a moment ago included)
+            ours = [n for n in left if n in mine or str(((await asyncio.to_thread(
+                REC.claimer, sid, str(n.get("id")), store=store)) or {}).get("by") or "") == str(job_id)]
+            await asyncio.to_thread(_on_the_card, sid, str(job_id), ours, delivered)
+            line = (STOPPED if status == JobStatus.cancelled.value else HANDED_OVER if delivered else NO_MESH) \
+                + quoted(mine) + "." + PRESS
             await keep(db, sid, str(job.owner_id), line,
-                       {"followup_of": str(job_id), "job_id": new, "change_of": str(job_id), "followup": ids})
-            return {"job": new, "said": line}
+                       {"followup_of": str(job_id), "followup": [str(n.get("id")) for n in mine]})
+            return {"said": line, "card": True}
     except Exception:  # noqa: BLE001 - the messages stay in the record: the next run takes them in
         logger.warning("engineer followup: the messages sent during job %s were not taken up", job_id, exc_info=True)
         return {}
