@@ -252,7 +252,10 @@ def _level_keeper(planned):
 
 @pytest.mark.parametrize(("planned", "cells", "kept"), [
     (1_441, 3_680, False),      # the lab shaft's coarse level: a chamfer size, 2.5 times its planned count
-    (1_441, 1_600, True),       # a fix inside the band is kept as before
+    (1_441, 1_500, True),       # a fix inside the band is kept as before
+    (1_441, 1_560, False),      # 8 % over: past the band, and further off than the first try (4 %)
+    (1_300, 1_480, True),       # the first try is 15 % off already: a try nearer the plan is kept
+    (1_300, 1_580, False),      # ... and one further off is not
     (None, 3_680, True),        # not a family level: the band is not there
 ])
 def test_a_family_levels_try_far_off_its_planned_count_is_not_kept(planned, cells, kept):
@@ -260,7 +263,7 @@ def test_a_family_levels_try_far_off_its_planned_count_is_not_kept(planned, cell
     rec = {"numbers": {"elements": cells, "quality": {"under_limit": 0}}, "health": {"inverted": 0.0}}
     assert keep(rec, {"A3": 0.0, "V": 0.0}) is kept
     if not kept:
-        assert "off this family level's planned 1,441" in rec["not_kept"]["worse_on"][0]
+        assert f"off this family level's planned {planned:,}" in rec["not_kept"]["worse_on"][0]
 
 
 async def test_each_family_levels_brief_carries_its_planned_count_and_the_band(env):
@@ -271,4 +274,16 @@ async def test_each_family_levels_brief_carries_its_planned_count_and_the_band(e
     for w in env.study_store.rounds(got["study"])[0]["workers"]:
         role = w["brief"]["note"].split(":")[0].split(", ")[1]
         assert w["brief"]["family_cells"] == planned[role]
-        assert "keep it within 15%" in w["brief"]["note"]
+        assert "keep it within 5%" in w["brief"]["note"]
+
+
+def test_a_fix_rounds_test_mesh_that_fails_at_the_levels_scales_is_tried_at_the_default():
+    seen = []
+
+    def build(commands):
+        seen.append(commands[0])
+        if commands[0] > 1.5:                 # the merge crashes the mesher at the coarse level's size
+            raise FP.ProbeFailed("a test mesh did not build: gmsh crashed")
+        return int(part_cells(4.0 * commands[0]))
+    pts = FP.run(build, lambda k: [k], 1.3, 8_000, at=(0.75, 1.66))
+    assert seen[:2] == [0.75, 1.66] and [k for k, _n in pts] == [pytest.approx(1 / 1.3), pytest.approx(1.3)]

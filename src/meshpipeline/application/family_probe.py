@@ -134,10 +134,12 @@ def run(build: Builder, scaled: Callable[[float], list[dict[str, Any]]], ratio: 
         lo, hi = sorted(float(x) for x in at)
         hi = max(hi, lo * ratio)
         if lo > 0 and float(guess or 0) * lo ** -3 <= PROBE_BRACKET_CELLS:
-            n1, n2 = build(scaled(lo)), build(scaled(hi))
-            if n1 <= 0 or n2 <= 0:
-                raise ProbeFailed("a test mesh did not build")
-            return [(lo, float(n1)), (hi, float(n2))]
+            try:
+                n1, n2 = build(scaled(lo)), build(scaled(hi))
+                if n1 > 0 and n2 > 0:
+                    return [(lo, float(n1)), (hi, float(n2))]
+            except ProbeFailed:
+                logger.info("family probe: a test mesh at the levels' scales did not build; testing at the default")
     k1 = probe_scale(guess, ratio)
     n1 = build(scaled(k1))
     if n1 <= 0:
@@ -190,7 +192,7 @@ def part_builder(session_id: str, engine: str | None) -> tuple[Builder, Callable
         res = part.route.build(here, bid, ctl)
         if not res.ok:
             logger.info("family probe: %s did not build - %s", bid, str(res.error)[:300])
-            return 0
+            raise ProbeFailed(f"a test mesh did not build: {str(res.error or 'no mesh').strip()[:160]}")
         n_el = int(res.elements or 0) or _elements_of(res)
         logger.info("family probe: %s built %d cells in %.1f s", bid, n_el, float(res.seconds or 0))
         return n_el

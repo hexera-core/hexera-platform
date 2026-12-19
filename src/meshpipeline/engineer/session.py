@@ -90,8 +90,10 @@ STUCK_STOP = 2
 WORKER_FIX_CELL_ROOM = 1.25
 #: HOW FAR A FAMILY LEVEL'S COUNT MAY MOVE FROM ITS PLAN (19 Dec lab shaft: the coarse level kept a try with a finer size
 #: on the end chamfers, 3,680 cells against 1,441 planned - more than the medium - and round 1 stepped 0.95 / 1.26):
-#: a try further off than this is not kept over one inside it; a fix that needs more goes on every level (fix_family)
-FAMILY_LEVEL_BAND = 0.15
+#: a try further off than this, and further off than the best so far, is not kept; a fix that needs more goes on every
+#: level (fix_family). A level 5 % over and its neighbour 5 % under move their step by about 0.04 at 1.3; at 15 % the
+#: lab plate's medium fix, 14 % over, stepped 1.37
+FAMILY_LEVEL_BAND = 0.05
 #: WHOLE-PART REBUILDS THAT DO NOT BEAT THE BEST (live job 0402ab09, 18 Dec: three full rebuilds of a valve housing,
 #: each worse than the first): after this many in a row a build is refused unless it reworks spots on the best build
 #: (rework_region) - Opus still decides; this only stops endless restarts
@@ -1987,7 +1989,7 @@ class EngineerSession:
 
     def _off_family_step(self, rec: dict[str, Any]) -> list[str]:
         """Why a family level's try is not kept for its count: it is more than FAMILY_LEVEL_BAND off the level's
-        planned count while the best so far is inside it. [] for any other build."""
+        planned count, and further off than the best so far. [] for any other build."""
         planned = float((self.brief or {}).get("family_cells") or 0) if self.role == "worker" else 0.0
         if planned <= 0:
             return []
@@ -1997,7 +1999,7 @@ class EngineerSession:
             n = (r.get("numbers") or {}).get("elements")
             return abs(float(n) / planned - 1.0) if n else None
         new, old = off(rec), off(best)
-        if new is None or old is None or new <= FAMILY_LEVEL_BAND or old > FAMILY_LEVEL_BAND:
+        if new is None or old is None or new <= FAMILY_LEVEL_BAND or new <= old + 0.01:
             return []
         n = int((rec.get("numbers") or {}).get("elements"))
         return [f"{n:,} cells, more than {FAMILY_LEVEL_BAND:.0%} off this family level's planned {int(planned):,}: "
