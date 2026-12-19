@@ -123,8 +123,14 @@ def test_the_woken_turn_keeps_its_key_and_tells_the_page(monkeypatch):
     monkeypatch.setattr(engineer_part, "_in_own_loop", lambda f: (type("R", (), {"owner_id": "alice"})(), False))
     monkeypatch.setattr(EC, "applies", lambda row: True)
     monkeypatch.setattr(EC, "ask", lambda row, **kw: "k-wake")
+    monkeypatch.setattr(EC, "_went_on", lambda row: "")          # (the check not confirmed by the server now)
     assert EC.wake_reading("s1", "done") is True
     assert kept[-1][0].endswith(EC.WAKE) and kept[-1][1]["key"] == "k-wake" and pushed == ["s1"]
+    # the server confirmed the check: the turn that followed it is the woken one, and no second turn is asked
+    monkeypatch.setattr(EC, "_went_on", lambda row: "k-went-on")
+    monkeypatch.setattr(EC, "ask", lambda row, **kw: (_ for _ in ()).throw(AssertionError("asked twice")))
+    assert EC.wake_reading("s1", "done") is True
+    assert kept[-1][1]["key"] == "k-went-on"
     # no turn (a run going): the mark says none, so the page stops waiting
     monkeypatch.setattr(engineer_part, "_in_own_loop", lambda f: (type("R", (), {"owner_id": "alice"})(), True))
     assert EC.wake_reading("s1", "done") is False
