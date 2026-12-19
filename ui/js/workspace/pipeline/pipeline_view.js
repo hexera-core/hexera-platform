@@ -1,9 +1,10 @@
 // Responsibility: The Pipeline view: the shown build's steps as cards in the order a mesh is made (name, engine, the
 //                 key settings with "N more", the checks, the outputs, and each card's time or "Reused"), joined by
-//                 wires in one row, or in one column read top to bottom when a row does not fit; a click on a
+//                 wires in one column read top to bottom, at every width, live and finished; a click on a
 //                 box or a setting puts "About #N · <box> · <setting>" in the chat's chip; while a study runs, each box
 //                 says how many of its builds are past it ("3 of 6 done"), from the study's pushes. While the shown
-//                 build is being made on this page, its cards are the run box's own steps, followed as they happen.
+//                 build is being made on this page, its cards are the run box's own steps, followed as they happen,
+//                 and the step at work is kept in view until the user scrolls for themselves.
 // Boundaries: read-only - it shows facts and has no inputs; a change is typed in the chat. Data only through the
 //             injected api; the run on the page only through the injected `run`; the chip only through setContext.
 import { BOXES, BOX_WORKER_STEP, liveBoxes, placeBuild, studyCounts } from "./boxes.js";
@@ -16,6 +17,9 @@ const KEY_PROBLEMS = 4;
 const STATE_WORDS = { bad: "Did not pass", back: "Sent back", warn: "With a warning", nomesh: "No mesh built", ended: "Stopped",
                       waiting: "Waiting for you" };
 const FOLLOW_MS = 500;       // the run box's own beat
+const VIEW_PAD = 24;         // the air kept around the step at work when it is brought into view
+const HAND_MS = 400;         // a scroll this soon after the wheel, a finger or a key is the user's own
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab"]);
 
 function h(tag, props, ...kids) {
   const n = document.createElement(tag);
@@ -84,7 +88,8 @@ export function createPipelineView(deps) {
   };
   const S = { el: null, sid: null, n: null, build: null, fields: null, outputs: [], study: null, seq: 0,
               open: new Set(), state: "idle", timer: 0, hot: null, drawn: "", enterTimer: 0, wireRaf: 0, ro: null,
-              job: null, held: null, parts: null, beat: 0, live: null, cards: new Map(), view3d: null };
+              job: null, held: null, parts: null, beat: 0, live: null, cards: new Map(), view3d: null,
+              hand: 0, drag: false, own: false, glide: false };
   let head, sub, status, studyLine, flow, empty, both;
 
   /* ------------------------------------------------------------------ window hooks ---------------------------- */
@@ -102,10 +107,15 @@ export function createPipelineView(deps) {
     clearInterval(S.beat);
     if (run) S.beat = setInterval(follow, FOLLOW_MS);
     if (typeof ResizeObserver === "function") {
-      // a wider or narrower window: the flow may change shape; the wires follow the cards either way
-      S.ro = new ResizeObserver(() => { if (flow.querySelector(":scope > .wpl-box")) { shape(); wiresSoon(); } });
+      // a wider or narrower window: the cards change height, and the wires follow them
+      S.ro = new ResizeObserver(() => {
+        if (!el.clientWidth) S.own = false;       // put away: opened again, it follows the run again
+        if (flow.querySelector(":scope > .wpl-box")) wiresSoon();
+      });
       S.ro.observe(flow);
+      S.ro.observe(el);
     }
+    watchHand(el);
     const sid = (ctx && ctx.sid) || (currentPart() || {}).sid;
     const n = (getContext() || {}).build ?? (currentPart() || {}).build;
     open(sid, Number.isInteger(n) ? n : null);
@@ -125,6 +135,7 @@ export function createPipelineView(deps) {
     clearInterval(S.beat);
     closeBoth();
     cancelAnimationFrame(S.wireRaf);
+    if (S.hands) S.hands.abort();
     if (S.ro) S.ro.disconnect();
     S.ro = null;
     S.el = null;
@@ -210,7 +221,7 @@ export function createPipelineView(deps) {
     const b = await call(fn.build, S.sid, n);
     if (my !== S.seq || !S.el) return;
     if (!b) { S.n = n; error(`Build #${n} could not be read just now.`); return; }
-    if (n !== S.n) S.open.clear();
+    if (n !== S.n) { S.open.clear(); S.own = false; }
     S.n = n;
     S.build = b;
     const jid = b.job_id || null;
@@ -278,6 +289,49 @@ export function createPipelineView(deps) {
       } else setNow(at.el, b);
     });
     if (moved) { markChosen(); wiresSoon(); }
+    keepInView();
+  }
+
+  /** The user's own scrolling: a scroll that comes with their wheel, finger, key or a drag of the bar. One made by this
+   *  view, or by a card changing its size, is not. */
+  function watchHand(el) {
+    if (S.hands) S.hands.abort();
+    S.hands = new AbortController();
+    const on = (t, f) => el.addEventListener(t, f, { passive: true, signal: S.hands.signal });
+    // the user's hand also stops a glide of this view's that is still under way: Chrome lets one run on over a wheel
+    const hand = () => {
+      S.hand = performance.now();
+      if (S.glide) { S.glide = false; el.scrollTo({ top: el.scrollTop, behavior: "instant" }); }
+    };
+    S.own = S.drag = S.glide = false;
+    S.hand = -HAND_MS;
+    on("wheel", hand);
+    on("touchmove", hand);
+    on("keydown", (e) => { if (SCROLL_KEYS.has(e.key)) hand(); });
+    // the scroll bar, or the middle button's free scroll
+    on("pointerdown", (e) => { S.drag = e.button === 1 || (e.target === el && e.offsetX >= el.clientWidth); });
+    for (const t of ["pointerup", "pointercancel"]) {
+      globalThis.addEventListener(t, () => { if (S.drag) { S.drag = false; hand(); } }, { signal: S.hands.signal });
+    }
+    on("scroll", () => { if (S.drag || performance.now() - S.hand < HAND_MS) S.own = true; });
+    on("scrollend", () => { S.glide = false; });
+  }
+
+  /** While the build is being made, the step at work (or the one that waits for the user) stays in view: the window
+   *  glides by just enough to show it, and not at all once the user has scrolled it or opened a list in it. */
+  function keepInView() {
+    const el = S.el;
+    if (!el || S.own || S.drag || flow.hidden || flow.classList.contains("is-enter")) return;
+    const card = flow.querySelector(':scope > [data-state="active"]') || flow.querySelector(':scope > [data-state="waiting"]');
+    if (!card) return;
+    const H = el.clientHeight, at = el.scrollTop, r = card.getBoundingClientRect();
+    const top = r.top - el.getBoundingClientRect().top - el.clientTop + at - VIEW_PAD, end = top + r.height + 2 * VIEW_PAD;
+    // a card taller than the window shows its end, where its running line is
+    const want = end - top > H || end > at + H ? end - H : top < at ? top : at;
+    const to = Math.round(Math.max(0, Math.min(want, el.scrollHeight - H)));
+    if (Math.abs(to - at) < 2) return;
+    S.glide = !reduced();
+    el.scrollTo({ top: to, behavior: S.glide ? "smooth" : "instant" });
   }
 
   function refreshSoonOnce(ms) {
@@ -329,11 +383,11 @@ export function createPipelineView(deps) {
   }
 
   /* ------------------------------------------------------------------ drawing --------------------------------- */
-  // The flow is one row, or, when the window has no room for it, one column read from the top down; never two columns,
-  // whose order could not be read (Areen, 18 Dec). Wires
-  // join each step's output to the next step's first line; a soft pulse runs along them from the first step to the
-  // last; a step a study's builds are in breathes. No motion at all under prefers-reduced-motion.
-  const ROW_MIN = 190, ROW_GAP = 60, TRAVEL = 0.7, REST = 2.6;
+  // The flow is always one column read from the top down, at every width, live and finished: a row at some widths and
+  // a column at others confused Areen (18 Dec). Straight wires join each step to the one under it; a soft pulse runs
+  // along them from the first step to the last; a step a study's builds are in breathes. No motion at all under
+  // prefers-reduced-motion.
+  const TRAVEL = 0.7, REST = 2.6;
   const SEC_WORDS = { settings: "Settings", checks: "Checks", outputs: "Outputs" };
   const NS = "http://www.w3.org/2000/svg";
   const reduced = () => !!(globalThis.matchMedia && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -358,7 +412,6 @@ export function createPipelineView(deps) {
   function clearFlow() {
     flow.replaceChildren();
     flow.classList.remove("is-loading", "is-enter");
-    delete flow.dataset.shape;
   }
 
   function setEmpty(words) {
@@ -450,6 +503,7 @@ export function createPipelineView(deps) {
   function moreBtn(box, n, isOpen) {
     return h("button", { type: "button", class: "wpl-more", "aria-expanded": isOpen ? "true" : "false", onclick: () => {
       if (S.open.has(box.id)) S.open.delete(box.id); else S.open.add(box.id);
+      S.own = true;        // they are reading the list
       render({ enter: false });
     } }, isOpen ? "Fewer" : `${n} more`);
   }
@@ -514,7 +568,7 @@ export function createPipelineView(deps) {
     return card;
   }
 
-  /** Put the cards in the flow, in the shape the window has room for, with their wires. */
+  /** Put the cards in the flow, one under the other, with their wires. */
   function place(cards, { enter }) {
     const svg = sv("svg", { class: "wpl-wires", "aria-hidden": "true", focusable: "false" });
     flow.replaceChildren(svg, ...cards);
@@ -523,22 +577,8 @@ export function createPipelineView(deps) {
     flow.classList.toggle("is-enter", !!enter && !reduced());
     // the cards arrive moving: once they stand still the wires are measured again, and the pulse starts
     if (enter) S.enterTimer = setTimeout(() => { if (S.el) { flow.classList.remove("is-enter"); wiresSoon(); } }, 260 + cards.length * 60);
-    shape();
-    wiresSoon();
-  }
-
-  function shapeFor(n) {
-    const w = flow.clientWidth || 0;
-    return n <= 1 || w >= n * ROW_MIN + (n - 1) * ROW_GAP ? "row" : "col";
-  }
-
-  function shape() {
-    const cards = [...flow.querySelectorAll(":scope > .wpl-box")];
-    const s = shapeFor(cards.length);
-    const changed = flow.dataset.shape !== s;
-    flow.dataset.shape = s;
     flow.style.setProperty("--n", String(Math.max(1, cards.length)));
-    return changed;
+    wiresSoon();
   }
 
   function wiresSoon() {
@@ -565,13 +605,6 @@ export function createPipelineView(deps) {
       const r = el.getBoundingClientRect();
       return { l: r.left - base.left + flow.scrollLeft, t: r.top - base.top + flow.scrollTop, w: r.width, h: r.height };
     };
-    const mid = (el, r, sel) => {
-      const n = el.querySelector(sel);
-      if (!n) return r.t + Math.min(24, r.h / 2);
-      const q = R(n);
-      return q.t + Math.min(q.h / 2, 20);
-    };
-    const s = flow.dataset.shape;
     const ghost = flow.classList.contains("is-loading");
     const motion = !reduced() && !ghost && !flow.classList.contains("is-enter");
     // a build being made: the pulse runs into the step at work, the wires behind it are lit and the ones ahead wait
@@ -582,18 +615,9 @@ export function createPipelineView(deps) {
     cards.forEach((c, i) => {
       if (!i) return;
       const a = cards[i - 1], ra = R(a), rb = R(c);
-      let p1, p2, d;
-      if (s === "col") {
-        p1 = [ra.l + ra.w / 2, ra.t + ra.h];
-        p2 = [rb.l + rb.w / 2, rb.t];
-        d = `M${f(p1[0])},${f(p1[1])} L${f(p2[0])},${f(p2[1])}`;
-      } else {
-        // rightward: out of the step's head, into the next step's first line
-        p1 = [ra.l + ra.w, mid(a, ra, ".wpl-card-head")];
-        p2 = [rb.l, mid(c, rb, c.querySelector(".wpl-lines li") ? ".wpl-lines li" : ".wpl-card-head")];
-        const dx = Math.max(18, (p2[0] - p1[0]) * 0.55);
-        d = `M${f(p1[0])},${f(p1[1])} C${f(p1[0] + dx)},${f(p1[1])} ${f(p2[0] - dx)},${f(p2[1])} ${f(p2[0])},${f(p2[1])}`;
-      }
+      // straight down: out of the bottom of one step, into the top of the next
+      const p1 = [ra.l + ra.w / 2, ra.t + ra.h], p2 = [rb.l + rb.w / 2, rb.t];
+      const d = `M${f(p1[0])},${f(p1[1])} L${f(p2[0])},${f(p2[1])}`;
       const into = c.dataset.state;
       const g = sv("g", { class: `wpl-wire${onMade && into === "todo" ? " is-ahead" : ""}`, "data-from": i - 1, "data-to": i }, svg);
       sv("path", { class: "wpl-wire-line", d, pathLength: 1, style: `--i:${i}` }, g);

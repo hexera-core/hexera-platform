@@ -365,6 +365,8 @@ def test_colour_by_is_reached_and_worked_from_the_keyboard(live, tmp_path):
     # "Colour by" is a line of words, one per measure, each a role="button" link with no href: without a
     # tabindex the browser never stops on it, so a keyboard user could not colour the mesh at all
     _open(live, _payload(tmp_path), "keys-job")
+    # (the workspace has its own Colour by menu and hides this line: workspace.css, #workbench.ws-on)
+    live.evaluate("document.getElementById('workbench').classList.remove('ws-on')")
     links = live.evaluate("""(() => [...document.querySelectorAll('#v-heatctl-keys-job a')].map(a => {
       a.focus();
       return {metric: a.dataset.metric, tab: a.getAttribute('tabindex'), focused: document.activeElement === a};

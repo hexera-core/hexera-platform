@@ -56,8 +56,10 @@ async def test_the_plan_comes_first_then_the_question_under_it(monkeypatch, scri
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("go", ["Proceed", "go", "let's mesh it"])
-async def test_proceed_or_go_without_answering_starts_the_run_on_the_assumed_conditions(monkeypatch, go):
+async def test_a_go_in_words_starts_nothing_and_proceed_runs_on_the_assumed_conditions(monkeypatch, go):
     world = await _run(monkeypatch, CAR + [("say", go)])
+    assert not world.dispatched
+    await world.press()                                       # the question under the plan needs no answer
     assert world.dispatched
     assert _conditions(world)["speed_words"] == "10 m/s"
 
@@ -71,7 +73,7 @@ async def test_ok_keeps_the_assumed_conditions_and_starts_nothing(monkeypatch, o
     assert world.session.messages[-1]["content"] == PT.KEPT_LINE
     assert _conditions(world)["speed_words"] == "10 m/s"
     # and Proceed still starts it
-    await world.say("Proceed")
+    await world.press()
     assert world.dispatched
 
 

@@ -181,9 +181,37 @@ async def _children(owner: str) -> list[dict]:
         return [dict(r) for r in res.mappings().all()]
 
 
-def _dispute(client, parent_id, owner, comment="please refine the wake", flags=None):
-    return client.post(f"/api/v1/simulation/{parent_id}/dispute", headers=_headers(owner),
-                       json={"comment": comment, "flags": flags or [], "mode": "rebuild"})
+class _Answer:
+    def __init__(self, status_code: int, body) -> None:
+        self.status_code, self._body, self.text = status_code, body, str(body)
+
+    def json(self):
+        return self._body
+
+
+async def _dispute(client, parent_id, owner, comment="please refine the wake", flags=None):
+    """The change as the card's Proceed sends it (CHAT-card1: posting it to the dispute route only puts it on the card,
+    and the press calls this same operation with `pressed`)."""
+    from fastapi import HTTPException
+
+    from meshpipeline.api.schemas.job import DisputeIn
+    from meshpipeline.api.v1 import simulation
+    try:
+        out = await simulation.send_change(
+            uuid.UUID(str(parent_id)), DisputeIn(comment=comment, flags=flags or [], mode="rebuild"), owner_id=owner,
+            plan="", organization_id="", pressed=True)
+    except HTTPException as exc:
+        return _Answer(exc.status_code, {"detail": exc.detail})
+    return _Answer(202, out.model_dump(mode="json"))
+
+
+async def test_a_posted_dispute_waits_on_the_card_and_starts_nothing(client, launcher):
+    owner = _tenant()
+    parent = await _parent(owner)
+    resp = await client.post(f"/api/v1/simulation/{parent}/dispute", headers=_headers(owner),
+                             json={"comment": "please refine the wake", "flags": [], "mode": "rebuild"})
+    assert resp.status_code in (202, 409), resp.text          # (409: this parent has no conversation to hold a card)
+    assert await _children(owner) == [] and launcher.calls == 0
 
 
 # one operation, one child

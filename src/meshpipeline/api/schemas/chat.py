@@ -94,9 +94,9 @@ class ChatResponse(BaseModel):
     # ONE MORE MESSAGE AFTER THE REPLY (CFDREQ-37): the flow conditions the plan assumed, asked under the plan card -
     # {reply, choices}, drawn after the card; stored as its own message. None for any other turn.
     then: dict[str, Any] | None = None
-    # A YES THAT WAITS FOR THE NOTES TO BE READ (NOTE-5): the console shows the reading on the card and sends the
-    # same yes again once it lands (a minute at most); that second yes starts the run.
-    yes_after_reading: bool = False
+    # THE PART'S ONE LIVE CARD after this turn (contracts/workspace.LiveCard): its Proceed is the only thing that starts
+    # a build (POST /chat/card/{session_id}/approve with the id and the revision shown). None with no card.
+    card: dict[str, Any] | None = None
     # THE STAGE OPENS AGAIN: the user changed the analysis after the stage (FEA <-> CFD); the console watches
     # the geometry check again and shows the part on the new route's stage (agents/intake/message)
     restage: bool = False

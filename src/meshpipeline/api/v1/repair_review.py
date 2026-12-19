@@ -564,9 +564,12 @@ async def run_review(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
     # leaves a pending, unowned job carrying the release mark and the re-run's payload - the
     # stalled-job reaper's "released but never confirmed queued" rule relaunches it.
     from meshpipeline.application import pipeline_run
+    from meshpipeline.contracts import start_gate
     try:
-        async with get_db() as db:
-            await pipeline_run.dispatch(db, str(job_id), payload)
+        # (the review's own button: the approved run goes on with the engineer's decisions)
+        with start_gate.pressed(start_gate.REPAIR_REVIEW):
+            async with get_db() as db:
+                await pipeline_run.dispatch(db, str(job_id), payload)
     except Exception as exc:
         logger.error("review re-run of job %s could not be dispatched", job_id, exc_info=True)
         await _compensate(job_id, park.id, unanswered)

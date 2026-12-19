@@ -57,12 +57,12 @@ def _point(base, growth):
 
 def test_the_demo_goal_ends_inside_the_budget_on_the_best_passing_build(lead):
     s = lead.s
+    sample = T.look_sample_points(s, {"n": 8, "vary": VARY})["points"]
     study = T.propose_study(s, {"name": "Best shape under 20 M", "aim": AIM, "limits": LIMITS, "vary": VARY,
                                 "worker_mode": "fix", "plan": "A map of 8, then up to 16 more near the best.",
-                                "budget": 24, "card_numbers": ["cells", "worst_shape"]})["study"]
-    sample = T.look_sample_points(s, {"n": 8, "vary": VARY})["points"]
-    got = T.study_round(says(s, "Proceed", {"study": study}),
-                        {"why": "A map of 8.", "points": [_point(p["base_size_mm"], p["growth"]) for p in sample]})
+                                "budget": 24, "card_numbers": ["cells", "worst_shape"],
+                                "points": [_point(p["base_size_mm"], p["growth"]) for p in sample]})["study"]
+    got = lead.press(study)
     step = (1.0, 0.04)
     best_seen, still = None, 0
     rounds = 1

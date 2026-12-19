@@ -107,13 +107,16 @@ def classify(message: str, engine: str = "") -> str:
 #: THE PLAN STEP'S ONE LINE (agents/intake/flow PLAN): the plan card stands with the notes box and
 #: its Proceed button, and this is all the chat says. Every way back to the plan - an answer to a
 #: question about it, a hedge, a turn that settled nothing - says exactly this, so the step reads the
-#: same every time. A typed yes still starts the run; the button sends "Proceed". No "above" or
+#: same every time. Only the card's Proceed button starts it; a typed yes never does. No "above" or
 #: "below": a plan redone in place is drawn above the line, a new one under it.
-PROCEED_ASK = "Here's the plan. Tell me any mesh requirements here, then say go or press Proceed."
+PROCEED_ASK = "Here's the plan. Tell me any mesh requirements here, then press Proceed on the card."
 #: ...and for "Repair CAD only", which makes no mesh: the same step, never asking for mesh requirements.
 #: Which one a conversation gets is flow.plan_line's call (flow.repair_only).
-REPAIR_PROCEED_ASK = "Here's the repair plan. Say go or press Proceed."
-PROCEED_ASKS = (PROCEED_ASK, REPAIR_PROCEED_ASK)
+REPAIR_PROCEED_ASK = "Here's the repair plan. Press Proceed on the card to start it."
+#: (the last two are how the line read before 18 Dec: conversations kept with it still show their plan under it)
+PROCEED_ASKS = (PROCEED_ASK, REPAIR_PROCEED_ASK,
+                "Here's the plan. Tell me any mesh requirements here, then say go or press Proceed.",
+                "Here's the repair plan. Say go or press Proceed.")
 
 
 def ends_with_proceed_ask(text: object) -> bool:
@@ -694,16 +697,22 @@ async def _meshing_standard(sessions, organization_id: str, *, logger) -> dict |
         return None
 
 
-def repair_goal_for(approved: dict, confirmed: dict, *, bypass_allowed: bool) -> dict:
+def repair_goal_for(approved: dict, confirmed: dict, *, bypass_allowed: bool, chosen: str | None = None) -> dict:
     """The repair choice a run is dispatched with, or {} for the default ("Repair + mesh").
 
     THE CHAT HAS THE LAST WORD ON THE CHOICE: the intake carries the form's choice into its
     submission, and a later "just fix my STEP" / "mesh only" in the conversation changes it there
-    (`repair_goal` on the approved payload). The review BYPASS is the form's only - a permission is
+    (`repair_goal` on the approved payload). THE CARD HAS THE VERY LAST WORD: `chosen`, the repair choice its
+    Proceed sent ("off" or "meshing"), wins over both. The review BYPASS is the form's only - a permission is
     never inferred from prose - and it is carried only when the organisation allows it."""
-    from meshpipeline.pipeline.repair_goal import CHOICE_OFF, CHOICES, DEFAULT_CHOICE
+    from meshpipeline.pipeline.repair_goal import CHOICE_MESHING, CHOICE_OFF, CHOICE_STANDALONE, CHOICES, DEFAULT_CHOICE
     said = str(approved.get("repair_goal") or "").strip().lower()
     goal = said if said in CHOICES else str(confirmed.get("goal") or DEFAULT_CHOICE)
+    if chosen in CHOICES:
+        # THE CARD HAS THE LAST WORD (18 Dec): its Proceed sends the repair choice it shows ("off" or "meshing"), and
+        # neither the form's older choice nor the plan's overrides it - except a "repair the CAD only" asked in the
+        # chat, which the card's "repair" keeps
+        goal = said if chosen == CHOICE_MESHING and said == CHOICE_STANDALONE else str(chosen)
     bypass = bool(confirmed.get("auto_accept_repairs")) and bypass_allowed and goal != CHOICE_OFF
     if goal == DEFAULT_CHOICE and not bypass:
         return {}
@@ -711,7 +720,7 @@ def repair_goal_for(approved: dict, confirmed: dict, *, bypass_allowed: bool) ->
 
 
 async def _repair_goal(sessions, organization_id: str, session_id, approved: dict, *,
-                       logger) -> dict:
+                       logger, chosen: str | None = None) -> dict:
     """The run's repair choice (`repair_goal_for`), with the organisation's bypass permission read
     now. Never fails the approval: an unreadable confirmation or setting is the default choice
     without a bypass (review required)."""
@@ -733,13 +742,13 @@ async def _repair_goal(sessions, organization_id: str, session_id, approved: dic
         except Exception as exc:  # noqa: BLE001 - a setting never fails an approval
             logger.warning("approval: the repair settings could not be read (%s) - review "
                            "required", type(exc).__name__)
-    return repair_goal_for(approved, confirmed, bypass_allowed=allowed)
+    return repair_goal_for(approved, confirmed, bypass_allowed=allowed, chosen=chosen)
 
 
 async def confirm_pending_approval(session, session_repo, owner_id: str, session_id, *,
                                    logger, organization_id: str = "", sessions=None,
                                    job_service=None, job_repo=None,
-                                   source_repo=None, dispatch=None) -> ConfirmOutcome:
+                                   source_repo=None, dispatch=None, card_repair: str | None = None) -> ConfirmOutcome:
     from meshpipeline.application.geometry_materializer import (
         interpretation_ref_for_session,
         source_ref_for_session,
@@ -788,7 +797,7 @@ async def confirm_pending_approval(session, session_repo, owner_id: str, session
     try:
         standard = await _meshing_standard(sessions, organization_id, logger=logger)
         repair_goal = await _repair_goal(sessions, organization_id, session_id,
-                                         builder_payload(snapshot), logger=logger)
+                                         builder_payload(snapshot), logger=logger, chosen=card_repair)
         payload = _build_dispatch_payload(
             job_id=job_id, owner_id=owner_id, session_id=session_id, session=session,
             snapshot=snapshot, source_ref=source_ref, interp_ref=interp_ref,

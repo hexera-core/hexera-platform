@@ -21,11 +21,11 @@ def lead(fake_ledger, fake_session, monkeypatch):
     got.close()
 
 
-def _propose(s, budget=12, **kw):
+def _propose(s, budget=12, n=3, **kw):
     args = {"name": "Best shape under 20 M", "aim": AIM, "limits": LIMITS,
             "vary": [{"field": "base_size_mm", "from": 2, "to": 8}, {"field": "growth", "from": 1.1, "to": 1.3}],
             "worker_mode": "fix", "plan": "a map of 6, then up to 6 more where it is best", "budget": budget,
-            "card_numbers": ["cells", "worst_shape"], **kw}
+            "card_numbers": ["cells", "worst_shape"], "points": _points(n), **kw}
     return T.propose_study(s, args)
 
 
@@ -60,28 +60,30 @@ def test_the_card_budget_is_the_one_passed_to_create_study(lead):
         assert v and "None" not in v and "TODO" not in v
 
 
-def test_nothing_runs_before_proceed_and_the_budget_is_never_passed(lead):
+def test_nothing_runs_before_the_press_and_the_budget_is_never_passed(lead):
     s = lead.s
-    study = _propose(s, budget=8)["study"]
-    refused = T.study_round(says(s, "go on then"), {"why": "map", "points": _points(4)})
-    assert "Proceed" in refused["refused"]
+    assert "more than the budget of 8" in _propose(s, budget=8, n=9)["refused"]
+    study = _propose(s, budget=8, n=6)["study"]
+    for words in ("go on then", "Proceed"):                # (no words start it: only the card's press)
+        refused = T.study_round(says(s, words, {"study": study}), {"why": "map", "points": _points(4)})
+        assert "only the Proceed button on the card starts it" in refused["refused"]
     assert lead.engine.briefs[study] == []
-    too_many = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(9)})
-    assert "budget" in too_many["refused"] and "8 of 8 left" in too_many["refused"]
-    got = T.study_round(s, {"why": "map", "points": _points(6)})
+    got = lead.press(study)
     assert got["round"] == 1 and len(got["builds"]) == 6
     assert got["budget"] == {"builds": 8, "used": 6}
     says(s, "next")
     over = T.study_round(s, {"why": "search", "points": _points(3)})
     assert "2 of 8 left" in over["refused"]
     assert len(lead.engine.briefs[study]) == 1
+    # inside the approved budget the next round is Opus's: no new press
+    assert T.study_round(s, {"why": "search", "points": _points(2)})["round"] == 2
 
 
 def test_the_lead_wakes_once_per_round_with_the_results_and_pictures(lead):
     from meshpipeline.application import study_lead as LEAD
     s = lead.s
-    study = _propose(s)["study"]
-    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(3)})
+    study = _propose(s, n=3)["study"]
+    got = lead.press(study)
     a, b, c = got["builds"]
     _finish(lead, a, 3_400_000, 0.23, pictures=[{"url": "u/1.png", "caption": "Flap root, coloured by shape"},
                                                  {"url": "u/2.png", "caption": "Trailing edge"},
@@ -97,7 +99,8 @@ def test_the_lead_wakes_once_per_round_with_the_results_and_pictures(lead):
     assert f"#{c} Not delivered" in ctx and "Layers collapsed" in ctx
     assert f"Best so far by worst shape, among builds that pass every check: #{a} 0.23, #{b} 0.19." in ctx
     assert "Budget: 3 of 12 builds used." in ctx
-    assert LEAD.turn_context(says(s, "thanks")) is None
+    later = LEAD.turn_context(says(s, "thanks"))              # the results are said once; the card stands as approved
+    assert "Passed" not in later and "was approved with its Proceed button and has started" in later
     # a failed build never ends the study: the next round starts
     nxt = T.study_round(says(s, "study round"), {"why": f"near #{a}", "points": _points(2)})
     assert nxt["round"] == 2
@@ -106,8 +109,8 @@ def test_the_lead_wakes_once_per_round_with_the_results_and_pictures(lead):
 def test_a_wake_during_a_running_turn_waits_for_its_end(lead):
     from meshpipeline.application import study_lead as LEAD
     s = lead.s
-    study = _propose(s)["study"]
-    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(1)})
+    study = _propose(s, n=1)["study"]
+    got = lead.press(study)
     _finish(lead, got["builds"][0], 1_000_000, 0.3)
     lead.busy = True
     LEAD.on_round_done(study, 1)
@@ -121,8 +124,8 @@ def test_a_wake_during_a_running_turn_waits_for_its_end(lead):
 
 def test_the_best_offered_passes_every_check_and_the_closing_facts(lead):
     s = lead.s
-    study = _propose(s)["study"]
-    a, b, c = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(3)})["builds"]
+    study = _propose(s, n=3)["study"]
+    a, b, c = lead.press(study)["builds"]
     _finish(lead, a, 25_000_000, 0.40)       # best shape, but fails Cells
     _finish(lead, b, 3_400_000, 0.23)
     _finish(lead, c, 2_900_000, 0.19)
@@ -142,8 +145,8 @@ def test_the_best_offered_passes_every_check_and_the_closing_facts(lead):
 
 def test_a_study_with_no_passing_build_ends_saying_so_with_the_closest(lead):
     s = lead.s
-    study = _propose(s)["study"]
-    a, b = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(2)})["builds"]
+    study = _propose(s, n=2)["study"]
+    a, b = lead.press(study)["builds"]
     _finish(lead, a, 30_000_000, 0.05)       # fails both
     _finish(lead, b, 21_000_000, 0.20)       # fails cells by 5 %
     says(s, "study round")
@@ -157,8 +160,8 @@ def test_a_study_with_no_passing_build_ends_saying_so_with_the_closest(lead):
 def test_the_users_stop_wakes_the_lead_once_and_sends_the_notice(lead):
     from meshpipeline.application import study_lead as LEAD
     s = lead.s
-    study = _propose(s)["study"]
-    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(1)})
+    study = _propose(s, n=1)["study"]
+    got = lead.press(study)
     _finish(lead, got["builds"][0], 1_000_000, 0.3)
     lead.engine.stop_study(study)
     LEAD.on_study_ended(study)
@@ -172,8 +175,8 @@ def test_the_users_stop_wakes_the_lead_once_and_sends_the_notice(lead):
 def test_the_lead_ending_itself_is_not_woken_again(lead):
     from meshpipeline.application import study_lead as LEAD
     s = lead.s
-    study = _propose(s)["study"]
-    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(1)})
+    study = _propose(s, n=1)["study"]
+    got = lead.press(study)
     _finish(lead, got["builds"][0], 1_000_000, 0.3)
     T.end_study(says(s, "study round"), {"best": got["builds"][0], "why": "only one"})
     LEAD.on_study_ended(study)
@@ -216,8 +219,8 @@ def test_the_real_registry_loads_the_lead_tools_hooks_and_prompt():
 
 def test_each_round_sends_its_card_where_the_round_began(lead):
     s = lead.s
-    study = _propose(s)["study"]
-    T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(2)})
+    study = _propose(s, n=2)["study"]
+    lead.press(study)
     T.study_round(says(s, "study round"), {"why": "search", "points": _points(3)})
     rounds = [c for c in lead.cards if c.get("round") is not None]
     assert [(c["kind"], c["ref"], c["round"]) for c in rounds] == [("study", study, 1), ("study", study, 2)]
@@ -244,7 +247,7 @@ def test_no_round_card_on_a_contract_without_round(lead, monkeypatch):
         pictures: list = []
     monkeypatch.setattr(W, "Card", OldCard)
     s = lead.s
-    study = _propose(s)["study"]
-    got = T.study_round(says(s, "Proceed", {"study": study}), {"why": "map", "points": _points(2)})
+    study = _propose(s, n=2)["study"]
+    got = lead.press(study)
     assert got["round"] == 1
     assert [c["title"].split(" · ")[0] for c in lead.cards] == ["Study"]

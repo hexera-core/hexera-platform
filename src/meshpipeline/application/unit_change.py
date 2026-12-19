@@ -71,10 +71,10 @@ class UnitChange:
                         if self.reference_length_m else "")
                      + ". Everything else you confirmed stands.")
         if self.approval_withdrawn:
-            said += (" The run I summarised used the old sizes, so I've withdrawn it; say go on and I'll "
-                     "set it up again with these.")
+            said += (" The run I summarised used the old sizes, so I've withdrawn it. I'll set it up "
+                     "again with these as soon as you answer.")
         else:
-            said += " Say go on when you're ready."
+            said += " Tell me when to go on."
         return said
 
 
@@ -109,7 +109,7 @@ class UnitFixed(RuntimeError):
         said = f"This file's unit is fixed, so I changed nothing: {self.reason}."
         if self.longest_m:
             said += f" The sizes are already right: the part is {length_in(self.longest_m, self.unit)} long."
-        return said + " Say go on when you're ready."
+        return said + " Tell me when to go on."
 
 
 #: docs/RULES.md id: a unit typed in the chat never re-reads a file that states its own unit

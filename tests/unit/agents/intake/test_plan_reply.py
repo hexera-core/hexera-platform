@@ -238,7 +238,7 @@ def test_wait_starts_nothing_keeps_nothing_and_says_so(monkeypatch):
         rec, sel = _approval(msg_count=1)
         resp, calls, repo = _route(said, rec, sel)
         assert resp.reply == PT.HOLD_LINE, said
-        assert calls == {"intake": 0, "dispatch": 0}, said
+        assert calls == {"intake": 0}, said
     assert kept == []
     assert PT.reading("wait") == PT.HOLD and PT.reading("don't proceed yet") == PT.HOLD
 
@@ -280,7 +280,7 @@ def test_a_plan_change_with_a_size_switches_the_plan_and_keeps_the_size(monkeypa
     kept = _kept(monkeypatch)
     rec, sel = _approval(msg_count=1)
     resp, calls, repo = _route("use cfMesh at 2 mm", rec, sel)
-    assert calls["intake"] == 1 and calls["dispatch"] == 0          # the intake switches the plan
+    assert calls["intake"] == 1                                     # the intake switches the plan
     assert repo.set_intake_gate.call_args_list[0][0][2]["approval"]["status"] == ap.INVALIDATED
     assert kept == ["use cfMesh at 2 mm"]                           # and the size is kept as a requirement
     assert PT.reading("use cfMesh at 2 mm", engine="gmsh") == PT.BOTH

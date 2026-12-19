@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -20,7 +21,6 @@ from tests._geometry_support import (
 import meshpipeline.agents.intake.admission_token as at
 import meshpipeline.agents.intake.approval as ap
 import meshpipeline.agents.intake.engine_selection as es
-import meshpipeline.api.v1.chat as chat_mod
 from meshpipeline.application import dispatch_contract as dc
 from meshpipeline.application.pipeline_run import JobRequest, run_pipeline
 from meshpipeline.contracts import pipeline_execution as pe
@@ -78,8 +78,8 @@ def _approved_session():
     return session, snap
 
 
-def _run_real_confirmation(session):
-    captured: dict = {}
+def _run_real_confirmation(session, captured=None):
+    captured = {} if captured is None else captured
 
     class _CapturingLauncher:
         async def launch(self, db, job_id: str, payload: dict) -> None:
@@ -127,7 +127,8 @@ def _run_real_confirmation(session):
               patch("meshpipeline.application.job_service.JobService", _Svc),
               source_lookup(_SOURCE),
               interpretation_lookup(_INTERPRETATION, owner_id="alice")):
-            resp = asyncio.run(chat_mod._confirm_pending_approval(session, repo, "alice", _SID))
+            resp = asyncio.run(ap.confirm_pending_approval(session, repo, "alice", _SID,
+                                                           logger=logging.getLogger("t")))
     finally:
         pe._launcher = prior
     return resp, captured, made
@@ -139,7 +140,7 @@ def test_the_approved_snapshot_crosses_the_real_dispatch_seam_into_run_pipeline(
     session, snap = _approved_session()
     resp, captured, made = _run_real_confirmation(session)
 
-    assert resp.done is True and len(made) == 1
+    assert resp.ok and resp.dispatched and len(made) == 1
     payload = captured["payload"]
     assert captured["persisted"] == payload, "the launched payload IS the persisted row"
 
@@ -184,23 +185,13 @@ def test_an_extra_producer_key_fails_before_anything_is_launched():
     def _build_with_rogue_key(**fields):
         return real_build(**fields, rogue_field="x")
 
-    # (m483 round 10: a run refused at dispatch is told in our words, with the plan offered again so Proceed
-    # works - never a 500 the console shows as "Could not send that: ..."; the refusal itself is still logged and
-    # nothing is launched)
-    from meshpipeline.agents.intake import message as msg
-
-    @asynccontextmanager
-    async def _db():
-        yield AsyncMock()
-
-    with patch.object(dc, "build", _build_with_rogue_key), patch.object(chat_mod, "get_db", _db), \
-            patch.object(msg, "offer_again_after_failed_start",
-                         AsyncMock(return_value=msg.DID_NOT_START_REPLY.format(why=msg.DID_NOT_START_WHY))) as told:
-        resp, captured, _made = _run_real_confirmation(session)
+    # (a run refused at dispatch is told in our words with its card waiting again: card_press._start_plan; here the
+    # authority's own outcome says nothing is running)
+    with patch.object(dc, "build", _build_with_rogue_key), pytest.raises(ap.ApprovalTransactionError) as ei:
+        _run_real_confirmation(session, captured := {})
+    assert ei.value.outcome.status is ap.ConfirmStatus.dispatch_failed and not ei.value.outcome.ok
     assert "payload" not in captured                      # nothing launched
     assert "persisted" not in captured                    # ... and nothing persisted for it
-    assert told.await_count == 1 and resp.awaiting_confirmation is True
-    assert resp.reply == msg.DID_NOT_START_REPLY.format(why=msg.DID_NOT_START_WHY)
 
 
 def test_a_missing_required_consumer_field_fails():

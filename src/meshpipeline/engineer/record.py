@@ -169,7 +169,7 @@ def _with_answer(store: Any, session_id: str, note: Any) -> Any:
     pictures = list(note.get("pictures") or [])
     pictures += [p for p in got.get("pictures") or [] if p not in pictures]
     return {**note, "answer": str(got.get("answer") or ""), "chat": got.get("chat") or note.get("chat") or [],
-            "pictures": pictures}
+            "pictures": pictures, "about": str(got.get("about") or "")}
 
 
 def _slots(store: Any, session_id: str, start: int):
@@ -182,10 +182,11 @@ def _slots(store: Any, session_id: str, start: int):
 
 
 def add_answer(folder: Path, session_id: str, note_id: str, answer: str, chat: list[dict[str, Any]],
-               pictures: list[str] | None = None, *, store: Any = None) -> bool:
+               pictures: list[str] | None = None, *, about: str = "", store: Any = None) -> bool:
     """The engineer's answer to a message kept the moment it was sent (live run 4, 16 Dec: a message kept only after
     the 13-20 s answer missed a first build that started 6 s after Proceed): beside its slot, read with it - with
-    the pictures the answer's turn drew (the picked faces), copied from folder/pictures."""
+    the pictures the answer's turn drew (the picked faces), copied from folder/pictures - and `about`, what the engineer
+    read the message as: "fits_plan", "changes_plan" or "question" (engineer/tools.ABOUT_RUN)."""
     try:
         store = _store(store)
         kept = []
@@ -195,7 +196,7 @@ def add_answer(folder: Path, session_id: str, note_id: str, answer: str, chat: l
                 store.upload_file(local_path=src, object_key=_picture_key(str(session_id), str(note_id), src.name))
                 kept.append(src.name)
         _put_json(store, _answer_key(session_id, note_id),
-                  {"id": note_id, "answer": answer, "chat": chat, "pictures": kept})
+                  {"id": note_id, "answer": answer, "chat": chat, "pictures": kept, "about": about})
         return True
     except Exception:  # noqa: BLE001 - the message itself is kept; only the answer's copy is not
         logger.warning("engineer record: the answer to a message sent during the run was not kept", exc_info=True)
@@ -309,7 +310,7 @@ def _take_midrun(folder: Path, session_id: str, store: Any) -> list[tuple[int, s
         s.setdefault("chat", []).extend(note.get("chat") or [])
         s.setdefault("said", []).append(str(note.get("words") or ""))
         s.setdefault("midrun", []).append({k: note.get(k) for k in ("id", "time", "words", "picks", "pictures",
-                                                                     "answer")})
+                                                                     "answer", "about")})
         _pictures_in(store, str(session_id), note, Path(folder))
         done.add(note.get("id"))
     s["chat"] = sorted(s.get("chat") or [], key=lambda e: float(e.get("time") or 0))

@@ -5,7 +5,7 @@
 #       its answer and the code's reading combine.
 # Boundaries: a reading out, nothing written. The model is the intake's own (contracts/model_inference.
 #       call_intake_model); the phrase reading and the requirement test are agents/intake/plan_talk's; what a GO
-#       starts is the approval authority's (agents/intake/message).
+#       is told is the approval authority's (agents/intake/message): nothing typed starts a run.
 """"GO" READ ROBUSTLY (NOTE-18).
 
 A phrase table cannot know every way of saying "I'm done here, mesh it". So:
@@ -17,11 +17,12 @@ A phrase table cannot know every way of saying "I'm done here, mesh it". So:
    answered from the plan's numbers (NOTE-20).
 2. THE REST (short words, no requirement in them) is asked of the intake's model, ONE small question with a strict
    answer set - go / wait / question / requirement / other - given our last line and the user's message.
-3. A GO STARTS THE RUN only when the model says go AND code found no requirement content, no negation ("not", "but",
+3. A GO STARTS NOTHING (Areen, 18 Dec: only the card's Proceed does): it is answered with that one line. It is read as
+   a go only when the model says go AND code found no requirement content, no negation ("not", "but",
    "first") and no plain "ok" to some other question. "wait" is held. A question about the mesh is answered from the
-   plan's numbers, any other goes to the intake (or, for a go asked back, "Start the mesh now?"); a "requirement"
+   plan's numbers, any other goes to the intake (or, for a go asked back, the press-Proceed line); a "requirement"
    whose words ask a question is answered as a question (NOTE-20). Anything else that could ask to start (a yes, a
-   hedge, a go word: plan_talk.goish) is asked "Start the mesh now?" once; any other statement ("the part is cast
+   hedge, a go word: plan_talk.goish) is told to press Proceed, once; any other statement ("the part is cast
    aluminium") is kept as a note and answered as kept (NOTE-25). Context about the part - its material, loads,
    solver, or the plan's own analysis - is kept in code before any model is asked (plan_talk.context_statement).
 4. NO ANSWER (error, or slower than `TIMEOUT_S`, or an answer outside the set): the phrase reading
@@ -184,7 +185,7 @@ async def read(text: str, *, carries: bool = False, asked: bool = False, consent
         return Read(PT.GO, BY_CODE, why="the button's text")
     if not requirement and PT.context_statement(text, analysis=analysis):
         # "the part is cast aluminium", "we'll run this in Abaqus", "it's for a stress analysis" (the plan's own
-        # analysis): kept and answered as kept (NOTE-25) - never a go, never "Start the mesh now?", never a re-plan
+        # analysis): kept and answered as kept (NOTE-25) - never a go, never the press-Proceed line, never a re-plan
         return Read(PT.NOTE, BY_CODE, why="context about the part")
     plan_word = PT.plan_change(text)
     if not PT.words_of(text) or (plan_word and not advice):
@@ -219,12 +220,12 @@ async def read(text: str, *, carries: bool = False, asked: bool = False, consent
     if label == CHAT and code != PT.HOLD:
         return Read(CHAT, BY_MODEL, raw=raw, why="small talk or off topic")
     if PT.answers_another_question(text, last_line):
-        # "ok" to a question of ours that was not "Start the mesh now?": the intake takes it as that answer
+        # "ok" to a question of ours that was not the press-Proceed line: the intake takes it as that answer
         other = PT.INTAKE
     elif code == PT.INTAKE:
         other = PT.INTAKE
     elif not PT.goish(text, consent=consent):
-        # NOTE-18: "Start the mesh now?" only for words that could ask to start; a statement that is neither a
+        # NOTE-18: the press-Proceed line only for words that could ask to start; a statement that is neither a
         # requirement, a question, a hold nor a go is kept as a note and answered as kept (NOTE-25)
         other = PT.NOTE
     else:

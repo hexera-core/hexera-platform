@@ -247,7 +247,7 @@ FLOW = """(async () => {
   }));
   const outside = cards.filter((r) => r.left < host.left - 1 || r.right > host.right + 1).length;
   const pane = document.getElementById('t-host');
-  return { shape: flow.dataset.shape, cards: cards.length, wires, overlaps, outside,
+  return { cards: cards.length, wires, overlaps, outside,
            sideways: pane.scrollWidth - pane.clientWidth,
            pulses: flow.querySelectorAll('.wpl-pulse').length };
 })()"""
@@ -255,40 +255,54 @@ FLOW = """(async () => {
 
 STACK = """(() => {
   const mid = (c) => { const b = c.getBoundingClientRect(); return b.left + b.width / 2; };
-  return { cards: [...document.querySelectorAll('#t-host .wpl-flow > .wpl-box')].map((c) => {
+  const f = document.querySelector('#t-host .wpl-flow').getBoundingClientRect();
+  return { flow: [f.left + f.width / 2, f.width],
+           widths: [...document.querySelectorAll('#t-host .wpl-flow > .wpl-box')].map((c) => c.getBoundingClientRect().width),
+           cards: [...document.querySelectorAll('#t-host .wpl-flow > .wpl-box')].map((c) => {
              const r = c.getBoundingClientRect(); return [r.left, r.top, r.bottom]; }),
            wires: [...document.querySelectorAll('#t-host .wpl-wire')].map((g) => [mid(g.querySelector('.is-out')),
              mid(g.querySelector('.is-in'))]) }; })()"""
 
 
-def test_the_flow_takes_the_shape_the_window_has_room_for_and_its_wires_join_the_cards(live):
+# where the wires start and end, so a test can wait for them to be drawn for the cards as they stand now
+WIRED = """(() => { const w = [...document.querySelectorAll('#t-host .wpl-wire')], c = [...document.querySelectorAll('#t-host .wpl-flow > .wpl-box')];
+  if (w.length !== c.length - 1) return false;
+  return w.every((g, i) => { const o = g.querySelector('.is-out').getBoundingClientRect(), n = g.querySelector('.is-in').getBoundingClientRect(),
+    a = c[i].getBoundingClientRect(), b = c[i + 1].getBoundingClientRect();
+    const mx = (r) => r.left + r.width / 2;
+    return Math.abs(o.top + o.height / 2 - a.bottom) <= 2.5 && Math.abs(n.top + n.height / 2 - b.top) <= 2.5
+      && Math.abs(mx(o) - mx(a)) <= 2.5 && Math.abs(mx(n) - mx(b)) <= 2.5; }); })()"""
+
+
+def test_the_flow_is_one_column_at_every_width_and_its_wires_join_the_cards(live):
     setup(live)
     _pipeline_css(live)
-    for width, shape in ((1500, "row"), (1180, "col"), (800, "col"), (460, "col")):
+    for width in (2560, 1500, 1180, 800, 460):
         live.wait_for("!document.querySelector('#t-host .wpl-flow').classList.contains('is-enter')", what="the cards to stand")
         live.evaluate(f"document.getElementById('t-host').style.width = '{width}px'")
-        live.wait_for(f"document.querySelector('#t-host .wpl-flow').dataset.shape === '{shape}'",
-                      what=f"the {shape} shape at {width} px")
-        # the wires are drawn again in the frame after the resize, whether or not the shape changed
-        live.wait_for("(() => { const p = document.getElementById('t-host'); return p.scrollWidth - p.clientWidth <= 1; })()",
+        # the wires are drawn again in the frame after the resize, for the cards' new heights
+        live.wait_for(f"(() => {{ const p = document.getElementById('t-host'); return p.scrollWidth - p.clientWidth <= 1 && {WIRED}; }})()",
                       what=f"the wires at {width} px")
         got = live.evaluate(FLOW)
         assert got["cards"] == 6 and got["overlaps"] == 0 and got["outside"] == 0 and got["sideways"] <= 1, (width, got)
         assert [(w["from"], w["to"]) for w in got["wires"]] == [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)], (width, got)
         assert all(w["outOff"] <= 2.5 and w["inOff"] <= 2.5 for w in got["wires"]), (width, got["wires"])
         assert got["pulses"] == 5, (width, got)
-        if shape == "col":
-            # one box under the other, in order, joined straight down: never two columns
-            at = live.evaluate(STACK)
-            assert len({round(x) for x, _, _ in at["cards"]}) == 1, (width, at)
-            assert all(b[1] > a[2] for a, b in zip(at["cards"], at["cards"][1:])), (width, at)
-            assert all(abs(x1 - x2) <= 1 for x1, x2 in at["wires"]), (width, at)
+        # one box under the other, in order, joined straight down, at every width: never a row, never two columns
+        at = live.evaluate(STACK)
+        assert len({round(x) for x, _, _ in at["cards"]}) == 1, (width, at)
+        assert all(b[1] > a[2] for a, b in zip(at["cards"], at["cards"][1:])), (width, at)
+        assert all(abs(x1 - x2) <= 1 for x1, x2 in at["wires"]), (width, at)
+        # a comfortable width, centred in a wide pane; the whole width of a narrow one
+        mid, flow_w = at["flow"]
+        assert all(abs(w - min(560, flow_w - 24)) <= 1.5 for w in at["widths"]), (width, at)
+        assert all(abs((x + w / 2) - mid) <= 1.5 for (x, _, _), w in zip(at["cards"], at["widths"])), (width, at)
         # the failing step (Quality: Layer cover failed) has a red out port; no other port is red
         assert [w["failed"] for w in got["wires"]] == [False, False, False, False, True], (width, got["wires"])
 
     # the pointer on a card lights the wires into and out of it
     live.evaluate("document.getElementById('t-host').style.width = '1500px'")
-    live.wait_for("document.querySelector('#t-host .wpl-flow').dataset.shape === 'row'", what="the row again")
+    live.wait_for(WIRED, what="the wires at 1500 px again")
     live.evaluate(FLOW)
     x, y = live.evaluate("""(() => { const r = document.querySelectorAll('#t-host .wpl-box')[2].getBoundingClientRect();
       return [r.left + r.width / 2, r.top + 12]; })()""")

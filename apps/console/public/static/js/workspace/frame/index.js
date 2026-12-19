@@ -34,7 +34,7 @@ const BUTTON_WORDS = { open_outputs: "Open outputs", show_in_viewer: "Show in Vi
 export const builtinButtons = Object.keys(BUTTON_WORDS);
 export function buttonWords(name) { return BUTTON_WORDS[name] || ""; }
 
-/* what Proceed carries: the card's study or version (a family is a study), else its build */
+/* what the press names (the card's revision is the chat's: shell/composer.pressCard): the card's study or version (a family is a study), else its build */
 function proceedContext(card) {
   const k = card && card.kind, ref = card ? card.ref : null;
   if (ref == null) return {};
@@ -44,7 +44,12 @@ function proceedContext(card) {
 }
 
 reg._bindCardButtons((name, card) => {
-  if (name === "proceed") { reg.chat.send("Proceed", { context: proceedContext(card) }); return true; }
+  if (name === "proceed") {
+    // the press itself (never a word in the chat): one that did not start can be pressed again
+    Promise.resolve(reg.chat.press(proceedContext(card)))
+      .then((ok) => { if (!ok) window.dispatchEvent(new CustomEvent("hexera:press-refused")); });
+    return true;
+  }
   if (name === "show_in_viewer") { reg.openWindow("viewer", { builds: [card.ref] }); return true; }
   if (name === "open_outputs") { reg.openWindow("viewer", { builds: [card.ref], outputs: true }); return true; }
   return false;

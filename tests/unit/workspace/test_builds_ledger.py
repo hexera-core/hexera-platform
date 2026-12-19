@@ -210,6 +210,12 @@ def test_tries_say_which_one_was_kept():
     assert [t["kept"] for t in tries] == [False, True, False] and tries[0]["why"].startswith("worse")
 
 
+def test_the_fewest_elements_through_a_wall_are_read_in_each_form_a_mesh_records_them():
+    got = [R.measured_of({}, {"through_wall": w}).get("cells_across_min") for w in (
+        {"min": 3.2}, [{"min": 4.0}, {"cells": 2.5}], {"F1": 27.84, "F5": 1.97, "F7": 9.32}, {}, {"min": None}, None)]
+    assert got == [3.2, 2.5, 1.97, None, None, None]
+
+
 def test_summary_is_written_from_the_record():
     assert R.summary_of("passed", {"cells": 3_400_000, "worst_shape": 0.234}) == \
         "Passed at 3.4 M cells; worst shape 0.23."

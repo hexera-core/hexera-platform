@@ -182,27 +182,36 @@ def _left_in_the_record(tmp_path, store, *notes):
     assert REC.save(run, SID, store=store)
 
 
-def test_the_jobs_end_hands_the_mesh_over_then_starts_a_change_run_once(tmp_path, monkeypatch):
+def _card():
+    from meshpipeline.application import card_rule as CR
+    return CR.front(SID)
+
+
+def test_the_jobs_end_hands_the_mesh_over_and_puts_the_change_on_the_card_once(tmp_path, monkeypatch):
     from meshpipeline.engineer import record as REC
     store = _Store()
     _left_in_the_record(tmp_path, store, _note("make it 2 mm instead", "m7"))
     EF, db, start, keep, started, kept = _wired(monkeypatch, _job("succeeded"))
-    got = asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
-    assert got["job"] == "jobB" and started == [["m7"]]
-    line = "Here's the mesh. Now making the change you sent while it was building: “make it 2 mm instead”."
-    assert kept == [(SID, "u1", line, {"followup_of": "jobA", "job_id": "jobB", "change_of": "jobA",
-                                       "followup": ["m7"]})]
+    got = asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep))
+    # NOTHING STARTS BY ITSELF (Areen, 18 Dec): the change waits on the card for its Proceed, and the user is told so
+    assert started == [] and got["card"] is True
+    line = ("Here's the mesh. The change you sent while it was building is on the card: “make it 2 mm instead”. "
+            "Press Proceed to start it.")
+    assert kept == [(SID, "u1", line, {"followup_of": "jobA", "followup": ["m7"]})]
+    card = _card()
+    assert card["kind"] == "change" and card["state"] == "waiting" and card["rows"] == [["Change", "make it 2 mm instead"]]
+    assert card["data"] == {"of_job": "jobA", "notes": [{"id": "m7", "words": "make it 2 mm instead"}]}
     assert REC.run_over(SID, "jobA", store=store)
-    # the same end looked at again (a second worker, a retry): built once
-    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep)) == {}
-    assert started == [["m7"]] and len(kept) == 1
+    # the same end looked at again (a second worker, a retry): said once
+    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep)) == {}
+    assert len(kept) == 1 and _card()["revision"] == card["revision"]
 
 
 def test_a_run_with_nothing_left_starts_nothing(tmp_path, monkeypatch):
     store = _Store()
     _a_record(tmp_path, store)
     EF, db, start, keep, started, kept = _wired(monkeypatch, _job("succeeded"))
-    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep)) == {}
+    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep)) == {}
     assert started == [] and kept == []
 
 
@@ -210,24 +219,23 @@ def test_a_stopped_run_builds_nothing_and_says_so(tmp_path, monkeypatch):
     store = _Store()
     _left_in_the_record(tmp_path, store, _note("finer holes", "m8"))
     EF, db, start, keep, started, kept = _wired(monkeypatch, _job("cancelled"))
-    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
+    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep))
     assert started == []
-    assert kept[0][2] == ("The run was stopped, so the change you sent while it was building was not made: "
-                          "“finer holes”. It's kept, and the next run you start builds it.")
+    assert kept[0][2] == ("The run was stopped, so the change you sent while it was building was not made. It is on "
+                          "the card: “finer holes”. Press Proceed to start it.")
 
 
-def test_a_change_run_that_cannot_start_says_why(tmp_path, monkeypatch):
+def test_a_question_sent_during_the_run_puts_nothing_on_the_card(tmp_path, monkeypatch):
+    from meshpipeline.engineer import record as REC
     store = _Store()
-    _left_in_the_record(tmp_path, store, _note("finer holes", "m8"))
-    EF, db, start, keep, started, kept = _wired(monkeypatch, _job("succeeded"),
-                                                fails=ValueError("you have no credits left"))
-    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
-    assert kept[0][2] == ("The change you sent while it was building could not be started: “finer holes”. "
-                          "You have no credits left. It's kept, and the next run you start builds it.")
-    assert kept[0][3] == {"followup_of": "jobA", "followup": ["m8"]}
+    _left_in_the_record(tmp_path, store, {**_note("how long is left?", "m8"), "about": "question"})
+    assert REC.leftovers(SID, store=store)[0]["about"] == "question"
+    EF, db, start, keep, started, kept = _wired(monkeypatch, _job("succeeded"))
+    assert asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep)) == {}
+    assert kept == [] and started == []
 
 
-def test_a_message_kept_after_the_runs_end_starts_its_run_from_the_talk(tmp_path, monkeypatch):
+def test_a_message_kept_after_the_runs_end_goes_on_the_card_from_the_talk(tmp_path, monkeypatch):
     import meshpipeline.settings.runtime as rtcfg
     from meshpipeline.application import engineer_chat as EC
     from meshpipeline.application import engineer_followup as EF
@@ -240,7 +248,7 @@ def test_a_message_kept_after_the_runs_end_starts_its_run_from_the_talk(tmp_path
     monkeypatch.setattr(EC, "owed", lambda *a, **k: {})
 
     async def talk(here, **k):
-        return "The run is finishing: a new run with it starts right after.", "", _note("one more thing", "m9"), False
+        return "The run is finishing: it goes on the card right after.", "", _note("one more thing", "m9"), False
     monkeypatch.setattr(EC, "_talk", talk)
     ended = []
 
@@ -272,7 +280,7 @@ def _plan_build_report(size, quote, plan):
 
 
 @gmsh_needed
-def test_a_late_message_hands_the_first_mesh_over_then_the_change_run_builds_it(tmp_path, monkeypatch):
+def test_a_late_message_hands_the_first_mesh_over_then_the_pressed_change_run_builds_it(tmp_path, monkeypatch):
     from tests.unit.engineer import synthetic_parts as SP
     from tests.unit.engineer.recorded import checker_passes
     from tests.unit.engineer.test_engineer_live import _Run, _stage
@@ -315,18 +323,14 @@ def test_a_late_message_hands_the_first_mesh_over_then_the_change_run_builds_it(
     assert q["engineer"]["report"] == "Done: 4 mm everywhere." and said[-1] == "Done: 4 mm everywhere."
     assert not any("2 mm" in line for line in said)
 
-    # THE JOB ENDS: a change run starts with the message, the user told so
+    # THE JOB ENDS: the message is on the card, the user told so; nothing has started
     from meshpipeline.application import engineer_followup as EF
-    EF_, db, _start, keep, _started, kept = _wired(monkeypatch, _job("succeeded"))
-    payloads = []
-
-    async def start(_db, parent, notes):
-        from meshpipeline.contracts import user_notes as UN
-        payloads.append([UN.make(n["words"], source=UN.SOURCE_CONSOLE, change_of="jobA") for n in notes])
-        return "jobB"
-    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
-    assert kept[0][2] == ("Here's the mesh. Now making the change you sent while it was building: "
-                          "“make it 2 mm instead”.")
+    _EF, db, _start, keep, _started, kept = _wired(monkeypatch, _job("succeeded"))
+    asyncio.run(EF.after_run("jobA", db_factory=db, store=store, keep=keep))
+    assert kept[0][2].startswith("Here's the mesh. The change you sent while it was building is on the card: ")
+    # ITS PROCEED: the card's own messages are the change run's notes (card_press -> engineer_followup.start_change)
+    from meshpipeline.contracts import user_notes as UN
+    payloads = [[UN.make(n["words"], source=UN.SOURCE_CONSOLE, change_of="jobA") for n in _card()["data"]["notes"]]]
 
     # THE CHANGE RUN (the next version) builds it
     eng2 = Recorded(_plan_build_report(2.0, "2 mm", "Now 2 mm everywhere. Engine: gmsh."))

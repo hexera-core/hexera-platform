@@ -18,6 +18,7 @@ from meshpipeline.render.face_quality import (
     UnreadableMesh,
     _Mesh,
     _Patch,
+    _unit_mm,
     quality_fields_of,
 )
 
@@ -199,7 +200,7 @@ def attach_volume_quality(resp: dict, points, cells: Sequence[np.ndarray],
         names = [p.get("name") for p in (resp.get("patches") or []) if isinstance(p, dict)]
         mesh = mesh_from_volume(points, cells, boundary)
         fields = quality_fields_of(mesh, non_ortho_limit=non_ortho_limit, skew_limit=skew_limit,
-                                   aspect_limit=aspect_limit, patch_names=names)
+                                   aspect_limit=aspect_limit, patch_names=names, unit_mm=_unit_mm(resp))
         if fields:
             resp["quality_fields"] = fields
     except UnreadableMesh as exc:

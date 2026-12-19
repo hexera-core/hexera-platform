@@ -85,14 +85,15 @@ def test_a_study_runs_on_the_real_engine_from_card_to_best(real):
     s = real.s
     got = T.propose_study(s, {"name": "Best shape under 20 M", "aim": AIM, "limits": LIMITS,
                               "vary": [{"field": "base_size_mm", "from": 2, "to": 8}], "worker_mode": "fix",
-                              "plan": "a map of 3, then refine", "budget": 6, "card_numbers": ["cells", "worst_shape"]})
+                              "plan": "a map of 3, then refine", "budget": 6, "card_numbers": ["cells", "worst_shape"],
+                              "points": [{"commands": [{"op": "size", "where": "all", "size_mm": m}],
+                                          "note": f"size {m}"} for m in (2, 4, 8)]})
     sid = got["study"]
     card = real.cards[-1]
     assert card["title"].startswith("Study · ") and card["buttons"] == ["proceed"]
     assert SS.get_study(sid).status == "waiting_proceed"
     assert "Proceed" in T.study_round(says(s, "go"), {"why": "map", "points": [{"commands": []}]})["refused"]
-    a, b, c = T.study_round(says(s, "Proceed", {"study": sid}), {"why": "A map of 3", "points": [
-        {"commands": [{"op": "size", "where": "all", "size_mm": m}], "note": f"size {m}"} for m in (2, 4, 8)]})["builds"]
+    a, b, c = real.press(sid)["builds"]
     assert SS.get_study(sid).status == "running"
     assert [x["round"] for x in real.cards if x.get("round")] == [1]
     real.outcome.update({a: _ok(4_000_000, 0.05, "Slivers at the flap root: worst shape 0.05."),
@@ -150,7 +151,7 @@ def test_the_swarm_trial_brief_is_taken_by_04s_worker_onto_its_base(real, tmp_pa
         {"name": "Tip", "where": {"faces": ["F9"]}, "note": "squashed tets"}]})
     sid = plan["study"]
     assert SS.get_study(sid).kind == "region_swarm"
-    t1, t2 = T.study_round(says(s, "Proceed", {"study": sid}), {"why": "trials"})["builds"]
+    t1, t2 = real.press(sid)["builds"]
     stored = SS.worker_brief(sid, t1)["brief"]
     assert stored["rework_of"] == base and stored["mode"] == "fix"
     assert stored["commands"][0]["base"] == f"#{base}"
@@ -168,7 +169,8 @@ def test_the_swarm_trial_brief_is_taken_by_04s_worker_onto_its_base(real, tmp_pa
 
 def test_the_users_typed_cell_count_reaches_04s_cell_ceiling(real):
     args = {"name": "Big", "aim": AIM, "limits": LIMITS, "vary": [{"field": "base_size_mm", "from": 1, "to": 2}],
-            "worker_mode": "as_set", "plan": "two builds", "budget": 2, "card_numbers": ["cells"]}
+            "worker_mode": "as_set", "plan": "two builds", "budget": 2, "card_numbers": ["cells"],
+            "points": [{"commands": []}]}
     plain = T.propose_study(real.s, args)["study"]
     typed = T.propose_study(real.s, {**args, "user_cells": 45_000_000})["study"]
     assert SS.study_record(plain)["user_cells"] is None
@@ -181,7 +183,8 @@ def test_the_samplers_vary_hints_and_a_bad_shape_never_crash_the_card(real):
                                                                          "log": True}]
     assert len(T.look_sample_points(real.s, {"n": 4, "vary": vary})["points"]) == 4
     args = {"name": "Map", "aim": {**AIM, "why": "x"}, "limits": [{**LIMITS[0], "name": "Cells"}], "vary": vary,
-            "worker_mode": "as_set", "plan": "a map of 4", "budget": 4, "card_numbers": ["cells"]}
+            "worker_mode": "as_set", "plan": "a map of 4", "budget": 4, "card_numbers": ["cells"],
+            "points": [{"commands": []}]}
     sid = T.propose_study(real.s, args)["study"]                 # the same vary list the sampler took
     assert [v.model_dump(by_alias=True) for v in SS.get_study(sid).vary] == [
         {"field": "base_size_mm", "from": 2, "to": 9}, {"field": "growth", "from": 1.1, "to": 1.4}]

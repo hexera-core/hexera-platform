@@ -2,14 +2,13 @@
 #   chat route and message authority (api/v1/chat -> agents/intake/message.accept) on an engineer session. One case per
 #   rule of the clean-out's rows: a "yes" with no plan live (C2), a unit (C3), the other analysis named (C4), "go ahead"
 #   to the plan (C6-C8), "ok" to the conditions (C10), conditions typed at the plan (C11) - each reaches Opus, and no
-#   word rule runs; the plan card's Proceed stays our button (a rail); a sent message never re-arms the old plan, and a
-#   reply with no plan leaves Proceed unarmed (F18); Opus starts the plan on a clear yes only through start_plan,
-#   whose words code finds in the message, and only for that message's turn; while Opus is not reachable the word
-#   rules answer as before; and on a session that is not the engineer's nothing changes.
+#   word rule runs; a typed Proceed is a message like any other; while Opus is not reachable "go ahead" still starts
+#   nothing; and on a session that is not the engineer's the older route reads the message.
 #   Opus's turns are scripted; the word rules are made to fail loudly if any runs.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,14 +16,12 @@ pytest.importorskip("meshpipeline.application.study_service")
 
 from meshpipeline.agents.intake import approval as ap  # noqa: E402
 from meshpipeline.agents.intake import message as msg  # noqa: E402
-from meshpipeline.api.v1 import chat  # noqa: E402
 from meshpipeline.application import card_rule as CR  # noqa: E402
 from meshpipeline.application import engineer_chat as EC  # noqa: E402
-from meshpipeline.engineer.ws_tools import study_lead as T  # noqa: E402
 
-from .test_study_lead_fakes import says  # noqa: E402
-from .test_study_lead_one_card_route import _opus_starts  # noqa: E402
-from .test_study_lead_proceed_route import JOB, SID, _study, route  # noqa: E402,F401
+from .test_study_lead_proceed_route import SID, plan_up, route  # noqa: E402,F401
+
+START_GATE = True        # (the real gate: tests/unit/conftest)
 
 
 def _boom(name):
@@ -78,61 +75,25 @@ async def test_a_yes_with_no_plan_live_reaches_opus_never_our_fixed_line(eng):
     assert eng.repo.row.messages[-1]["role"] == "user"
 
 
-async def test_the_plan_cards_proceed_is_our_button_and_starts_the_plan_offered_for_it(route):  # noqa: F811
-    got = await route.send("Proceed")
-    assert route.jobs == [SID] and route.asked == [] and got.job_id == JOB
-
-
-async def test_a_sent_message_never_rearms_the_plan_and_a_reply_with_no_plan_leaves_proceed_unarmed(eng, monkeypatch):
-    # F18: the message goes to Opus; nothing re-arms the plan on the send
-    await eng.send("why that size?")
-    assert eng.offered == []
-    # Opus's reply left no plan to build: nothing is offered, so the old plan's Proceed is not armed for the next one
-    monkeypatch.setattr(EC, "proceed_offered", lambda sid: False)
-    await chat._plan_put_up(SID, eng.repo)
-    assert eng.offered == []
+async def test_a_typed_proceed_is_a_message_for_opus_like_any_other(eng):
+    card = plan_up()
     await eng.send("Proceed")
-    assert eng.jobs == [] and eng.asked[-1]["text"] == "Proceed"          # Opus reads it
+    assert eng.jobs == [] and eng.asked[-1]["text"] == "Proceed" and CR.front(str(SID))["revision"] == card["revision"]
 
 
-async def test_a_reply_that_leaves_a_plan_offers_it_for_the_next_message(eng, monkeypatch):
-    monkeypatch.setattr(EC, "owed", lambda sid: {"key": "key1", "status": "done", "since": time.time(),
-                                                 "proceed": True})
-    await chat._plan_put_up(SID, eng.repo)
-    assert eng.offered == [SID]
+async def test_a_turn_that_leaves_no_plan_takes_its_card_back(eng):
+    # F18: an old plan is never left armed after Opus took it back
+    plan_up()
+    EC._plan_card(str(SID), SimpleNamespace(s={"plan_to_build": False}, t={}), time.time())
+    assert await eng.card() is None and eng.jobs == []
 
 
-async def test_opus_starts_the_plan_only_on_the_users_own_words(eng, monkeypatch):
-    s = eng.lead.s
-    s.s = {"plan_to_build": True}
-    # not the user's words
-    assert "own words" in T.start_plan(says(s, "hmm, fine I guess"), {"said": "go ahead"})["refused"]
-    # a turn nobody typed
-    wake = "Study round 1 of “x” has finished. (Started by Hexera, not typed by the user.)"
-    assert "not typed by the user" in T.start_plan(says(s, wake), {"said": "has finished"})["refused"]
-    # no plan of Opus's waits to be built
-    s.s = {"plan_to_build": False}
-    assert "no plan" in T.start_plan(says(s, "go"), {"said": "go"})["refused"]
-    # another card is in front: only it can start
-    s.s = {"plan_to_build": True}
-    _study(eng)
-    assert "card in front" in T.start_plan(says(s, "go"), {"said": "go"})["refused"]
-    assert CR.take_plan_go(str(SID), "key1") == ""
-
-
-async def test_opus_s_start_is_dropped_once_the_user_has_sent_another_message(eng, monkeypatch):
-    _opus_starts(eng, monkeypatch)
-    await eng.send("looks good")
-    monkeypatch.setattr(EC, "owed", lambda sid: {"key": "key2", "status": "thinking", "since": time.time()})
-    assert await chat._plan_go(SID, "key1", eng.repo, "alice") is None
-    assert eng.jobs == []
-
-
-async def test_while_opus_is_not_reachable_the_word_rules_answer(route, monkeypatch):  # noqa: F811
-    # the last turn failed a minute ago: "go ahead" is read by the plan step's rules, and the plan starts
+async def test_while_opus_is_not_reachable_a_go_in_words_still_starts_nothing(route, monkeypatch):  # noqa: F811
+    # the last turn failed a minute ago: "go ahead" is read by the plan step's rules, which point at the card
+    plan_up()
     monkeypatch.setattr(EC, "owed", lambda sid: {"key": "k0", "status": "failed", "since": time.time() - 60})
-    await route.send("go ahead")
-    assert route.jobs == [SID] and route.asked == []
+    got = await route.send("go ahead")
+    assert route.jobs == [] and got.job_id is None and (await route.card())["can_approve"] is True
 
 
 async def test_on_a_session_that_is_not_the_engineers_nothing_changes(route, monkeypatch):  # noqa: F811
@@ -145,7 +106,4 @@ async def test_on_a_session_that_is_not_the_engineers_nothing_changes(route, mon
 def test_the_lead_prompt_says_every_message_comes_to_opus():
     from meshpipeline.engineer import ws_registry as WR
     WR.load_all()
-    text = WR.prompt_text("lead")
-    assert "pass their words as `said` to start_plan" in text
-    assert "Every typed message comes to you" in text
-    assert "start_plan" in {t["function"]["name"] for t in WR.tools("lead")}
+    assert "Every typed message comes to you" in WR.prompt_text("lead")

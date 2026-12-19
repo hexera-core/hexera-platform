@@ -26,6 +26,9 @@ a.ws-cr:hover{color:var(--text)}
 .ws-cr-part::after{content:"";display:inline-block;width:6px;height:6px;margin:0 0 2px 7px;border-right:1.4px solid currentColor;
   border-bottom:1.4px solid currentColor;transform:rotate(45deg);opacity:.6}
 .ws-cr-part:hover,.ws-cr-part[aria-expanded="true"]{background:var(--rf-fill-hover,var(--hover))}
+.ws-cr-part.is-plain{cursor:default}
+.ws-cr-part.is-plain::after{content:none}
+.ws-cr-part.is-plain:hover{background:none}
 .ws-cr-menu{position:absolute;top:calc(100% + 6px);left:58px;z-index:30;min-width:170px;padding:5px;border-radius:10px;
   display:flex;flex-direction:column;background:var(--rf-glass-panel,var(--surface-raised));
   backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
@@ -212,7 +215,8 @@ a.ws-cr:hover{color:var(--text)}
 .wsc-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
 /* ============================== the empty state's asks ============================== */
-.ws-empty{max-width:520px;margin:28px auto 0;text-align:left}
+/* (by its id: ws_studies.css has a .ws-empty of its own, whose padding moved these lines when it arrived) */
+#ws-empty{text-align:left;padding:0}
 .ws-empty-title{margin:0 0 10px;font:500 20px/1.25 var(--sans);letter-spacing:-.01em;color:var(--text)}
 .ws-empty-lead{margin:0 0 8px;color:var(--text-muted);font:400 13.5px/1.5 var(--sans)}
 .ws-empty-asks{list-style:none;margin:0;padding:0;display:grid;gap:6px}
@@ -299,9 +303,22 @@ a.ws-cr:hover{color:var(--text)}
   #app.wb.ws-app:not(.wb-collapsed):not(.intake):has(>#workbench.ws-on>.viewer canvas) #workbench>.ws-pane,#app.wb.ws-app.intake:not(.wb-collapsed):has(>#workbench.ws-on>.viewer canvas) #workbench>.ws-pane{margin-left:0;padding-left:var(--chat-w)}
 }
 
+/* ============================== NO PART YET (viewer/start_view.js) ============================== */
+/* the empty view lies where the part's will - the whole width, under the chat and the top row - so nothing moves when the
+   part takes its place; the chat is the page's own solid colour until then (Areen's rule, above) */
+@media(min-width:901px){
+  #app.wb.ws-app:not(.wb-collapsed):has(>#workbench>.start-view)>#workbench{grid-column:1/-1;grid-row:2/-1}
+  #app.wb.ws-app:has(>#workbench>.start-view)>#upload-bar{z-index:2}
+  #app.wb.ws-app:has(>#workbench>.start-view)>:is(#stage,#input-bar){position:relative;z-index:2;border-right:0;
+    background:var(--background);box-shadow:inset -1px 0 0 var(--border)}
+  #app.wb.ws-app:not(.wb-collapsed)>#workbench>.start-view{padding-left:calc(var(--chat-w) + 24px)}
+  #app.wb.ws-app:not(.wb-collapsed) #workbench:has(>.start-view)>.ws-top{left:52px}
+  .shell--hidden #app.wb.ws-app #workbench:has(>.start-view)>.ws-top{left:84px}
+}
+
 /* ============================== a replaced card offers nothing to press (the one-card rule, pkg 05) =================== */
 /* (02 gives it its grey look in ws_chat.css; buttons a package adds to it after it is drawn go too) */
-#cc [data-card-state="replaced"] :is(button,[data-button],.ws-proceed,a.ws-link){display:none!important}
+#cc [data-card-state="replaced"] :is(button,[data-button],a.ws-link){display:none!important}
 /* (redrawn in its place, it does not rise in as a new card: it is greyed at once - the rise ran its opacity up to 1
    over 02's .55 for a third of a second) */
 #cc .im-card[data-card-state="replaced"]{animation:none!important}

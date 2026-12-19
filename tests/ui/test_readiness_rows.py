@@ -44,7 +44,7 @@ def test_k7_the_engine_shown_is_the_one_the_server_reported_and_survives_rerende
 
 def test_k12_the_primary_controls_are_keyboard_operable_and_named(live):
     named = live.evaluate("""(() => {
-      const ids = ['step-file-input', 'upload-btn', 'chat-input', 'send-btn'];
+      const ids = ['step-file-input', 'start-browse', 'chat-input', 'send-btn'];
       const out = {};
       for (const id of ids) {
         const el = document.getElementById(id);
@@ -55,14 +55,14 @@ def test_k12_the_primary_controls_are_keyboard_operable_and_named(live):
       }
       return out;
     })()""")
-    for control in ("upload-btn", "chat-input", "send-btn"):
+    for control in ("start-browse", "chat-input", "send-btn"):
         assert named[control] is not None, f"{control} is missing from the page"
         assert named[control]["name"], f"{control} has no accessible name"
     assert named["step-file-input"]["name"], "the file input has no accessible name"
 
     # focus reaches the upload control and is not trapped: focus moves on, and lands somewhere real
     walk = live.evaluate("""(() => {
-      const btn = document.getElementById('upload-btn');
+      const btn = document.getElementById('start-browse');
       btn.focus();
       const started = document.activeElement === btn;
       const style = getComputedStyle(btn);
@@ -82,13 +82,13 @@ def test_k12_the_primary_controls_are_keyboard_operable_and_named(live):
                    && el.tabIndex >= 0)
         .map(el => el.id || el.tagName.toLowerCase());
     })()""")
-    assert "upload-btn" in order, f"the upload control is not reachable by keyboard: {order}"
-    assert order.index("upload-btn") < len(order) - 0, "focus order is empty after upload"
+    assert "start-browse" in order, f"the upload control is not reachable by keyboard: {order}"
+    assert order.index("start-browse") < len(order) - 0, "focus order is empty after upload"
     assert not any(o == "" for o in order), f"an unnamed element sits in the tab order: {order}"
 
     # keyboard ACTIVATION: Enter on the focused control must fire its handler
     fired = live.evaluate("""(() => {
-      const btn = document.getElementById('upload-btn');
+      const btn = document.getElementById('start-browse');
       let seen = false;
       const h = () => { seen = true; };
       btn.addEventListener('click', h, {once: true});
@@ -109,7 +109,7 @@ def test_k13_the_primary_workflow_survives_a_narrow_viewport(live):
     try:
         live.settle()
         boxes = live.evaluate("""(() => {
-          const ids = ['upload-btn', 'chat-input', 'send-btn', 'stage'];
+          const ids = ['start-browse', 'chat-input', 'send-btn', 'stage'];
           const out = {};
           for (const id of ids) {
             const el = document.getElementById(id);
@@ -125,7 +125,7 @@ def test_k13_the_primary_workflow_survives_a_narrow_viewport(live):
           return out;
         })()""")
         doc = boxes.pop("__doc")
-        for cid in ("upload-btn", "chat-input", "send-btn"):
+        for cid in ("start-browse", "chat-input", "send-btn"):
             b = boxes[cid]
             assert b is not None, f"{cid} vanished at {NARROW_W}px"
             assert b["display"] != "none" and b["visibility"] != "hidden", f"{cid} is hidden"
@@ -158,12 +158,10 @@ def test_k14_capability_copy_comes_from_the_server_not_a_hardcoded_list(live):
 
     rendered = live.evaluate("""(async () => {
       const F = await import('/static/js/shell/intake_formats.js');
-      const S = await import('/static/js/render/stage.js');
-      const Stage = S.default || S.Stage || S;
-      Stage.mount();
+      const S = await import('/static/js/viewer/start_view.js');
       const intake = await F.loadIntakeFormats();
-      Stage.setSupportedCopy(F.supportedCopy(intake));
-      return document.getElementById('empty-formats').textContent;
+      S.startFormats(F.supportedCopy(intake));
+      return document.getElementById('start-formats').textContent;
     })()""")
     for suffix in (".stl", ".step", ".iges", ".vtp"):
         assert suffix in rendered, f"{suffix} is accepted by the server but absent from the copy"
@@ -171,11 +169,10 @@ def test_k14_capability_copy_comes_from_the_server_not_a_hardcoded_list(live):
     # a DIFFERENT capability response must change the copy - proving it is derived, not fixed
     changed = live.evaluate("""(async () => {
       const F = await import('/static/js/shell/intake_formats.js');
-      const S = await import('/static/js/render/stage.js');
-      const Stage = S.default || S.Stage || S;
-      Stage.setSupportedCopy(F.supportedCopy(
+      const S = await import('/static/js/viewer/start_view.js');
+      S.startFormats(F.supportedCopy(
         {formats: [{suffixes: ['.only-this']}], accept: '.only-this'}));
-      return document.getElementById('empty-formats').textContent;
+      return document.getElementById('start-formats').textContent;
     })()""")
     assert ".only-this" in changed and ".stl" not in changed, \
         f"the copy did not follow the capability response: {changed!r}"
@@ -210,11 +207,11 @@ def test_k14_a_native_cad_file_can_be_picked_and_is_told_how_to_export_a_step(li
       document.body.dispatchEvent(new DragEvent('drop',
         {dataTransfer: dt, bubbles: true, cancelable: true}));
       await new Promise(r => setTimeout(r, 7500));    // past the fade an ordinary notice has
-      const n = document.getElementById('notice');
+      const n = document.querySelector('.start-view .stv-err');
       return {accept: document.getElementById('step-file-input').getAttribute('accept'),
               expected: served.native_cad['.sldprt'],
-              shown: n.querySelector('.nt-msg') ? n.querySelector('.nt-msg').textContent : '',
-              visible: n.className.includes('show')};
+              shown: n.textContent,
+              visible: n.getBoundingClientRect().height > 0};
     })()""")
     assert ".sldprt" in seen["accept"].split(",") and ".step" in seen["accept"].split(","), seen
     assert seen["expected"].startswith("Hexera can't open SolidWorks files"), seen
@@ -231,7 +228,7 @@ def test_k14_a_native_cad_file_can_be_picked_and_is_told_how_to_export_a_step(li
 
 def test_tab_order_follows_the_visible_workflow(live):
     order = live.evaluate("""(() => {
-      const wanted = ['upload-btn', 'chat-input', 'send-btn'];
+      const wanted = ['chat-input', 'send-btn'];
       const focusable = [...document.querySelectorAll(
         'a[href], button, input, textarea, select, [tabindex]:not([tabindex="-1"])')]
         .filter(el => !el.disabled && el.offsetParent !== null);
@@ -247,21 +244,20 @@ def test_tab_order_follows_the_visible_workflow(live):
 
 
 def test_no_action_is_offered_before_its_prerequisite(live):
-    # THE GATE, at boot: there is no geometry yet, so the composer and send control are disabled
-    # while the upload control is not. This is the "no action before its prerequisite" contract, and
-    # it is why a keyboard test must enable the composer before trying to type into it.
+    # AT BOOT there is no geometry yet: the way to add one is live, the box takes words (they wait for the part,
+    # test_start_page: it is never locked), and Send has nothing to send until there are some.
     state = live.evaluate("""(() => {
       const out = {};
-      for (const id of ['chat-input', 'send-btn', 'upload-btn']) {
+      for (const id of ['chat-input', 'send-btn', 'start-browse']) {
         const el = document.getElementById(id);
         out[id] = el ? {disabled: !!el.disabled, hidden: el.offsetParent === null} : null;
       }
       return out;
     })()""")
-    assert state["chat-input"]["disabled"], "the composer accepts input before any geometry exists"
-    assert state["send-btn"]["disabled"], "the send control is live before any geometry exists"
-    assert not state["upload-btn"]["disabled"], "the upload control is gated on nothing and must be live"
-    assert not state["upload-btn"]["hidden"], "the upload control is not visible at boot"
+    assert not state["chat-input"]["disabled"], "the box is locked before there is a part"
+    assert state["send-btn"]["disabled"], "the send control is live with nothing to send"
+    assert not state["start-browse"]["disabled"], "the upload control is gated on nothing and must be live"
+    assert not state["start-browse"]["hidden"], "the upload control is not visible at boot"
 
 
 def test_a_keyboard_alone_can_type_and_send_once_the_composer_is_enabled(live):
@@ -303,7 +299,7 @@ def test_focus_survives_a_rerender_of_the_stage(live):
     # <body> is the failure this guards: the next Tab restarts from the top of the page. The upload
     # control is used because it is the one primary control enabled at boot.
     landed = live.evaluate("""(() => {
-      const btn = document.getElementById('upload-btn');
+      const btn = document.getElementById('start-browse');
       btn.focus();
       const stage = document.getElementById('stage');
       if (stage) stage.appendChild(document.createElement('div'));   // a real DOM mutation

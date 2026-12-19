@@ -240,7 +240,7 @@ def test_the_question_as_typed_is_answered_from_the_facts_through_the_route(monk
     monkeypatch.setattr(RW, "part_facts", lambda _sid: {})
     rec, sel = _approval(msg_count=1)
     resp, calls, repo = _route(ASKED, rec, sel)
-    assert calls == {"intake": 0, "dispatch": 0} and kept == []
+    assert calls == {"intake": 0} and kept == []
     assert resp.reply == "Roughly 4.1 mm over most of it; the 6 faces you picked get about half that."
     assert resp.awaiting_confirmation is True and PT.NOT_READ not in resp.reply
     assert asked and asked[0][0]["content"] == RW.compose_system()

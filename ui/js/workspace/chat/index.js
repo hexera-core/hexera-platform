@@ -1,13 +1,14 @@
 // Responsibility: Package 02's share of the chat (spec F2), in the reference chat's shape: the build and step cards,
 // the viewer card for what Opus showed, the step lines each Opus reply keeps, the question card with its answer, the
 // "About #N" line on the message a context went with, plain messages (no "Hexera" / "You" name above them), Stop /
-// Send now / Send while Opus works, Opus's reply as it is written (live.js), and a card a newer one replaced, greyed
-// where it stood (replaced.js).
+// Send now / Send while Opus works, Opus's reply as it is written (live.js), and the one slot right above the chat box:
+// the part being read, the one thing missing, and the one live card that waits for the user's Proceed, with its record
+// in the conversation once approved (live_card.js).
 // Boundaries: it plugs in only through workspace/registry.js and api/workspace.js (no fetch of its own); markup comes
 // from fact_card.js and step_lines.js, the buttons from controls.js. Loaded by workspace/plugins.js.
 
 import {
-  chat, css, currentPart, emitPush, getContext, onChoice, onHistoryMessage, onPush, openWindow, registerCard,
+  chat, css, currentPart, drawCard, emitPush, getContext, onChoice, onHistoryMessage, onPush, openWindow, registerCard,
 } from "../registry.js";
 import * as workspaceApi from "../../api/workspace.js";
 import { renderFactCard } from "./fact_card.js";
@@ -15,7 +16,7 @@ import { plotFacts, renderViewCard } from "./view_card.js";
 import { aboutHtml, answeredHtml, drawSteps } from "./step_lines.js";
 import { mountControls } from "./controls.js";
 import { noteMessage, watchLive } from "./live.js";
-import { onReplacedInMessage, onReplacedPush } from "./replaced.js";
+import { createLiveCard, drawRecord, recordOf } from "./live_card.js";
 
 css("ws_chat.css");
 
@@ -27,6 +28,58 @@ const factCard = {
 };
 registerCard("build", factCard);
 registerCard("step", factCard);
+
+/* ------------------------------------------------------------------ the one slot above the chat box */
+/* ONE THING AT A TIME right above the chat box (live_card.js): the part being read, the one thing missing, or the plan
+   that waits for the user. Its Proceed is the only thing that starts anything: the press goes with the card's id and
+   revision (shell/composer.pressCard), and the server says whether that is still the card; a press or a repair pick
+   that did not take says why on the card itself. */
+const PROCEED = "Proceed";
+const live = createLiveCard(() => document.getElementById("input-bar"), {
+  press: async () => { let why = ""; await chat.press({}, (line) => { why = line; }); return why; },
+  repair: (card, choice) => chat.repair(choice),
+});
+/* a press stored as the word "Proceed" after its card (an older conversation): the record says it, so it is not shown */
+function hideProceed(list) {
+  for (const el of list.querySelectorAll(":scope > .im.user:not(.lc-said)")) {
+    const said = el.querySelector(".bub"), by = el.previousElementSibling;
+    if (said && by && said.textContent.trim() === PROCEED && by.dataset.cardState === "approved") el.classList.add("lc-said");
+  }
+}
+const LINKS = {
+  family: (card) => ({ text: "Show the study", open: () => openWindow("study", { study: card.ref }) }),
+  version: (card) => ({ text: "Open in Versions", open: () => openWindow("versions", { version: card.ref }) }),
+};
+const record = { render: (el, card) => drawRecord(el, card, { link: (c) => (c.ref != null && LINKS[c.kind] ? LINKS[c.kind](c) : null) }) };
+for (const kind of ["plan", "family", "version", "change"]) registerCard(kind, record);      // (a study's: studies/install.js)
+
+/* the record of what was approved, where the conversation is now: once, however often it is said */
+function keepRecord(card) {
+  const list = document.getElementById("cc");
+  if (!list || !card || recordOf(card)) return;
+  const el = document.createElement("div");
+  el.className = "im assistant im-card";
+  el.dataset.cardKind = String(card.kind || "");
+  if (card.ref != null) el.dataset.cardRef = String(card.ref);
+  list.appendChild(el);
+  drawCard(el, { ...card, state: "approved" });
+  el.scrollIntoView({ block: "nearest" });
+}
+/* the part's card and reading as the composer last had them (composer.noteCard: every answer, the card read, the
+   upload). One that waited here and is approved now goes into the conversation as the record, and the slot is empty
+   until there is a new plan; an approved one read on a reload is in the conversation already, from the history */
+function slot(msg) {
+  if (!msg || !("card" in msg)) return;
+  const card = msg.card || null, was = live.card();
+  if (card && card.state === "approved") {
+    if (was && was.id === card.id) keepRecord(card);
+    live.show({ ...msg, card: null });
+  } else live.show(msg);
+}
+onPush("live_card", slot);
+chat.onTurnState((state) => live.turn(state));
+// (this package loads after the page has opened a part: the slot starts from what the composer holds)
+if (typeof chat.card === "function") slot(chat.card());
 
 /* ------------------------------------------------------------------ the message's own extras */
 /* the user's message right above an Opus message (cards and queued lines between are passed over) */
@@ -70,10 +123,6 @@ function viewEl(show) {
   });
   return c;
 }
-
-/* ONE CARD WAITS: an older card pushed again as "replaced" greys where it stood (the page has drawn the push at the
-   foot of the chat by now: main.js listens first) */
-onPush("card", (msg) => { if (msg && msg.card && msg.card.state === "replaced") onReplacedPush(msg.card); });
 
 onPush("view", (msg) => {
   const show = msg && msg.show;
@@ -133,8 +182,6 @@ onHistoryMessage((msg, el) => {
   drawSteps(el, msg.steps);
   if (msg.views) drawViews(el, msg.views);
   if (msg.about) drawAbout(userAbove(el), msg.about);
-  // (after the page has drawn the message's cards: a replaced one greys the card it names, where that stood)
-  queueMicrotask(() => onReplacedInMessage(msg, el));
   // (after the page has drawn the message's cards and its answer: the same task, before anything is painted)
   queueMicrotask(() => arrange(el));
 });
@@ -178,8 +225,9 @@ function markNames(root) {
 function watchNames() {
   const list = document.getElementById("cc");
   if (!list) return false;
-  markNames(list);
-  new MutationObserver(() => markNames(list)).observe(list, { childList: true });
+  const look = () => { markNames(list); hideProceed(list); };
+  look();
+  new MutationObserver(look).observe(list, { childList: true });
   return true;
 }
 

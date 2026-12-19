@@ -5,7 +5,6 @@
 # Boundaries: pure over data (notes, readings and views as dicts); no model, no database, no worker.
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 
 from meshpipeline.agents.intake import message as M
@@ -107,21 +106,19 @@ def _locked(notes, *, users_then):
                            intake_gate={"approval": {"proposal_msg_count": users_then}})
 
 
-def test_a_yes_on_the_first_answer_alone_starts_the_run_at_once():
+def test_a_press_on_the_first_answer_alone_waits_for_no_reading():
     """3 Dec (R-18): "Reading your notes first, then I'll start the run." on a run with no notes, and a second
     Proceed in the conversation."""
     first = UN.make("mesh this bracket for stress", source=UN.SOURCE_CHAT, turn=1)
     assert not M.typed_at_plan(_locked([first], users_then=1))
-    assert asyncio.run(M.notes_unread(SimpleNamespace(content="Proceed"), _locked([first], users_then=1))) is False
 
 
-def test_a_requirement_typed_once_the_plan_stood_still_holds_the_yes():
+def test_a_requirement_typed_once_the_plan_stood_is_read_before_the_run():
     first = UN.make("mesh this bracket for stress", source=UN.SOURCE_CHAT, turn=1)
     later = UN.make("1 mm on the bore", source=UN.SOURCE_CHAT, turn=2)
     assert M.typed_at_plan(_locked([first, later], users_then=1))
     box = UN.make("finer at the fillets", source=UN.SOURCE_CONSOLE, turn=1)
     assert M.typed_at_plan(_locked([first, box], users_then=1))
-    assert "notes first" not in M.READING_FIRST_REPLY
 
 
 # CHAT-new6 / CHAT-new7 and the wider sweep: no line says what did not happen
