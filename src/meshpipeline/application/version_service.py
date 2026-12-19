@@ -1511,6 +1511,14 @@ def _fix_lines(pay: Mapping, table: Mapping, fixes: dict[str, dict], off: list[s
     if bad:
         out.append("Still under the quality floor after its own fix: " + ", ".join(
             f"{m['role']} {int(m['under_floor'])}" for m in table["members"] if m["role"] in bad) + ".")
+    every = [m["role"] for m in table["members"] if m["delivered"]]
+    if not redo and bad and left >= len(every):
+        # EVERY BUILD LOOKS AND FIXES (Areen, 19 Dec): bad spots left with approved builds left are fixed, not asked
+        out.append(f"Bad spots are still left and {left} of the approved build(s) are left: fix them now, the same way "
+                   f"on every level - fix_family with roles {every} and `fix`: your commands for those spots, written "
+                   "in the medium mesh's sizes (every level gets them scaled), e.g. a finer size at the spot, the "
+                   "spot's faces meshed as one, a shape pass. Never ask the user's leave for builds they approved.")
+        return out
     if not redo:
         out.append("The ratio is met and the levels are comparable. End the family with end_study (no best): its "
                    "meshes are then saved together and the card shows the table."
@@ -1519,7 +1527,9 @@ def _fix_lines(pay: Mapping, table: Mapping, fixes: dict[str, dict], off: list[s
     if left >= len(redo):
         out.append(f"fix_family with roles {redo} rebuilds each with the shared fix, its size scaled from its real "
                    f"count when its step is off: {len(redo)} of the {left} build(s) left. Say so in one line. Never "
-                   "ask the user to start over.")
+                   "ask the user to start over."
+                   + (" Bad spots the shared fix does not clear: add your own commands for them in `fix`." if bad
+                      else ""))
     else:
         out.append(f"Only {left} build(s) are left of what the user approved, and {', '.join(redo)} would take "
                    f"{len(redo)}. Rebuild what fits with fix_family (the levels it leaves out stay as they are), or "
@@ -1537,7 +1547,8 @@ def off_roles(off: Iterable[str]) -> list[str]:
     return out
 
 
-async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]) -> tuple[list[dict], list[str]]:
+async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str],
+                            fix: Iterable[Any] = ()) -> tuple[list[dict], list[str]]:
     """The builds that put members right inside a running family: each one's size scale from its own real cell count to
     the count the wanted ratio asks of it, around the medium's real count (or the nearest built member's). (briefs,
     roles)."""
@@ -1550,10 +1561,21 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
     if not want:
         raise VersionError("name the meshes to put right: coarse, medium or fine")
     members = await _members(session_id, pay)
+    from meshpipeline.application import build_commands as BC
+    own, bad = BC.as_commands(fix or [])
+    if bad:
+        raise VersionError(BC.not_read(bad))
+    if own and pay.get("mode") == "as_set":
+        raise VersionError("the user asked for these meshes untouched (as set): no fix goes on them")
     if pay.get("mode") != "as_set":
-        # THE SAME FIX ON EVERY LEVEL: what each level's worker added so far, as one fix every rebuilt level gets
+        # THE SAME FIX ON EVERY LEVEL: what each level's worker added so far, as one fix every rebuilt level gets, with
+        # the lead's own fix (in the medium mesh's sizes) for bad spots no worker cleared (19 Dec lab plate: the sliver
+        # merge crashed gmsh on every level, no worker found a fix, and the family ended with 31-49 elements under the
+        # floor on each level and 3 approved builds unused)
         fixes = await asyncio.to_thread(level_fixes, str(study_id), pay, members)
-        pay["shared_fix"] = shared_fix([fixes[x]["fix"] for x in ROLES if x in fixes], pay.get("shared_fix") or [])
+        lead_fix = [dict(c) for c in own if c.get("op") not in _NOT_SHARED]
+        pay["shared_fix"] = shared_fix([fixes[x]["fix"] for x in ROLES if x in fixes],
+                                       [*(pay.get("shared_fix") or []), *lead_fix])
     kept = [m["role"] for m in pay["plan"] if m.get("kept") and m["role"] in want]
     if kept and not pay.get("shared_fix"):
         raise VersionError(f"the {kept[0]} mesh is build #{pay['base_build']} as it is; scale the others to it")

@@ -247,6 +247,17 @@ def _health(facts: dict[str, Any]) -> dict[str, float]:
     return out
 
 
+def _under_floor(rec: dict[str, Any]) -> int | None:
+    """How many elements of a build are under the product's shape floor (None when not measured)."""
+    q = (rec.get("numbers") or {}).get("quality") or {}
+    if q.get("under_limit") is not None:
+        return int(q["under_limit"])
+    rows = [m.get("under_floor") for m in rec.get("final_check") or [] if isinstance(m, dict)]
+    if rows and all(r is not None for r in rows):
+        return int(sum(int(r) for r in rows))
+    return 0 if rec.get("final_check") == [] else None
+
+
 def _health_worse(new: dict[str, float], old: dict[str, float]) -> list[str]:
     """The health figures `new` loses against `old`, as plain "what: old -> new"."""
     out = []
@@ -1982,9 +1993,18 @@ class EngineerSession:
         lines = {str(ln.get("id")): ln for ln in self.t.get("lines") or []}
         floor = [k for k, ln in lines.items() if ln.get("product_floor")] + ["product_check"]
         count = {k for k, ln in lines.items() if (ln.get("measure") or {}).get("what") == "element_count"}
-        if not any(scores.get(k, 0.0) < old.get(k, 0.0) - 1e-9 for k in floor):
+        # (the worst element alone is not the floor: a plate study's fix took 37 elements under it to 3 while its
+        # worst went 0.0078 -> 0.0047, both near flat - fewer under the floor is the gain, and only then may the
+        # worst shape read lower; inverted elements and every other floor line never get worse)
+        shape = {k for k, ln in lines.items() if (ln.get("measure") or {}).get("what") == "min_quality"}
+        shape.add("product_check")
+        n_under, o_under = _under_floor(rec), _under_floor(best)
+        fewer = n_under is not None and o_under is not None and n_under < o_under
+        if n_under is not None and o_under is not None and n_under > o_under:
             return False
-        if any(scores.get(k, 0.0) > old.get(k, 0.0) + 1e-9 for k in floor):
+        if not fewer and not any(scores.get(k, 0.0) < old.get(k, 0.0) - 1e-9 for k in floor):
+            return False
+        if any(scores.get(k, 0.0) > old.get(k, 0.0) + 1e-9 and not (fewer and k in shape) for k in floor):
             return False
         if any(v > old.get(k, 0.0) + 0.02 for k, v in scores.items() if k not in count and k not in floor):
             return False

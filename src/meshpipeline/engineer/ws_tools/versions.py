@@ -83,6 +83,9 @@ FIX_FAMILY = _tool(
     "approved (the builds the card said), so it needs no new card. Never ask the user to start over.",
     {"study": {"type": "string", "description": "the family's study id; left out, this part's open family"},
      "roles": {"type": "array", "items": {"type": "string", "enum": list(VS.ROLES)}},
+     "fix": {"type": "array", "items": BC.ITEM,
+             "description": "your own commands for bad spots no level's fix cleared, written in the medium mesh's "
+                            "sizes: they join the shared fix and every level gets them scaled"},
      "why": {"type": "string", "description": "one line the user reads on the round"}},
     ["roles", "why"])
 
@@ -205,7 +208,7 @@ async def fix_family(session: Any, args: dict) -> dict:
     sid = str(session.session_id)
     try:
         study = await asyncio.to_thread(LEAD.current_study, sid, args.get("study") or None, kind="family")
-        briefs, roles = await VS.family_fix_briefs(sid, study["id"], args.get("roles") or [])
+        briefs, roles = await VS.family_fix_briefs(sid, study["id"], args.get("roles") or [], args.get("fix") or [])
         got = await asyncio.to_thread(LEAD.start_round, session, study, briefs, str(args.get("why") or ""))
         await VS.family_fix_started(sid, study["id"], roles, got["builds"])
     except (VS.VersionError, LEAD.Refused) as e:

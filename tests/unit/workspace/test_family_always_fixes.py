@@ -437,7 +437,7 @@ def _keeper(role="worker", mode="fix"):
              {"id": "A3", "says": "grading", "kind": "needed", "measure": {"what": "growth", "stat": "max"}},
              {"id": "floor", "says": "scaled Jacobian at least 0.1", "measure": {"what": "min_quality"},
               "at_least": 0.1, "kind": "quality", "product_floor": True}]
-    first = {"numbers": {"elements": 11_898}, "health": {"inverted": 0.0}}
+    first = {"numbers": {"elements": 11_898, "quality": {"under_limit": 38}}, "health": {"inverted": 0.0}}
     k = SimpleNamespace(role=role, brief={"mode": mode}, s={"builds": {"b1": first}},
                         t={"best": "b1", "lines": lines,
                            "best_scores": {"A1": 0.354, "A3": 0.111, "floor": 0.9727, "product_check": 0.9727}})
@@ -456,14 +456,25 @@ def test_a_workers_fix_of_its_bad_spots_is_kept_though_its_count_grew(role, mode
     """Lab block 19 Dec: the fine level's fix took 38 elements under the floor to 22 and its worst shape 0.003 -> 0.030;
     its count line (from the brief's ceiling, already missed) grew, so the first try was delivered."""
     k, keep = _keeper(role, mode)
-    rec = {"numbers": {"elements": cells}, "health": {"inverted": 0.0}}
+    rec = {"numbers": {"elements": cells, "quality": {"under_limit": 22}}, "health": {"inverted": 0.0}}
     got = keep(rec, {"A1": 0.429, "A3": 0.0, "floor": 0.698, "product_check": 0.698})
     assert got is kept and (k.t["best"] == "b3") is kept
 
 
+def test_fewer_elements_under_the_floor_is_the_gain_though_the_worst_reads_lower():
+    """Plate study 19 Dec: a fix took 37 elements under the floor to 3 while its worst went 0.0078 -> 0.0047."""
+    k, keep = _keeper()
+    rec = {"numbers": {"elements": 12_000, "quality": {"under_limit": 3}}, "health": {"inverted": 0.0}}
+    assert keep(rec, {"A1": 0.36, "A3": 0.111, "floor": 0.9953, "product_check": 0.9953}) is True
+    k, keep = _keeper()
+    more = {"numbers": {"elements": 12_000, "quality": {"under_limit": 40}}, "health": {"inverted": 0.0}}
+    assert k._worker_fix_gains(more, {"A1": 0.36, "A3": 0.111, "floor": 0.5, "product_check": 0.5}) is False, \
+        "more under the floor is never a worker fix gain"
+
+
 def test_a_workers_fix_that_loses_elsewhere_is_not_kept():
     k, keep = _keeper()
-    rec = {"numbers": {"elements": 12_562}, "health": {"inverted": 0.0}}
+    rec = {"numbers": {"elements": 12_562, "quality": {"under_limit": 38}}, "health": {"inverted": 0.0}}
     assert keep(rec, {"A1": 0.429, "A3": 0.5, "floor": 0.698, "product_check": 0.698}) is False
     assert keep(rec, {"A1": 0.354, "A3": 0.111, "floor": 0.9727, "product_check": 0.9727}) is False   # no gain
 
@@ -487,3 +498,27 @@ def test_the_lead_is_told_when_a_rounds_builds_came_out_the_same_mesh():
     got = LEAD.same_mesh_words([b(1, 6.0), b(2, 9.0, 2_065, 3.012), b(3, 12.0, 2_064, 3.012), b(4, 2.0, 9_000, 1.8)])
     assert len(got) == 1 and "#2, #3" in got[0] and "9, 12 mm" in got[0] and "auto_refinement" in got[0]
     assert LEAD.same_mesh_words([b(1, 6.0, 411, 5.4), b(2, 9.0, 283, 6.3)]) == []
+
+
+async def test_bad_spots_no_worker_cleared_are_fixed_by_the_lead_never_ended_with_builds_left(env):
+    """Lab plate 19 Dec: the sliver merge crashed gmsh on every level, no worker found a fix, and the family was told
+    to end - it ended with 31-49 elements under the floor on each level and 3 approved builds unused."""
+    got = await VS.propose_family(SID, ratio=1.3, commands=PLAN, name="Plate", cells=3_000)
+    b = (await VS.start_family(SID, got["study"]))["builds"]
+    for role, cells, under in (("coarse", 1_400, 31), ("medium", 3_000, 37), ("fine", 6_600, 49)):
+        _deliver(env, got["study"], b[role], [], cells=cells, under=under, worst=0.006)
+    said = await VS.family_facts(got["study"])
+    assert "End the family" not in said and "fix_family with roles ['coarse', 'medium', 'fine'] and `fix`" in said
+    assert "Never ask the user's leave" in said
+    sliver = {"tool": "set_mesh_faces_as_one", "faces": ["F6", "F3"]}           # (a tool call is read too)
+    briefs, roles = await VS.family_fix_briefs(SID, got["study"], ["coarse", "medium", "fine"],
+                                               [sliver, _local(0.5), {"op": "engine", "engine": "netgen"}])
+    assert roles == ["coarse", "medium", "fine"]
+    for brief, scale in zip(briefs, (1.3, 1.0, 1 / 1.3), strict=True):
+        ops = [c["op"] for c in brief["commands"]]
+        assert "mesh_faces_as_one" in ops, "the lead's fix goes on every level"
+        local = next(c for c in brief["commands"] if c["op"] == "size" and c["where"] == ["F12"])
+        assert local["size_mm"] == pytest.approx(0.5 * scale, rel=0.05), "in the medium's sizes, scaled per level"
+        assert not any(c["op"] == "engine" and c.get("engine") == "netgen" for c in brief["commands"])
+    with pytest.raises(VS.VersionError, match="could not be read"):
+        await VS.family_fix_briefs(SID, got["study"], ["fine"], [{"faces": ["F6"]}])
