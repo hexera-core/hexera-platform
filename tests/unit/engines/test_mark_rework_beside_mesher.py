@@ -118,7 +118,8 @@ def test_a_partly_possible_change_says_the_part_it_cannot_make():
                        cannot=[{"mark": 1, "asked": "a thinner first layer"}])
     said = CR.plain_reply(f)
     assert "can't make a thinner first layer at one spot, so the new run won't do that part" in said
-    assert "mark 1" not in said and "Starting a new run" in said
+    assert "mark 1" not in said
+    assert said.endswith(CR.ON_THE_CARD + ".") and "Starting a new run" not in said     # (only the card's Proceed starts it)
 
 
 def test_the_model_reply_is_held_to_it():

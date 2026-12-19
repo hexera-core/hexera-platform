@@ -179,11 +179,14 @@ def test_the_plain_reply_promises_the_rest_only_when_local():
 
 def test_a_model_reply_promising_the_rest_is_refused_unless_local():
     where = _facts(False)["message"]["faces_picked"][0]
-    promise = f"Finer mesh on {where} only; the rest stays as it is. Starting a new run now."
-    hedge = f"Finer mesh on {where} only; the rest should stay as it is, and I'll tell you if it moved. Starting a new run."
+    # (one card, 18 Dec: only the card's Proceed starts the run, so every reply sends the user there)
+    promise = f"Finer mesh on {where} only; the rest stays as it is. {CR.ON_THE_CARD}."
+    hedge = f"Finer mesh on {where} only; the rest should stay as it is, and I'll tell you if it moved. {CR.ON_THE_CARD}."
     assert CHR.check(promise, _facts(False)) == "promises the rest stays as it is when the whole part is meshed again"
     assert CHR.check(promise, _facts(True)) == ""
     assert CHR.check(hedge, _facts(False)) == ""
+    # a reply that says a run starts by itself, with no word of the card's Proceed, is refused first
+    assert CHR.check(f"Finer mesh on {where} only. Starting a new run now.", _facts(True)) == "the card's Proceed not said"
     assert "local_only" in CHR.compose_system()
 
 
