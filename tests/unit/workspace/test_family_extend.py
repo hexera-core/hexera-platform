@@ -84,7 +84,8 @@ async def _finished_family(env):
 
 async def test_one_more_mesh_goes_on_one_card_that_adds_to_the_same_family(env):
     study, started = await _finished_family(env)
-    assert SS.get_study(study).status == "ended" and SS.get_study(study).budget.builds == 5
+    budget = SS.get_study(study).budget.builds
+    assert SS.get_study(study).status == "ended" and budget == 3 + VS.FAMILY_FIXES
 
     got = await VS.propose_extension(SID, study, members=[{"size_mm": 1.8}])
     card = got["card"]
@@ -99,7 +100,7 @@ async def test_one_more_mesh_goes_on_one_card_that_adds_to_the_same_family(env):
 
     pressed = await VS.start_family(SID, study)
     st = SS.get_study(study)
-    assert st.status == "running" and st.budget.builds == 6, "the same study, its budget raised by the one asked"
+    assert st.status == "running" and st.budget.builds == budget + 1, "the same study, its budget raised by one"
     rounds = env.study_store.rounds(study)
     assert len(rounds) == 2 and len(rounds[1]["workers"]) == 1, "its next round, one build"
     brief = rounds[1]["workers"][0]["brief"]
@@ -129,10 +130,11 @@ async def test_a_scale_and_a_role_name_and_a_running_family(env):
     got = await VS.propose_family(SID, ratio=1.4, commands=PLAN, name="Bracket", cells=1_000_000)
     started = await VS.start_family(SID, got["study"])
     env.build(started["builds"]["coarse"], facts={**S.CAR_FACTS, "cells": 364_000}, files=S.CAR_FILES)
+    budget = SS.get_study(got["study"]).budget.builds
     out = await VS.propose_extension(SID, got["study"], members=[{"scale": 1 / 1.4 ** 2, "role": "Extra fine"}])
     assert [r[0] for r in out["card"]["rows"]][3] == "Extra fine"
     pressed = await VS.start_family(SID, got["study"])
-    assert SS.get_study(got["study"]).budget.builds == 6 and pressed["added"] == ["extra fine"]
+    assert SS.get_study(got["study"]).budget.builds == budget + 1 and pressed["added"] == ["extra fine"]
     brief = env.study_store.rounds(got["study"])[1]["workers"][0]["brief"]
     assert next(c["size_mm"] for c in brief["commands"] if c["op"] == "size") == pytest.approx(4 / 1.4 ** 2, rel=1e-4)
 
