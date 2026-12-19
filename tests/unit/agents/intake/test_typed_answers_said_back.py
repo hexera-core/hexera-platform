@@ -161,7 +161,7 @@ async def test_a_purpose_button_stays_the_stage_line(monkeypatch):
     world = await _run(monkeypatch, [("say", "mesh this please"), ("say", pm.DOMAIN_CHOICES[1][1])])
     # the vague words got the one question (nothing taken: nothing said back); the click got the stage line alone
     assert world.answers[0].reply == pm.DOMAIN_QUESTION
-    assert world.answers[-1].reply == un.without_lead(f"{pm.FEA_SOLID_HOLD}")      # the engineer's FEA solid
+    assert world.answers[-1].reply == un.without_lead(f"{gh.DRAWING_MARK} {pm.FEA_SOLID_HOLD}")      # the engineer's FEA solid
 
 
 @pytest.mark.asyncio
