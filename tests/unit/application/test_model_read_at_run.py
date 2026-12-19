@@ -95,11 +95,13 @@ def test_the_flow_card_stays_an_fea_card(kept):
     assert SPEC.read_now(_session("5 boundary layers"), use_model=False)["status"] == "ready"
 
 
-def test_the_chat_approval_marks_the_words_and_never_waits_on_a_reading(monkeypatch):
-    from meshpipeline.api.v1 import chat
+def test_the_cards_press_marks_the_words_and_never_waits_on_a_reading(monkeypatch):
+    from meshpipeline.agents.intake import message as msg
+    from meshpipeline.application import card_press as CP
 
     calls: list[str] = []
     monkeypatch.setattr(SPEC, "mark_for_run", lambda session, owner_id="": calls.append("mark") or "marked")
     monkeypatch.setattr(SPEC, "read_now", lambda *a, **k: calls.append("read") or {})
-    asyncio.run(chat._model_read_before_run(_session("go"), "u1"))
+    monkeypatch.setattr(msg, "typed_at_plan", lambda s: False)
+    asyncio.run(CP._read_notes_first(_session("go"), "u1"))
     assert calls == ["mark"]

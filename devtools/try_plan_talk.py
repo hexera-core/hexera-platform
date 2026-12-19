@@ -338,7 +338,7 @@ async def _live_part() -> tuple[int, int]:
             if want == "kept":
                 ok = out.status is M.MessageStatus.requirement and PT.ASK_LINE not in repo.said
             else:
-                ok = out.status in (M.MessageStatus.approve, M.MessageStatus.approval_deferred)
+                ok = out.status is M.MessageStatus.approval_deferred     # (words never start it: CHAT-card1)
             right += ok
             print(f"{'ok ' if ok else 'BAD'} {took:5.2f}s  {text!r:46} -> {out.status.value:20} shown: {shown!r}"
                   f"  (want {want})")

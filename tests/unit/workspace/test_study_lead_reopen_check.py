@@ -226,47 +226,20 @@ async def test_it_is_dropped_once_the_user_has_sent_another_message(monkeypatch)
 # ------------------------------------------------------------------------------------ the old plan and the cards
 async def test_the_old_plan_and_a_waiting_card_are_withdrawn(monkeypatch):
     world, opus = await _fea(monkeypatch, _reopens("cfd"))
-    CR._write(str(SID), {"kind": "version", "ref": "vp_1", "title": "Version \u00b7 Bracket v1.2", "at": 1.0,
-                         "state": CR.WAITING})
-    cards: list[dict] = []
-    monkeypatch.setattr(WR, "emit_card", lambda sid, card: cards.append(card))
+    CR.put_up(str(SID), "version", "vp_1", "Version \u00b7 Bracket v1.2")
+    old = await world.card()
     assert world.session.request_txt
     await world.say("actually it is CFD")
     got = await opus.poll()
-    assert [(c["kind"], c["state"]) for c in cards] == [("version", "replaced")]
-    assert CR.front(str(SID))["kind"] == "plan" and not CR.holds_plan(str(SID))
+    assert old.kind == "version" and await world.card() is None                # nothing is left to press
+    assert CR.front(str(SID))["state"] == CR.WITHDRAWN
     approval = world.session.intake_gate["approval"]
     assert approval["status"] == ap.INVALIDATED and approval[ap.PART_REOPENED] is True
     assert got["awaiting_confirmation"] is False and not got["brief"] and not world.session.request_txt
     # nothing offers the old plan again, whatever the record's flag says: not a second read, not a bare yes
-    assert not await msg.offer_plan_again(SID, session_repo=world.repo, db_factory=world.db)
     assert not EC.applies(world.session)
     await world.say("Proceed")
     assert world.dispatched is False
-
-
-async def test_no_start_and_reopening_in_one_turn(monkeypatch):
-    def both(s, text):
-        started = T.start_plan(s, {"said": text})
-        opened = T.reopen_part_check(s, {"said": text, "why": "x", "analysis": "cfd"})
-        return started, opened, T.start_plan(s, {"said": text})
-    world, opus = await _fea(monkeypatch, both)
-    await world.say("go, but as CFD")
-    started, opened, again = opus.said
-    assert started.get("starting") and opened.get("opens") and "withdrawn" in again["refused"]
-    got = await opus.poll()
-    assert got["restage"] is True and world.dispatched is False
-
-
-async def test_a_reload_while_a_run_goes_never_offers_its_plan_again(monkeypatch):
-    world, opus = await _fea(monkeypatch, reply="The plan stands.")
-    await world.say("why that size?")
-    await opus.poll()
-    gate = {**world.session.intake_gate, "approval": {**world.session.intake_gate["approval"],
-                                                      "status": ap.DISPATCHED, "job_id": "11"}}
-    world.session.intake_gate, world.session.job_id = gate, "11"
-    assert not await msg.offer_plan_again(SID, session_repo=world.repo, db_factory=world.db, again=False)
-    assert world.session.intake_gate["approval"]["status"] == ap.DISPATCHED
 
 
 # ------------------------------------------------------------------------------------------------ the reload
@@ -322,11 +295,11 @@ def test_each_of_the_other_words_has_a_tool_that_carries_it_out(tmp_path):
     WR.load_all()
     lead = {t["function"]["name"] for t in WR.tools("lead")}
     engine = {t["function"]["name"] for t in TOOLS.TOOLS} if hasattr(TOOLS, "TOOLS") else set()
-    assert {"reopen_part_check", "start_plan"} <= lead
+    assert "reopen_part_check" in lead and "start_plan" not in lead         # (nothing Opus has starts a plan)
     if engine:
         assert {"set_unit", "look_y_plus", "set_layers", "set_flow"} <= engine
     prompt = WR.prompt_text("lead")
-    for name in ("set_unit", "reopen_part_check", "look_y_plus", "set_layers", "set_flow", "start_plan"):
+    for name in ("set_unit", "reopen_part_check", "look_y_plus", "set_layers", "set_flow"):
         assert name in prompt, name
     # y+ with a named fluid and speed: the height set_layers takes; a fluid that is not air or water by its viscosity
     s = EngineerSession(tmp_path, purpose="cfd", routes={}, engineer=None, checker=None)

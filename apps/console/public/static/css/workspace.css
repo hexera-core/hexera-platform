@@ -318,7 +318,7 @@ a.ws-cr:hover{color:var(--text)}
 
 /* ============================== a replaced card offers nothing to press (the one-card rule, pkg 05) =================== */
 /* (02 gives it its grey look in ws_chat.css; buttons a package adds to it after it is drawn go too) */
-#cc [data-card-state="replaced"] :is(button,[data-button],.ws-proceed,a.ws-link){display:none!important}
+#cc [data-card-state="replaced"] :is(button,[data-button],a.ws-link){display:none!important}
 /* (redrawn in its place, it does not rise in as a new card: it is greyed at once - the rise ran its opacity up to 1
    over 02's .55 for a third of a second) */
 #cc .im-card[data-card-state="replaced"]{animation:none!important}

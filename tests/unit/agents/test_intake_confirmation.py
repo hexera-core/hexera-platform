@@ -138,7 +138,7 @@ def test_confirmation_block_shows_the_standing_requirements():
     assert "airfoil(wall)" in block
     assert "Far-field 20 chords" in block
     assert "submit_requirements" in block and "propose_engine_selection" in block
-    assert "THIS TURN DID NOT DISPATCH" in block   # the model cannot start a mesh
+    assert "THIS TURN STARTS NOTHING" in block and "Proceed button on the card" in block   # nor can any message
     assert "never claim it has started or will" in block
 
 

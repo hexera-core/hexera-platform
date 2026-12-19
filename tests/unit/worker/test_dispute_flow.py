@@ -373,11 +373,40 @@ def _client(monkeypatch, parent_job, quota_error: str = "", *, linked_session: b
     async def _capture(db, job_id, payload):
         dispatched.update(payload)
     monkeypatch.setattr(_ex, "dispatch", _capture)
+    _pressed_after(monkeypatch, sim, dispatched)
 
     app = FastAPI()
     from meshpipeline.api.v1.simulation import router
     app.include_router(router, prefix="/api/v1/simulation")
     return TestClient(app), dispatched, new_job
+
+
+def _pressed_after(monkeypatch, sim, dispatched):
+    """A CHANGE IS A CARD FIRST (Areen, 18 Dec): the request starts nothing and puts exactly what was sent on the part's
+    card; then, as its Proceed does, what the card holds is started. Every test here goes through both, so each one also
+    proves that sending alone dispatched nothing."""
+    from meshpipeline.api.schemas.job import DisputeIn
+    from meshpipeline.application import card_rule as CR
+    from meshpipeline.contracts import start_gate
+    real = sim.send_change
+
+    async def sent_then_pressed(job_id, body, **kw):
+        out = await real(job_id, body, **kw)
+        assert not dispatched and out.job_id is None, "a change started before its card's Proceed was pressed"
+        if out.kind not in ("change", "review"):
+            return out
+        card = CR.front(str(out.session_id))
+        assert card["kind"] == "change" and card["ref"] == str(job_id) and card["state"] == CR.WAITING
+        with start_gate.pressed(start_gate.CARD, session_id=str(out.session_id), card_id=card["id"],
+                                revision=card["revision"], kind="change", ref=card["ref"]):
+            done = await real(uuid_of(card["data"]["of_job"]), DisputeIn.model_validate(card["data"]["body"]),
+                              pressed=True, **kw)
+        return out.model_copy(update={"job_id": done.job_id})
+    monkeypatch.setattr(sim, "send_change", sent_then_pressed)
+
+
+def uuid_of(text):
+    return _uuid.UUID(str(text))
 
 
 def _succeeded_job():
@@ -489,7 +518,7 @@ def test_dispute_endpoint_accepts_comment_only_change_request(monkeypatch):
     assert "user_dispute" not in dispatched
     assert dispatched["user_notes"][-1]["text"] == "I want finer resolution in the wake region"
     # CHAT-new2: what happens, no "Noted." in front of it
-    assert r.json()["reply"].startswith("I've kept that as a requirement") and "new run" in r.json()["reply"]
+    assert r.json()["reply"].startswith("I've kept that as a requirement") and "press Proceed" in r.json()["reply"]
 
 
 def test_a_doubt_with_no_marks_is_still_a_review_of_the_same_mesh(monkeypatch):

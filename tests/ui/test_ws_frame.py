@@ -1045,10 +1045,10 @@ def test_a_reply_opus_was_writing_at_a_reload_still_arrives(page, base_url):
             page._send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": i})
 
 
-def test_a_replaced_card_is_redrawn_in_place_grey_with_nothing_to_press(page, base_url):
-    """The one-card rule (pkg 05, merged 80c4c128b): a card pushed again with the same kind and ref and state
-    "replaced" redraws the earlier one where it is - one card, its title as sent, marked replaced, no button - never a
-    grey copy at the end. The same for one drawn again from a reloaded message, and for the plan card."""
+def test_a_waiting_or_replaced_card_never_stands_in_the_chat(page, base_url):
+    """One live card (Areen, 18 Dec): a card waiting for Proceed is in the one slot above the chat box, so in the chat
+    neither it nor its "replaced" push (05's card_rule) shows - live, or drawn again from a reloaded message - and the
+    chat has no Proceed. The plan card in the chat has no Proceed either, and the old plan bar is gone."""
     pushed = json.loads((Path(REPO) / "tests" / "fixtures" / "workspace" / "push_card_replaced.json").read_text())
     first = {**pushed["card"], "state": None, "buttons": ["proceed"]}
     _demo(page, base_url)
@@ -1056,44 +1056,27 @@ def test_a_replaced_card_is_redrawn_in_place_grey_with_nothing_to_press(page, ba
       const { Stage } = await import('/static/js/render/stage.js');
       const reg = await import('/static/js/workspace/registry.js');
       const FIRST = __FIRST__, PUSHED = __PUSHED__;
-      const cc = document.getElementById('cc');
+      const cc = document.getElementById('cc'), wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const sel = '.im-card[data-card-kind="study"][data-card-ref="st_77a1"]';
-      reg.emitPush({ status: 'card', card: FIRST });
-      await new Promise((r) => setTimeout(r, 300));
-      const before = cc.querySelector(sel), at = [...cc.children].indexOf(before);
-      const live = before && [...before.querySelectorAll('button')].some((b) => b.getBoundingClientRect().width > 0);
+      const shown = () => [...cc.querySelectorAll(sel)].filter((e) => e.getBoundingClientRect().height > 0).length;
+      const proceed = () => [...cc.querySelectorAll('button')].filter((x) => /proceed/i.test(x.textContent)
+        && x.getBoundingClientRect().width > 0).length;
+      reg.emitPush({ status: 'card', card: FIRST }); await wait(300);
+      const waiting = { shown: shown(), proceed: proceed() };
       Stage.chat('assistant', 'Something said after the card.');
-      reg.emitPush(PUSHED);
-      // (greyed at once: inside the third of a second a new card's rise would run, it is already 02's .55)
-      await new Promise((r) => setTimeout(r, 200));
-      const grey = getComputedStyle(cc.querySelector(sel)).opacity;
-      await new Promise((r) => setTimeout(r, 100));
-      const all = cc.querySelectorAll(sel), now = all[0];
-      const shown = (e) => e.getBoundingClientRect().width > 0;
-      // the same again from a reloaded message: still one card
+      reg.emitPush(PUSHED); await wait(300);
+      const replaced = { shown: shown(), proceed: proceed() };
       Stage.chat('assistant', 'A reloaded message.', undefined, { msg: { role: 'assistant', content: 'x', cards: [PUSHED.card] } });
-      await new Promise((r) => setTimeout(r, 200));
-      return { liveButton: live, count: all.length, again: cc.querySelectorAll(sel).length, sameSpot: [...cc.children].indexOf(now) === at,
-               rises: now ? getComputedStyle(cc.querySelector(sel)).animationName : null, grey,
-               state: now && now.dataset.cardState, title: now && now.innerText.includes('Study · Bracket base size'),
-               buttons: now ? [...now.querySelectorAll('button, [data-button]')].filter(shown).length : -1 };
-    })()""".replace("__FIRST__", json.dumps(first)).replace("__PUSHED__", json.dumps(pushed)))
-    assert got == {"liveButton": True, "count": 1, "again": 1, "sameSpot": True, "rises": "none", "grey": "0.55", "state": "replaced",
-                   "title": True, "buttons": 0}, got
-    plan = page.evaluate("""(async () => {
-      const { Stage } = await import('/static/js/render/stage.js');
-      const b = { purpose: 'structural', proceed_ask: 'Shall I proceed?', mesh_plan: { element: 'tet' }, checks: [] };
+      await wait(300);
+      const reloaded = { shown: shown(), proceed: proceed() };
       Stage._briefEl = null; Stage._briefSig = '';
-      Stage.brief(b, null, null, () => {});
-      const el = Stage._briefEl;
-      Stage.brief({ ...b, mesh_plan: { ...b.mesh_plan, state: 'replaced' } }, null, null, () => {});
-      const bar = document.querySelector('.plan-bar, #plan-bar, .pb');
-      return { same: Stage._briefEl === el, state: el.dataset.cardState,
-               cards: [...document.querySelectorAll('#cc .req-card')].length,
-               proceed: [...document.querySelectorAll('#input-bar button, .plan-bar button')].filter((x) => /proceed/i.test(x.textContent)
-                 && x.getBoundingClientRect().width > 0).length };
-    })()""")
-    assert plan["same"] and plan["state"] == "replaced" and plan["proceed"] == 0, plan
+      Stage.brief({ purpose: 'structural', proceed_ask: 'Shall I proceed?', mesh_plan: { element: 'tet' }, checks: [] }, null, null);
+      await wait(100);
+      return { waiting, replaced, reloaded, plan: proceed() + document.querySelectorAll('#cc .req-card .rc-go').length,
+               bar: !!document.querySelector('#plan-bar, .plan-bar, .pb') };
+    })()""".replace("__FIRST__", json.dumps(first)).replace("__PUSHED__", json.dumps(pushed)))
+    none = {"shown": 0, "proceed": 0}
+    assert got == {"waiting": none, "replaced": none, "reloaded": none, "plan": 0, "bar": False}, got
 
 
 # ---------------------------------------------------------------- the see-through chat (Areen, 18 Dec, 28.webp)
@@ -1332,29 +1315,6 @@ def test_the_bottom_stays_in_view_when_the_veil_comes_and_goes(page, base_url):
             assert off["gap"] <= 2 and on["gap"] <= 2 and not on["latest"], (off, on)
     finally:
         _unsized(page)
-
-
-@pytest.mark.parametrize("kind", ["study", "version"])
-def test_a_replaced_card_keeps_what_it_offered(page, base_url, kind):
-    """The server's "replaced" push carries no rows (card_rule._push_replaced): the older card keeps the ones it was
-    showing, greyed - never emptied, never "Opus is writing the plan" on a card nobody is writing (integration, 18 Dec)."""
-    card = {"kind": kind, "ref": "r_1", "title": "Study · Bracket base size", "rows": [["Budget", "24 builds"]], "more": 0,
-            "buttons": ["proceed"]}
-    _demo(page, base_url)
-    got = page.evaluate("""(async () => {
-      const reg = await import('/static/js/workspace/registry.js'); const C = __C__;
-      const cc = document.getElementById('cc'), wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const one = () => cc.querySelector('.im-card[data-card-ref="r_1"]');
-      reg.emitPush({ status: 'card', card: C }); await wait(300);
-      const gone = { ...C, rows: [], buttons: [], state: 'replaced' };
-      reg.emitPush({ status: 'card', card: gone }); await wait(300);
-      const first = one().innerText;
-      reg.emitPush({ status: 'card', card: gone }); await wait(300);   // (said twice, on a reconnect)
-      return { first, again: one().innerText, state: one().dataset.cardState };
-    })()""".replace("__C__", json.dumps(card)))
-    assert got["state"] == "replaced", got
-    for text in (got["first"], got["again"]):
-        assert "24 builds" in text and "Replaced" in text and "writing" not in text, got
 
 
 def test_the_mouse_hint_never_runs_under_the_cell_count(page, base_url):

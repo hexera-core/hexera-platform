@@ -279,6 +279,22 @@ def stage_settles_unit(session_id: str) -> bool:
     return str(stored.get("status") or "") in ("pending", "scouted", "ready")
 
 
+def check_ready(session_id: str) -> bool:
+    """Whether the part check has finished and only waits to be confirmed (never raises)."""
+    try:
+        from meshpipeline.application.geometry_check import check_object_key, read_check
+        from meshpipeline.contracts.object_storage import ObjectNotFound, get_object_store
+        if (read_check(session_id) or {}).get("status") != "ready":
+            return False
+        try:
+            get_object_store().get_bytes(object_key=check_object_key(session_id, "confirmed.json"))
+            return False
+        except ObjectNotFound:
+            return True
+    except Exception:  # noqa: BLE001 - not known: the turn goes on as before
+        return False
+
+
 def measured_size_mm(session_id: str) -> list[float] | None:
     """The part's size as the scout measured it - the file's own numbers read as millimetres -
     for the unit question to show in each candidate unit. None when the check is off, has not

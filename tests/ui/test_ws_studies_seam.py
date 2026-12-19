@@ -45,12 +45,15 @@ def test_a_two_round_study_through_mock_push_lands_in_time_order(page, base_url)
       const { twoRoundStudy } = await import('/static/js/workspace/studies/mock_events.js');
       const cc = document.getElementById('cc');
       const before = cc.children.length;
-      await play(twoRoundStudy(), { gapMs: 5 });
+      // the study's card as the chat holds it once Proceed was pressed in the slot above the box: the approved record
+      const ev = twoRoundStudy();
+      ev[0] = { ...ev[0], card: { ...ev[0].card, state: 'approved', buttons: [] } };
+      await play(ev, { gapMs: 5 });
       await new Promise(r => setTimeout(r, 300));
       const mine = [...cc.children].slice(before).map(el => {
+        if (el.classList.contains('lc-record') && !el.classList.contains('lc-gone')) return 'start';
         const c = el.querySelector('.sv-card');
         if (!c) return null;
-        if (c.classList.contains('ws-study-card')) return 'start';
         if (c.classList.contains('ws-swarm-card')) return 'round ' + c.dataset.round;
         if (c.classList.contains('ws-end-card')) return 'end';
         return null;

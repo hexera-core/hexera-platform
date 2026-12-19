@@ -347,21 +347,20 @@ def test_the_about_chip_goes_with_the_message_as_context(page, base_url):
     sent = page.evaluate("window.__wsMock.sent[0]")
     assert sent["content"] == "Mesh it finer at the flap." and sent["context"] == {"build": 14}
     assert page.evaluate("window.__turns") == ["running", "idle"]
-    # a card's Proceed carries its own ref, not the chip's
+    # a card's Proceed says nothing in the chat: only the live card's approve starts anything (one card, 18 Dec)
     page.evaluate("(async () => { const r = await import('/static/js/workspace/registry.js'); "
                   "await import('/static/js/workspace/plugins.js'); "
                   "r.cardButton('proceed', {kind: 'study', ref: 'st_41...'}); })()")
-    page.wait_for("window.__wsMock.sent.length === 2", what="Proceed to go")
-    assert page.evaluate("window.__wsMock.sent[1]") == {"session_id": "mock-wing", "content": "Proceed",
-                                                        "context": {"study": "st_41..."}}
+    page.settle(0.5)
+    assert page.evaluate("window.__wsMock.sent.length") == 1
     # × clears the chip, and the next message carries no context
     page.evaluate("document.querySelector('.box-about .box-chip-x').click()")
     assert page.evaluate("document.querySelector('.box-about').hidden") is True
     page.evaluate("(async () => { const inp = document.getElementById('chat-input'); await new Promise((r) => "
                   "setTimeout(r, 300)); inp.value = 'Thanks'; inp.dispatchEvent(new Event('input')); "
                   "document.getElementById('send-btn').click(); })()")
-    page.wait_for("window.__wsMock.sent.length === 3", what="the last message")
-    assert "context" not in page.evaluate("window.__wsMock.sent[2]")
+    page.wait_for("window.__wsMock.sent.length === 2", what="the last message")
+    assert "context" not in page.evaluate("window.__wsMock.sent[1]")
     assert_clean(page, "the chat with the About chip")
 
 

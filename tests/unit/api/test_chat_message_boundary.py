@@ -39,7 +39,12 @@ def _session(**over):
     return SimpleNamespace(**base)
 
 
-async def _post(outcome, *, session=None, intake_result=None, confirm=None):
+#: the part's live card when a single mesh plan waits for its Proceed: awaiting_confirmation follows it (card rule)
+PLAN_CARD = {"id": "c_1", "revision": 1, "kind": "plan", "ref": None, "title": "Single mesh", "rows": [],
+             "state": "waiting", "can_approve": True, "missing": "", "button": "Proceed", "started": None}
+
+
+async def _post(outcome, *, session=None, intake_result=None, card=None):
     repo = MagicMock()
     repo.get_for_owner = AsyncMock(return_value=session or _session())
     seen: dict = {}
@@ -64,17 +69,9 @@ async def _post(outcome, *, session=None, intake_result=None, confirm=None):
         patch.object(msg, "accept", _accept),
         patch.object(msg, "persist_turn", _persist),
         patch("meshpipeline.agents.intake.agent.node_intake", _intake),
+        patch.object(chat_mod, "_live_card", AsyncMock(return_value=card)),
     ]
-    if confirm is not None:
-        patches.append(patch.object(chat_mod, "_confirm_pending_approval", confirm))
-    with patches[0], patches[1], patches[2], patches[3], patches[4]:
-        if confirm is not None:
-            with patches[5]:
-                async with AsyncClient(transport=ASGITransport(app=_app),
-                                       base_url="http://test") as c:
-                    resp = await c.post("/api/v1/chat/message",
-                                        json={"session_id": str(SID), "content": "hello"})
-            return resp, seen
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
         async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as c:
             resp = await c.post("/api/v1/chat/message",
                                 json={"session_id": str(SID), "content": "hello"})
@@ -112,7 +109,8 @@ async def test_an_unknown_session_is_404():
 async def test_a_deferred_approval_returns_the_authoritys_question_awaiting_confirmation():
     outcome = msg.MessageOutcome(status=msg.MessageStatus.approval_deferred,
                                  reply="Shall I go ahead?", awaiting_confirmation=True)
-    resp, seen = await _post(outcome)
+    assert (await _post(outcome))[0].json()["awaiting_confirmation"] is False      # no card waits: nothing to approve
+    resp, seen = await _post(outcome, card=PLAN_CARD)
     assert resp.status_code == 200
     body = resp.json()
     assert body["reply"] == "Shall I go ahead?"
@@ -124,7 +122,7 @@ async def test_a_deferred_approval_returns_the_authoritys_question_awaiting_conf
 async def test_a_unit_question_returns_awaiting_confirmation_and_runs_no_model():
     outcome = msg.MessageOutcome(status=msg.MessageStatus.unit_question,
                                  reply="What unit is this file in?", awaiting_confirmation=True)
-    resp, seen = await _post(outcome)
+    resp, seen = await _post(outcome, card=PLAN_CARD)
     assert resp.json()["reply"] == "What unit is this file in?"
     assert resp.json()["awaiting_confirmation"] is True
     assert "intake_calls" not in seen
@@ -162,25 +160,6 @@ async def test_a_first_conversation_carries_no_previous_run():
     assert "previous_run" not in seen["state"]
 
 
-async def test_an_approval_is_handed_to_the_approval_authority_with_zero_model_calls():
-    from meshpipeline.api.schemas.chat import ChatResponse
-
-    called: dict = {}
-
-    async def _confirm(session, repo, owner_id, session_id, organization_id=""):
-        called["session"] = session
-        called["organization_id"] = organization_id
-        return ChatResponse(session_id=session_id, reply="Starting mesh generation.",
-                            done=True, job_id=uuid.uuid4())
-
-    session = _session()
-    outcome = msg.MessageOutcome(status=msg.MessageStatus.approve, session=session)
-    resp, seen = await _post(outcome, confirm=_confirm)
-    assert resp.status_code == 200 and resp.json()["done"] is True
-    assert called["session"] is session, "the route did not pass the authority's own session"
-    assert "intake_calls" not in seen, "the model was called on a confirmation turn"
-
-
 async def test_a_message_that_invalidated_an_approval_still_runs_the_turn():
     outcome = msg.MessageOutcome(
         status=msg.MessageStatus.approval_invalidated, session=_session(),
@@ -199,7 +178,7 @@ async def test_a_recorded_unit_continues_to_the_turn():
 
 async def test_awaiting_confirmation_follows_the_session_not_the_turn():
     outcome = msg.MessageOutcome(status=msg.MessageStatus.proceed, session=_session())
-    resp, _ = await _post(outcome, session=_session(request_txt="a complete summary"))
+    resp, _ = await _post(outcome, session=_session(request_txt="a complete summary"), card=PLAN_CARD)
     assert resp.json()["awaiting_confirmation"] is True
 
 

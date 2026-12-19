@@ -3,7 +3,7 @@
 # Implement this for every route."). On each route - FEA, CFD external, CFD internal, shell, thermal ECXML - the panel
 # beside the part after upload shows the route's facts and holds no control: no Proceed, no confirm, no input, no picker,
 # no switch (a fold's show-more toggle is the only button). The part's check goes on by itself with what it measured,
-# the chat's plan bar holds the one Proceed, and a press on it starts the run. And nothing waits on a panel button: no
+# the live card above the chat box holds the one Proceed, and a press on it starts the run. And nothing waits on a panel button: no
 # code keys on one, a naming that never lands still goes on, a doubtful unit still goes on, a thermal model never holds
 # the chat box.
 # ONE PANEL (Areen, 17 Dec: "I don't want to see any code that will come up and show anything else"): after upload the
@@ -12,7 +12,7 @@
 # THE CFD SET-UP STAYS (Areen, 17 Dec, correcting the above): an internal flow's openings - each one's name, its role
 # (inlet / outlet), adding one by a sticker on the part, removing one - and an external flow's direction, far field and
 # ground stay the user's to change on the panel, and every change reaches the run without any panel Proceed: it is sent
-# as an amendment, and the chat's Proceed waits for one still on its way. What goes is the panel's Proceed / confirm,
+# as an amendment, and the card's Proceed waits for one still on its way. What goes is the panel's Proceed / confirm,
 # the old duplicate screens, and the controls that only asked "is this right?" (the FEA unit box, the repair choice).
 # Boundaries: the page's own wiring (shell/composer.js watchGeometryCheck, viewer/geometry_stage.js, render/stage.js);
 # the checks are the server's shapes, built here or through the server's own code. Only the network is stood in for.
@@ -56,12 +56,14 @@ def _size(live) -> None:
 def _watch(live, sid: str, skin: dict, check: dict, *, plan: dict | None = None, view: dict | None = None,
            grace_ms: int | None = None) -> None:
     """The upload's watch over a stood-in network: the check as served (confirmed once the confirm landed), the
-    confirm answered with the plan and its Proceed, and a "Proceed" sent in the chat answered with a started run."""
+    confirm answered with the plan, the live card waiting for Proceed once it did (GET /chat/card), and the card's
+    approve answered with a started run (05's api/v1/chat_card.py)."""
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, CHECK = __CHECK__, PLAN = __PLAN__, VIEW = __VIEW__;
       const json = (x) => Promise.resolve(new Response(JSON.stringify(x),
         {status: 200, headers: {'Content-Type': 'application/json'}}));
       window.__confirms = []; window.__sent = []; window.__order = []; window.__started = null; window.__check = CHECK;
+      window.__approved = null;
       const real = window.fetch.bind(window);
       window.fetch = (u, o) => {
         const s = String(u);
@@ -78,8 +80,19 @@ def _watch(live, sid: str, skin: dict, check: dict, *, plan: dict | None = None,
         }
         if (s.includes('/api/v1/chat/message')) {
           window.__sent.push(JSON.parse(o.body).content); window.__order.push('chat');
-          return json({session_id: '__S__', reply: '', done: true, job_id: 'job-__S__'});
+          return json({session_id: '__S__', reply: ''});
         }
+        // THE LIVE CARD: the plan waits for Proceed once the part went on; Proceed approves it and the run starts
+        const CARD = {id: 'c___S__', revision: 1, kind: 'plan', ref: '__S__', title: 'Mesh plan',
+                      rows: [['Route', PLAN.purpose || 'structural']], state: 'waiting', can_approve: true, missing: '',
+                      button: 'Proceed', started: null};
+        if (s.endsWith('/api/v1/chat/card/__S__/approve')) {
+          window.__order.push('approve'); window.__approved = JSON.parse(o.body);
+          return json({card: {...CARD, state: 'approved', started: {job_id: 'job-__S__'}}, reply: '',
+                       job_id: 'job-__S__', study_id: null, change_of: null});
+        }
+        if (s.endsWith('/api/v1/chat/card/__S__'))
+          return json({card: window.__confirms.length && !window.__approved ? CARD : null, part_reading: null});
         return real(u, o);
       };
       const st = await import('/static/js/core/state.js');
@@ -152,24 +165,24 @@ def _proceeds(live) -> list:
     """Every Proceed or confirm a person can see on the page, by where it sits."""
     return live.evaluate("""[...document.querySelectorAll('button')]
       .filter((b) => b.offsetParent !== null && /proceed|confirm|mesh this model/i.test(b.textContent))
-      .map((b) => (b.closest('#plan-bar') ? 'plan-bar' : b.closest('.gc-panel') ? 'panel' : 'elsewhere'))""")
+      .map((b) => (b.closest('#live-card') ? 'live-card' : b.closest('.gc-panel') ? 'panel' : 'elsewhere'))""")
 
 
 def _goes_on_and_the_chat_proceeds(live, sid: str, cfd: bool = False) -> dict:
-    """The check goes on by itself (one confirm, nothing pressed), the plan bar's Proceed is the only Proceed, and a
-    press on it sends "Proceed" in the chat, which starts the run. Returns the answer the server holds then: the
-    confirm with every amendment after it laid over."""
+    """The check goes on by itself (one confirm, nothing pressed), the live card's Proceed is the only Proceed, and a
+    press on it approves the card, which starts the run - nothing is said in the chat. Returns the answer the server
+    holds then: the confirm with every amendment after it laid over."""
     live.wait_for("window.__confirms.length >= 1", timeout=40, what="the check to go on by itself")
-    live.wait_for("!!document.querySelector('#plan-bar .rc-go') && !document.querySelector('#plan-bar .rc-go').hidden",
-                  timeout=30, what="the plan bar's Proceed")
-    assert _proceeds(live) == ["plan-bar"], _proceeds(live)
+    live.wait_for("!!document.querySelector('#live-card .lc-go') && !document.querySelector('#live-card .lc-go').disabled",
+                  timeout=30, what="the live card's Proceed")
+    assert _proceeds(live) == ["live-card"], _proceeds(live)
     _one_panel(live, sid, cfd)       # gone on: still the one panel, nothing new beside it
-    live.evaluate("document.querySelector('#plan-bar .rc-go').click()")
+    live.evaluate("document.querySelector('#live-card .lc-go').click()")
     live.wait_for(f"window.__started === 'job-{sid}'", timeout=30, what="the run to start")
-    assert live.evaluate("window.__sent") == ["Proceed"]
+    assert live.evaluate("window.__sent") == [] and live.evaluate("window.__approved") == {"id": f"c_{sid}", "revision": 1}
     order = live.evaluate("window.__order")
-    # one confirm, by itself; every amendment before the chat's Proceed, none after it
-    assert order.count("confirm") == 1 and order[0] == "confirm" and order[-1] == "chat", order
+    # one confirm, by itself; every amendment before the card's Proceed, none after it
+    assert order.count("confirm") == 1 and order[0] == "confirm" and order[-1] == "approve", order
     return live.evaluate("window.__confirms[window.__confirms.length - 1]")
 
 
@@ -375,16 +388,16 @@ def test_an_stl_with_no_units_says_the_unit_is_guessed_and_the_chats_inches_chan
     assert line.startswith("Read as inches · 120 × 60 × 38 in (3.05 × 1.52 × 0.965 m)") and "as you said" in line, line
     assert "guessed" not in line, line
     live.wait_for("window.__order.includes('amend')", timeout=20, what="the new unit to be sent on")
-    live.wait_for("!!document.querySelector('#plan-bar .rc-go') && !document.querySelector('#plan-bar .rc-go').hidden",
-                  timeout=30, what="the plan bar's Proceed")
-    live.evaluate("document.querySelector('#plan-bar .rc-go').click()")
+    live.wait_for("!!document.querySelector('#live-card .lc-go') && !document.querySelector('#live-card .lc-go').disabled",
+                  timeout=30, what="the live card's Proceed")
+    live.evaluate("document.querySelector('#live-card .lc-go').click()")
     live.wait_for(f"window.__started === 'job-{sid}'", timeout=30, what="the run to start")
     order = live.evaluate("window.__order")
-    assert order[0] == "confirm" and order.count("confirm") == 1 and order[-1] == "chat", order
+    assert order[0] == "confirm" and order.count("confirm") == 1 and order[-1] == "approve", order
     assert order.index("amend") < len(order) - 1, order                 # the unit went before the Proceed
     first, last = live.evaluate("window.__confirms[0]"), live.evaluate("window.__confirms[window.__confirms.length - 1]")
     assert first["unit"] == "mm" and last["unit"] == "in" and last["amend"] is True, (first, last)
-    assert live.evaluate("window.__sent")[-1] == "Proceed", live.evaluate("window.__sent")
+    assert "Proceed" not in live.evaluate("window.__sent"), live.evaluate("window.__sent")
     assert_clean(live, "the STL's guessed unit and the chat's inches")
 
 
@@ -474,10 +487,10 @@ def test_the_same_fea_part_shows_the_same_panel_whatever_the_timing(live, base_u
             live.evaluate(f"window.__check = {json.dumps(check)}")
             live.wait_for(f"!!document.querySelector('#gstage-{sid}.fea-stage')", timeout=30, what="the FEA screen")
         live.wait_for("window.__confirms.length >= 1", timeout=40, what="the part to go on by itself")
-        live.wait_for("!!document.querySelector('#plan-bar .rc-go') && !document.querySelector('#plan-bar .rc-go').hidden",
-                      timeout=30, what="the plan bar's Proceed")
+        live.wait_for("!!document.querySelector('#live-card .lc-go') && !document.querySelector('#live-card .lc-go').disabled",
+                      timeout=30, what="the live card's Proceed")
         live.settle(1.0)
-        assert _proceeds(live) == ["plan-bar"], (n, _proceeds(live))
+        assert _proceeds(live) == ["live-card"], (n, _proceeds(live))
         _one_panel(live, sid)
         assert live.evaluate("window.__confirms.length") == 1, n
         snaps.append(_snap(live, sid))
@@ -496,14 +509,12 @@ _KEYED_ON_A_PANEL_BUTTON = re.compile(
 
 def test_no_code_keys_on_a_panel_button():
     """A hang test, read from the code itself: no timer, poll or wait anywhere in the console's scripts keys on a
-    panel's Proceed (the plan bar's own Proceed lives in render/stage.js and is the one place `gc-proceed` stays)."""
+    panel's Proceed (the one Proceed is the live card's, in workspace/chat/live_card.js)."""
     hits = []
     for root in (REPO / "ui" / "js", REPO / "apps" / "console" / "public" / "static" / "js"):
         for f in sorted(root.rglob("*.js")):
             for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
                 code = line.split("//", 1)[0]
-                if f.name == "stage.js" and "rc-go" in code:
-                    continue
                 if _KEYED_ON_A_PANEL_BUTTON.search(code):
                     hits.append(f"{f.relative_to(REPO)}:{n}: {line.strip()[:120]}")
     assert hits == [], "code still keyed on a panel button:\n" + "\n".join(hits)
@@ -550,8 +561,9 @@ _OLD_SCREENS = re.compile(r"\b(geometryCheckUpdate|feaCheck|thermalCheck|geometr
 
 
 def test_no_panel_markup_holds_a_proceed_or_a_confirm_button():
-    """Hygiene: the one Proceed button in the console's scripts is the chat's plan bar (render/stage.js, its `pb-line`);
-    no panel, card or fallback screen holds one, and the old screens that did are gone - not hidden, not kept."""
+    """Hygiene: the one Proceed button in the console's scripts is the live card's, above the chat box
+    (workspace/chat/live_card.js, `lc-go`); no panel, card or fallback screen holds one, and the old screens that did
+    are gone - not hidden, not kept. The plan bar is gone too."""
     hits = []
     for root in (REPO / "ui" / "js", REPO / "apps" / "console" / "public" / "static" / "js"):
         assert not (root / "render" / "repair_choice.js").exists(), root
@@ -559,8 +571,6 @@ def test_no_panel_markup_holds_a_proceed_or_a_confirm_button():
             lines = f.read_text(encoding="utf-8").splitlines()
             for n, line in enumerate(lines, 1):
                 code = line.split("//", 1)[0] if not line.lstrip().startswith("+'") else line
-                if f.name == "stage.js" and ("pb-line" in code or "bar.querySelector('.rc-go')" in code):
-                    continue                                    # the chat's plan bar: the one Proceed
                 if _PROCEED_MARKUP.search(code) or _OLD_SCREENS.search(code):
                     hits.append(f"{f.relative_to(REPO)}:{n}: {line.strip()[:120]}")
     assert hits == [], "a Proceed outside the chat, or an old screen, is still in the code:\n" + "\n".join(hits)

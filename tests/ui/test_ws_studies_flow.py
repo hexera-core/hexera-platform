@@ -1,7 +1,7 @@
 # Responsibility: Verify the study screens (package 08) in a real browser: a two-round study played from its own push
-# list keeps every card where it began, the swarm cards count what the pushes say, Proceed sends "Proceed" with the
-# study as context, another message replaces the waiting Proceed, a row opens its step lines and shows its build,
-# and a study read back from the history puts its rounds and end under its card.
+# list keeps every card where it began, the swarm cards count what the pushes say, the waiting study card stays out of
+# the chat (it waits in the one slot above the chat box) and the approved one is its record there, a row opens its step
+# lines and shows its build, and a study read back from the history puts its rounds and end under its card.
 # Boundaries: the page is the shipped one (/ui) with the shipped modules; only the registry seam and the workspace API
 # are stood in for (a small fake with the seam's names), so these run before and after the seam lands. Asserts what
 # the page holds, never pixels.
@@ -137,15 +137,16 @@ HARNESS = r"""
     versionBundle: rec('versionBundle', async (id) => T.bundle === undefined ? { url: '/b/' + id, bytes: 212000000 } : T.bundle),
     deleteVersion: rec('deleteVersion', async (id) => T.deleteResult === undefined ? { ok: true } : T.deleteResult),
   };
-  // the page loads the real packages too (B1's plugins.js, on the real registry); they share the one waiting
-  // module, so it is wired to this stand-in only after they have loaded
+  // the page loads the real packages too (B1's plugins.js, on the real registry): this stand-in is wired after them
   if (globalThis.__hexeraWorkspacePackages) { try { await globalThis.__hexeraWorkspacePackages; } catch {} }
-  const waiting = await import('/static/js/workspace/studies/waiting.js');
   const { installStudies } = await import('/static/js/workspace/studies/install.js');
   const { installVersions } = await import('/static/js/workspace/versions/install.js');
   const { twoRoundStudy } = await import('/static/js/workspace/studies/mock_events.js');
-  waiting._reset();
-  T.twoRoundStudy = twoRoundStudy;
+  /* the study's push list as the chat sees it once Proceed was pressed in the slot: its card comes as the approved
+     record (the waiting one never stands in the chat) */
+  T.waitingStudy = () => twoRoundStudy();
+  T.twoRoundStudy = () => { const ev = twoRoundStudy();
+    ev[0] = { ...ev[0], card: { ...ev[0].card, state: 'approved', buttons: [] } }; return ev; };
   T.studiesApi = installStudies(reg, T.api);
   T.versionsApi = installVersions(reg, T.api, { download: (u) => T.downloads.push(u) });
   await T.settle();
@@ -180,10 +181,10 @@ def shot(live, name: str, width: int, height: int = 900) -> None:
     live._send("Emulation.clearDeviceMetricsOverride", {})
 
 
-CHAT_ORDER = """[...document.querySelectorAll('#t-cc > .im:not([data-twin])')].map(el => {
+CHAT_ORDER = """[...document.querySelectorAll('#t-cc > .im:not([data-twin]):not(.lc-gone)')].map(el => {
+  if (el.classList.contains('lc-record')) return 'start';
   const c = el.querySelector('.sv-card');
   if (!c) return 'msg:' + el.textContent.trim().slice(0, 30);
-  if (c.classList.contains('ws-study-card')) return 'start';
   if (c.classList.contains('ws-swarm-card')) return 'round ' + c.dataset.round;
   if (c.classList.contains('ws-end-card')) return 'end';
   return c.className;
@@ -219,8 +220,8 @@ def test_a_two_round_study_plays_in_time_order_with_no_card_moving(live):
         rows1: rows(1), rows2: rows(2),
         foot1: sw(1).querySelector('.ws-sw-foot').textContent, foot2: sw(2).querySelector('.ws-sw-foot').textContent,
         words: [...sw(1).querySelectorAll('.ws-sw-word')].map(w => [w.textContent, w.className]),
-        start: document.querySelector('.ws-study-card').innerText.replace(/\\s+/g, ' ').trim(),
-        startFolded: document.querySelector('.ws-study-card').classList.contains('ws-folded'),
+        start: document.querySelector('#t-cc .lc-record').innerText.replace(/\\s+/g, ' ').trim(),
+        startFolded: !document.querySelector('#t-cc .lc-record').classList.contains('lc-open'),
         end: document.querySelector('.ws-end-card').innerText.replace(/\\s+/g, ' ').trim(),
       };
     })()""")
@@ -237,7 +238,8 @@ def test_a_two_round_study_plays_in_time_order_with_no_card_moving(live):
     assert cards["foot1"] == cards["foot2"] == "Best #14 · 7 of 8 builds used", cards
     # status colour on the word only, by its meaning
     assert [w[1].split()[-1] for w in cards["words"]] == ["ws-st-ok", "ws-st-warn", "ws-st-ok", "ws-st-bad"], cards
-    assert cards["startFolded"] and "✓ Started · Show the study" in cards["start"], cards
+    assert cards["startFolded"] and cards["start"].startswith("Start a study?"), cards
+    assert cards["start"].endswith("Approved Show the study"), cards
     assert cards["end"].startswith("Study ended · Best shape under 20 M"), cards
     assert "Best #14 Worst shape 0.23 at 3.4 M" in cards["end"], cards
     assert "Highest worst shape that passes every limit." in cards["end"], cards
@@ -264,61 +266,33 @@ def test_working_rows_show_the_step_the_bar_and_the_minutes(live):
         shot(live, "study_running", w)
 
 
-def test_proceed_sends_proceed_with_the_study_and_the_card_folds_when_it_starts(live):
+def test_the_waiting_study_card_stays_out_of_the_chat_and_the_approved_one_is_its_record(live):
+    # one live card (Areen, 18 Dec): a study waiting for Proceed is in the slot above the chat box, never in the chat;
+    # once approved, the chat keeps it as the record, closed, with "Show the study"
     setup(live)
     got = live.evaluate("""(async () => {
-      const T = window.__T, ev = T.twoRoundStudy();
-      await T.play(ev.slice(0, 2)); await T.settle();
-      const hint = document.querySelector('.ws-wait-hint');
-      const before = { hint: hint && !hint.hidden ? hint.textContent : null,
-                       buttons: [...document.querySelectorAll('.ws-study-card button')].map(b => b.textContent) };
-      document.querySelector('.ws-study-card .ws-proceed').click();
-      await T.settle();
-      const after = { sent: T.sent, hint: !document.querySelector('.ws-wait-hint').hidden,
-                      state: document.querySelector('.ws-study-card .sv-card-state').textContent };
-      await T.play([ev[2]]); await T.settle();
-      return { before, after, folded: document.querySelector('.ws-study-card .sv-card-state').innerText };
+      const T = window.__T, wait = T.waitingStudy(), ev = T.twoRoundStudy();
+      // (the chat's CSS hides .lc-gone under #cc; this stand-in chat is #t-cc, so the class is what is read)
+      const shown = (e) => !!e && !e.closest('.lc-gone') && e.getBoundingClientRect().height > 0;
+      T.message('Find the best shape under 20 M cells.', 'user');
+      await T.play(wait.slice(0, 2)); await T.settle();
+      const before = { shown: [...document.querySelectorAll('#t-cc > .im-card')].filter(shown).length,
+                       buttons: [...document.querySelectorAll('#t-cc button')].filter(shown).map(b => b.textContent) };
+      T.drawCard({ ...wait[0].card, state: 'replaced', buttons: [] }); await T.settle();
+      const replaced = [...document.querySelectorAll('#t-cc > .im-card')].filter(shown).length;
+      await T.play([ev[0], ev[2]]); await T.settle(); await T.settle();
+      const rec = document.querySelector('#t-cc .lc-record');
+      const record = rec.innerText.replace(/\\s+/g, ' ').trim(), closed = !rec.classList.contains('lc-open');
+      rec.querySelector('.lc-link').click(); await T.settle();
+      return { before, replaced, record, closed, order: """ + CHAT_ORDER + """, sent: T.sent, opened: T.opened };
     })()""")
-    assert got["before"] == {"hint": "Sending a message replaces the waiting Proceed.", "buttons": ["Proceed"]}, got
-    assert got["after"]["sent"] == [{"text": "Proceed", "context": {"study": "st_41a"}}], got
-    assert got["after"]["hint"] is False and got["after"]["state"] == "Starting…", got
-    assert got["folded"].replace("\n", " ").split() == ["✓", "Started", "·", "Show", "the", "study"], got
-
-
-def test_a_message_replaces_the_waiting_proceed(live):
-    setup(live)
-    got = live.evaluate("""(async () => {
-      const T = window.__T, ev = T.twoRoundStudy();
-      await T.play(ev.slice(0, 2)); await T.settle();
-      T.type('make it 16 builds');
-      await T.settle();
-      return { sent: T.sent, proceed: !!document.querySelector('.ws-study-card .ws-proceed'),
-               state: document.querySelector('.ws-study-card .sv-card-state').textContent,
-               hint: document.querySelector('.ws-wait-hint').hidden };
-    })()""")
-    # the message goes to Opus as typed; the page reads nothing in it
-    assert got["sent"] == [{"text": "make it 16 builds", "context": None}], got
-    assert got["proceed"] is False and got["state"] == "Replaced by your message" and got["hint"] is True, got
-
-
-def test_a_replaced_card_drops_its_wait_and_the_line_under_the_box(live):
-    # the one-card rule (05, B1 18 Dec): a newer card took its place; B1 redraws the old one in place as "replaced",
-    # with no buttons
-    setup(live)
-    got = live.evaluate("""(async () => {
-      const T = window.__T, ev = T.twoRoundStudy();
-      await T.play(ev.slice(0, 2)); await T.settle();
-      const before = { proceed: !!document.querySelector('.ws-study-card .ws-proceed'),
-                       hint: !document.querySelector('.ws-wait-hint').hidden };
-      const was = document.querySelector('.ws-study-card').closest('.im');
-      const el = document.createElement('div'); el.className = 'im assistant im-card';
-      was.replaceWith(el);
-      T.frameDraw(el, { ...ev[0].card, state: 'replaced', buttons: [] }); await T.settle();
-      return { before, proceed: !!document.querySelector('.ws-study-card .ws-proceed'),
-               hint: document.querySelector('.ws-wait-hint').hidden, cards: document.querySelectorAll('.ws-study-card').length };
-    })()""")
-    assert got["before"] == {"proceed": True, "hint": True}, got
-    assert got["proceed"] is False and got["hint"] is True and got["cards"] == 1, got
+    assert got["before"] == {"shown": 0, "buttons": []}, got
+    assert got["replaced"] == 0, got
+    assert got["closed"] and got["record"].startswith("Start a study?"), got
+    assert got["record"].endswith("Approved Show the study"), got
+    assert got["order"] == ["msg:Find the best shape under 20 M", "start", "round 1"], got
+    # nothing is sent from the chat: only the slot's Proceed starts it
+    assert got["sent"] == [] and got["opened"][-1] == ["study", {"study": "st_41a"}], got
 
 
 def test_a_row_opens_its_step_lines_and_shows_its_build(live):
@@ -381,13 +355,12 @@ def test_a_study_from_the_history_puts_its_rounds_and_end_under_its_card(live):
       T.message('Here is the plan.');
       for (let i = 0; i < 5; i++) await T.settle();
       return { order: """ + CHAT_ORDER + """,
-               proceed: !!document.querySelector('.ws-study-card .ws-proceed'),
-               hint: !!document.querySelector('.ws-wait-hint:not([hidden])') };
+               proceed: [...document.querySelectorAll('#t-cc button')].some(b => /proceed/i.test(b.textContent)) };
     })()""")
     assert got["order"] == ["msg:Find the best shape under 20 M", "start", "round 1", "round 2", "end",
                             "msg:Here is the plan."], got
     # an old card never shows a stale Proceed
-    assert got["proceed"] is False and got["hint"] is False, got
+    assert got["proceed"] is False, got
 
 
 def test_the_leads_round_cards_and_ours_show_each_round_once(live):

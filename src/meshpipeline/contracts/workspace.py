@@ -355,6 +355,41 @@ class Card(_Shape):
     state: CardState | None = None
 
 
+class CardStarted(_Shape):
+    """What an approved card's Proceed started."""
+    job_id: str | None = None
+    study_id: str | None = None
+
+
+class CardRepair(_Shape):
+    """THE CARD'S REPAIR CHOICE (Areen, 18 Dec): mesh the CAD as it is ("direct", always the default) or repair it first.
+    `suggested`: the part check found open edges, gaps or overlapping bodies (`why` says which); `locked`: shown as text
+    only, nothing to choose (a version, a change to a delivered mesh, a study's or family's builds)."""
+    choice: Literal["direct", "repair"] = "direct"
+    suggested: bool = False
+    why: str = ""
+    locked: bool = False
+
+
+class LiveCard(_Shape):
+    """THE PART'S ONE LIVE CARD (Areen, 18 Dec): what will be built, changed in place by every message that changes the
+    plan (the id stays, the revision goes up), started only by its Proceed (POST /chat/card/{sid}/approve)."""
+    id: str
+    revision: int
+    kind: Literal["plan", "family", "study", "version", "change"]
+    ref: int | str | None = None
+    title: str
+    rows: list[list[str]] = PField(default_factory=list)
+    state: Literal["waiting", "approved"]
+    can_approve: bool
+    # the one thing missing before Proceed, in plain words; "" when it can be pressed
+    missing: str = ""
+    button: str = "Proceed"
+    started: CardStarted | None = None
+    # mesh the CAD as it is or repair it first (POST /chat/card/{sid}/repair); Proceed sends what this says
+    repair: CardRepair = PField(default_factory=CardRepair)
+
+
 class ViewShow(_Shape):
     window: Literal["viewer", "compare", "plot", "builds", "versions", "study", "pipeline"] = "viewer"
     builds: list[int] = PField(default_factory=list)
@@ -441,8 +476,8 @@ ENGINEER_FILE = "engineer_build.json"
 
 
 __all__ = ["VERSION", "Aim", "Answered", "Best", "Budget", "Build", "BuildList", "BuildStatus", "BuildSummary",
-           "Bundle", "Card", "Change", "Check", "Context", "ENGINEER_FILE", "Estimate", "FamilyRole", "Field", "Histogram",
-           "HistogramBin", "HistoryAdditions", "Limit", "NEW_FACE_METRICS", "Output", "Picture", "PlotSpec",
+           "Bundle", "Card", "CardStarted", "Change", "Check", "Context", "ENGINEER_FILE", "Estimate", "FamilyRole", "Field", "Histogram",
+           "HistogramBin", "HistoryAdditions", "Limit", "LiveCard", "NEW_FACE_METRICS", "Output", "Picture", "PlotSpec",
            "PushCard", "PushStudy", "PushView", "PushWorker", "Region", "Round", "Series", "SeriesLimit",
            "SeriesPoint", "SeriesSpread", "Spreads", "Step", "Study", "Try", "Vary", "Version", "VersionDiff",
            "ViewShow", "ViewerAdditions", "Worker"]

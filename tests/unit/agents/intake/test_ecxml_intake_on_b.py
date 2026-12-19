@@ -95,15 +95,15 @@ def test_a_question_that_asks_for_a_change_is_still_a_correction():
         assert ap.classify(said) == ap.APPROVE_INTENT, said
 
 
-def test_after_a_question_the_next_yes_dispatches():
+def test_a_question_leaves_the_plan_to_be_approved():
     from tests.unit.agents.intake.test_intake_approval_lifecycle import _approval, _route
 
     rec, sel = _approval(msg_count=1)
     resp, calls, repo = _route("Before I say yes: which mesher will you use for this?", rec, sel)
-    assert calls["dispatch"] == 0 and calls["intake"] == 1, "the intake answers the question"
+    assert resp.done is False and calls["intake"] == 1, "the intake answers the question"
     stored = repo.set_intake_gate.call_args_list[0][0][2]["approval"]
     assert stored["status"] == ap.AWAITING, "the summary must not be thrown away by a question"
     assert stored["expected_confirmation_msg_count"] == rec["expected_confirmation_msg_count"] + 1
-    # the user's next clear yes lands on that same summary
+    # that same summary is what the card's Proceed approves next
     assert ap.verify(stored, owner_id="u", session_id="s", selection=sel,
                      user_msg_count=stored["expected_confirmation_msg_count"])[0] is True
