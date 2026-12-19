@@ -10,7 +10,7 @@
  * Every listener is registered by `mountComposer`, called once by the entrypoint. Before, they
  * were registered at import time, so importing this file attached handlers.
  */
-import { ASSEMBLY_UPLOAD_MAX_BYTES, approveCard, chatStreamUrl, chatTicket, confirmGeometryCheck, getChatHistory, getEngineerReply, getGeometryCheck, getLiveCard, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
+import { ASSEMBLY_UPLOAD_MAX_BYTES, approveCard, chatStreamUrl, chatTicket, confirmGeometryCheck, getCardState, getChatHistory, getEngineerReply, getGeometryCheck, retryGeometryCheck, sendMessage, setCardRepair, uploadAssembly, uploadGeometry }
   from "../api/endpoints.js";
 import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupportedCopy, supportedCopy }
   from "./intake_formats.js";
@@ -62,34 +62,71 @@ if (typeof window !== "undefined") {
 }
 
 /* THE PART'S ONE LIVE CARD (application/card_rule): what its Proceed would start, as the server last sent it to this page.
-   Every answer that can change it carries it (`card`), and the server's live_card push says to read it again. */
-let _card = null;
+   Every answer that can change it carries it (`card`), and the server's live_card push says to read it again. With it
+   goes how the part's reading goes (`part_reading`, GET /chat/card only). Both are drawn in the one slot above the chat
+   box (workspace/chat/live_card.js), which hears them as a "live_card" push with the card on it. */
+let _card = null, _reading = null, _readTimer = null, _saving = null;
+const READ_POLL_MS = 1500;
 export function noteCard(card) {
   if (card === undefined) return;
   _card = card || null;
   deps.card(_card);
+  wsReg.emitPush({ status: "live_card", card: _card, part_reading: _reading });
 }
 /** The live card this page holds, or null. */
 export function liveCard() { return _card; }
 export async function refreshCard(sessionId = getState.sessionId()) {
   if (!sessionId) return null;
-  try { const c = await getLiveCard(sessionId); if (getState.sessionId() === sessionId) noteCard(c); } catch { /* the next answer carries it */ }
+  clearTimeout(_readTimer);
+  try {
+    const d = await getCardState(sessionId);
+    if (getState.sessionId() === sessionId) {
+      _reading = d.part_reading;
+      noteCard(d.card);
+      // WHILE THE PART IS READ the slot follows the reading, and stops asking once it is read
+      if (_reading && _reading.state === "running") _readTimer = setTimeout(() => refreshCard(sessionId), READ_POLL_MS);
+    }
+  } catch { /* the next answer carries it */ }
   return _card;
+}
+/** THE CARD'S REPAIR CHOICE, saved at once ("direct" | "repair"): one save after another, and a press waits for the
+ *  last. Resolves to "" when saved, else the one plain line that says why not (the card as it is now is drawn). */
+export function chooseRepair(choice) {
+  const sessionId = getState.sessionId();
+  const save = async () => {
+    const card = _card;
+    if (!sessionId || !card) return "Nothing is waiting for Proceed.";
+    try {
+      const d = await setCardRepair(sessionId, card.id, card.revision, choice);
+      if (getState.sessionId() === sessionId) noteCard(d.card || null);
+      return "";
+    } catch (e) {
+      if (e && "card" in e) noteCard(e.card); else await refreshCard(sessionId);
+      return (e && e.status !== 401 && e.message) || "That did not save. Pick again.";
+    }
+  };
+  const mine = (_saving || Promise.resolve()).then(save, save);
+  _saving = mine;
+  mine.finally(() => { if (_saving === mine) _saving = null; });
+  return mine;
 }
 let _pressing = false;
 /** ONLY THE CARD'S PROCEED STARTS ANYTHING (Areen, 18 Dec): the press goes with the id and the revision of the card on
  *  screen, so one that changed meanwhile is refused and shown as it is now. `of`: the card the button stands on
- *  ({study} | {version} | {}), never another one's. Resolves to whether it started. */
-export async function pressCard(of = {}) {
+ *  ({study} | {version} | {}), never another one's. `tell(line)`: where a press that started nothing says why (the
+ *  slot's card itself), else the chat. A repair pick still being saved goes first. Resolves to whether it started. The
+ *  approved card goes into the conversation as the record (it stands for the press: no "Proceed" line is said). */
+export async function pressCard(of = {}, tell = (line) => deps.chat("assistant", line)) {
   const sessionId = getState.sessionId();
   if (!sessionId || _pressing) return false;
   _pressing = true;
   try {
+    if (_saving) await _saving;
     const card = _card || await refreshCard(sessionId);
     const ref = of.study ?? of.version ?? null;
     if (!card || (ref != null && String(card.ref) !== String(ref))) {
       await refreshCard(sessionId);
-      deps.chat("assistant", _card ? `That card is out of date. The one waiting now is "${_card.title}".`
+      tell(_card ? `That card is out of date. The one waiting now is "${_card.title}".`
         : "Nothing is waiting for Proceed. Tell me what to mesh.");
       return false;
     }
@@ -97,7 +134,6 @@ export async function pressCard(of = {}) {
     await flushIntake();
     const d = await approveCard(sessionId, card.id, card.revision);
     noteCard(d.card);
-    deps.chat("user", "Proceed");
     if (d.change_of && d.job_id) {
       if (d.reply) deps.chat("assistant", d.reply);
       deps.onChangeStarted(d.change_of, d.job_id, { sessionId });
@@ -106,7 +142,7 @@ export async function pressCard(of = {}) {
     return true;
   } catch (e) {
     if (e && "card" in e) noteCard(e.card); else await refreshCard(sessionId);
-    if (!e || e.status !== 401) deps.chat("assistant", (e && e.message) || "That did not start. Press Proceed again.");
+    if (!e || e.status !== 401) tell((e && e.message) || "That did not start. Press Proceed again.");
     return false;
   } finally { _pressing = false; }
 }
@@ -267,6 +303,9 @@ async function upload(file, many) {
   // words that say the limit and what to do instead.
   const btn = $("upload-btn"), lbl = $("file-label");
   btn.disabled = true; btn.textContent = "Uploading…";
+  // THE PART IS BEING READ from this moment: the slot above the chat box says so until the server says how it went
+  _reading = { state: "running", why: "", seconds: 0 };
+  noteCard(null);
   lbl.textContent = lbl.title = many ? `${many.length} files (one assembly)` : file.name;
   // A large file travels straight to storage and can take minutes, so the button counts it up,
   // then says what happens while the server reads it back.
@@ -281,6 +320,7 @@ async function upload(file, many) {
     const d = many ? await uploadAssembly(many) : await uploadGeometry(file, { onProgress: progress });
     setState.sessionId(d.session_id);
     deps.sessionStarted(d.session_id);
+    refreshCard(d.session_id);
     lbl.textContent = lbl.title = d.step_filename; lbl.className = "ready";
     // The geometry a session was opened on is FINAL: the intake conversation, the admission
     // verdict and the approved contract are all bound to it, so swapping the file underneath
@@ -292,6 +332,7 @@ async function upload(file, many) {
     if (d.intake_greeting) deps.chat("assistant", d.intake_greeting);
     watchGeometryCheck(d.session_id);
   } catch (e) {
+    _reading = null; noteCard(null);
     btn.disabled = false; btn.textContent = "Upload geometry";
     lbl.textContent = "No geometry file selected"; lbl.title = ""; lbl.className = "";
     // stays until dismissed or the next upload: a refusal says what to do instead, and that
@@ -1018,7 +1059,9 @@ export function resumeSession(sessionId, history, { watch = true } = {}) {
   if (btn) btn.remove();
   const inp = $("step-file-input"); if (inp) inp.disabled = true;
   deps.choices((history && history.choices) || [], sendText);
+  _reading = null;
   noteCard(history && history.card);
+  refreshCard(sessionId);              // (how the part's reading goes is the card read's, not the history's)
   if (history && history.brief) deps.brief(history.brief);
   enableInput();
   if (watch) watchGeometryCheck(sessionId);
@@ -1094,7 +1137,9 @@ export function mountComposer() {
   // THE CHAT FOR THE WORKSPACE PACKAGES (workspace/registry.chat): their sends go the one way a typed message goes
   wsReg._bindChat({
     send: (text, { context } = {}) => sendText(String(text || "").trim(), { extra: context ? { context } : null }),
-    press: (of) => pressCard(of || {}),
+    press: (of, tell) => pressCard(of || {}, tell || undefined),
+    repair: (choice) => chooseRepair(choice),
+    card: () => ({ card: _card, part_reading: _reading }),
     stopTurn: () => { const sid = getState.sessionId(); return sid ? stopTalk(sid) : Promise.resolve(null); },
     controlsHost,
   });

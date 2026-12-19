@@ -27,7 +27,7 @@ import { configure as configureStream, lastSeq, replay, start as startStream, te
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
 import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer, reopenStage, resumeEngineerReply,
-  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, noteCard, pressCard,
+  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, noteCard,
   setPlaceholder, showRunFile }
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
@@ -272,13 +272,6 @@ function attachJob(id, { replayHistory = false, message = "", origin = getState.
   startStream(replayHistory ? 0 : undefined);
 }
 
-/* THE PLAN'S PROCEED: the press of the part's live card (shell/composer.pressCard), never a word in the chat. A press
-   that did not start leaves the button ready for the next one. */
-const proceedPlan = async () => {
-  const go = document.querySelector("#plan-bar .rc-go");
-  if (!(await pressCard()) && go) go.disabled = false;
-};
-
 /* WHERE A RUN'S BOX GOES - one definition, for a run started here, a run reloaded and an earlier run of the same
    conversation: at the end of what the conversation shows at that moment. A reload draws the stored conversation
    first, in the order core/conversation.js says, so the box lands where it did live. */
@@ -319,9 +312,7 @@ configureComposer({
   chat: (role, text, extra) => Stage.chat(role, text, undefined, extra),
   pending: () => Stage.pending(),
   replyLater: (el) => Stage.replyLater(el),
-  brief: (b) => Stage.brief(b, null, briefParts, proceedPlan),
-  // a change to a delivered mesh waits on the live card: its Proceed stands in the same bar as the plan's
-  card: (c) => Stage.changeBar(c, proceedPlan),
+  brief: (b) => Stage.brief(b, null, briefParts),
   // the buttons under an application question: what the mesh is for, an FEA part's analysis type
   choices: (list, pick) => Stage.choices(list, pick),
   supportedCopy: (t, short) => Stage.setSupportedCopy(t, short),
