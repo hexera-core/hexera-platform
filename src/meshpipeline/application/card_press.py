@@ -494,7 +494,10 @@ async def _start_family(ask: _Ask, session: Any, row: dict[str, Any]) -> dict[st
     except VS.VersionError as exc:
         raise Refused(NOT_STARTED.format(why=str(exc).rstrip("."))) from exc
     n = len(got["started"])
-    line = f"The mesh family has started: {n} meshes at once. I'll show them side by side when they are done."
+    line = (f"The mesh family has started: {n} meshes at once. I'll show them side by side when they are done."
+            if not got.get("added") else
+            f"Building {n} more mesh{'es' if n > 1 else ''} in the family. I'll show {'them' if n > 1 else 'it'} "
+            "with the others when done.")
     await _say(ask, line)
     return {"reply": line, "study_id": str(row.get("ref"))}
 

@@ -85,6 +85,22 @@ FIX_FAMILY = _tool(
      "why": {"type": "string", "description": "one line the user reads on the round"}},
     ["roles", "why"])
 
+EXTEND_FAMILY = _tool(
+    "extend_family",
+    "Add a mesh to a mesh family this part already has, finished or still building, when the user asks for one more "
+    "(\"add a finer one at 1.8 mm\"). It puts up ONE card that adds to the SAME family: its study, its next round, "
+    "its budget raised by the meshes added, saved in its set with the others. Never propose_study or propose_family "
+    "for it. Give each new mesh its size_mm when the user gave one (their number as it is), else its scale (every "
+    "size of the family's base mesh x scale; the fine mesh's scale / the ratio is one step finer). It becomes the "
+    "part's one card; only its Proceed button starts it. When it is built you are woken with the real counts.",
+    {"study": {"type": "string", "description": "the family's study id; left out, this part's newest family"},
+     "members": {"type": "array", "items": {"type": "object", "properties": {
+         "size_mm": {"type": "number", "description": "the size the user asked for, in mm"},
+         "scale": {"type": "number", "description": "every size of the base mesh x this, when no size was given"},
+         "role": {"type": "string", "description": "its short name on the card, e.g. 'extra fine'"}}},
+         "description": "one per mesh to add"}},
+    ["members"])
+
 COMPUTE_GCI = _tool(
     "compute_gci",
     "Grid convergence index (Celik et al. 2008) from the user's OWN solver numbers, one per mesh of a family (e.g. "
@@ -100,7 +116,8 @@ R.prompt(
     "or hand off a mesh, and at the end of a study for its winner. It saves only when they press "
     "Proceed on its card. With no delivered mesh there is nothing to save: just say so. For a mesh-independence "
     "check, or when the user asks for coarse, medium and fine or several tries of one mesh, propose_family: ONE card "
-    "for all of them, straight away, on a fresh part too. Its counts are estimates, so say 'about'; the finished card "
+    "for all of them, straight away, on a fresh part too. One more mesh in a family they already have (finished or building) is "
+    "extend_family: it adds to that family, never a new study. Its counts are estimates, so say 'about'; the finished card "
     "shows the real ones. Say the budget in words: the three meshes, each looked at and fixed, and the builds past "
     "them ('3 meshes, plus up to 3 more builds to put the same fix on every level or even out a step'). Every level "
     "is looked at and its bad spots fixed, the same fix on every level; untouched levels only when the user's own "
@@ -163,6 +180,22 @@ async def propose_family(session: Any, args: dict) -> dict:
     LP.must_say(session, got["budget_words"], spare=got["spare"])
     return {"on_the_card": "the mesh family", "study": got["study"], "rows": got["card"]["rows"],
             "warnings": got["warnings"], "say": LEAD.say_words(got["mode"], got["budget_words"]), "next": _WAITS}
+
+
+@R.tool(EXTEND_FAMILY, lists=("talk",), roles=("lead",))
+async def extend_family(session: Any, args: dict) -> dict:
+    from meshpipeline.application import study_lead as LEAD
+    sid = str(session.session_id)
+    study = str(args.get("study") or "") or await asyncio.to_thread(LEAD.latest_family, sid)
+    if not study:
+        return _refused("this part has no mesh family to add to: propose_family makes one")
+    try:
+        got = await VS.propose_extension(sid, study, members=args.get("members") or [])
+    except (VS.VersionError, ValueError, TypeError) as e:
+        return _refused(str(e))
+    _card_up(sid, "family", got["study"], got["card"])
+    return {"on_the_card": "the family with the mesh added", "study": got["study"], "rows": got["card"]["rows"],
+            "warnings": got["warnings"], "next": _WAITS}
 
 
 @R.tool(FIX_FAMILY, lists=("talk",), roles=("lead",))
@@ -264,4 +297,4 @@ async def on_turn_end(session: Any, outcome: Any = None) -> None:
     await _logged(_turn_end(str(session.session_id)), "the turn_end hook")
 
 
-__all__ = ["compute_gci", "fix_family", "on_study_ended", "on_turn_end", "propose_family", "propose_version"]
+__all__ = ["compute_gci", "extend_family", "fix_family", "on_study_ended", "on_turn_end", "propose_family", "propose_version"]

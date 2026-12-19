@@ -1354,6 +1354,8 @@ async def start_family(session_id: str, study_id: str) -> dict:
     {"round", "builds"}."""
     p = await _family_of(session_id, study_id)
     if p["status"] != "proposed":
+        if (p["payload"].get("extend") or {}).get("members"):
+            return await _start_extension(session_id, str(study_id), p)
         raise VersionError("that mesh family has already started")
     pay = dict(p["payload"])
     todo = [m for m in pay["plan"] if not m.get("kept")]
@@ -1408,7 +1410,13 @@ async def family_facts(study_id: str) -> str:
                     if got["own_rework"] else "")
         lines.append(f"  {m['role']}: {line}")
     off = []
-    for pair, r in zip(("coarse to medium", "medium to fine"), table["ratios"], strict=True):
+    plan = pay["plan"]
+    for a, b, r in zip(plan, plan[1:], table["ratios"], strict=False):
+        pair = f"{a['role']} to {b['role']}"
+        if a.get("added") or b.get("added"):
+            lines.append(f"  {pair}: " + (f"{r:.2f} per direction" if r else "no ratio, a mesh is missing")
+                         + " (a mesh added at its own size, not held to the ratio)")
+            continue
         if r is None:
             off.append(pair)
             lines.append(f"  {pair}: no ratio, a mesh is missing")
@@ -1453,7 +1461,7 @@ def _fix_lines(pay: Mapping, table: Mapping, fixes: dict[str, dict], off: list[s
             out.append(f"A step misses the ratio: fix_family puts it right ({left} build(s) left). Never ask the "
                        "user to start over.")
         else:
-            out.append("The ratio is met. End the family with end_study (no best): its three meshes are then saved "
+            out.append("The ratio is met. End the family with end_study (no best): its meshes are then saved "
                        "together and the card shows the table.")
         return out
     have = {r: {_rounded(c) for c in f["fix"]} for r, f in fixes.items()}
@@ -1476,7 +1484,7 @@ def _fix_lines(pay: Mapping, table: Mapping, fixes: dict[str, dict], off: list[s
             f"{m['role']} {int(m['under_floor'])}" for m in table["members"] if m["role"] in bad) + ".")
     if not redo:
         out.append("The ratio is met and the levels are comparable. End the family with end_study (no best): its "
-                   "three meshes are then saved together and the card shows the table."
+                   "meshes are then saved together and the card shows the table."
                    + (" Say plainly where the bad spots left are, how many, and what it would take." if bad else ""))
         return out
     if left >= len(redo):
@@ -1561,6 +1569,128 @@ async def family_fix_started(session_id: str, study_id: str, roles: Iterable[str
     await store().update_proposal(p["id"], payload=pay, updated_at=_now())
 
 
+# ------------------------------------------------------------------------------------- one more mesh in a family
+def _scale_of(m: Mapping) -> float:
+    return float(m.get("scale_now") or m["scale"])
+
+
+def _cells_at(pay: Mapping, real: Mapping[str, float], scale: float, dims: int) -> int:
+    """About how many cells a member at `scale` has: from the real count of the member nearest to it in size (cells go
+    as 1/h^dims), else from the nearest one's count on the card."""
+    near = sorted(pay["plan"], key=lambda m: abs(math.log(_scale_of(m) / scale)))
+    for m in near:
+        if real.get(m["role"]):
+            return int(round(float(real[m["role"]]) * (_scale_of(m) / scale) ** dims))
+    return int(round(float(near[0]["cells"]) * (float(near[0]["scale"]) / scale) ** dims))
+
+
+def _role_for(scale: float, plan: list[dict], wanted: str, taken: set[str]) -> str:
+    role = " ".join(str(wanted or "").split()).casefold()[:24]
+    if not role:
+        scales = [float(m["scale"]) for m in plan]
+        role = "finer" if scale < min(scales) else "coarser" if scale > max(scales) else "in between"
+    name, k = role, 2
+    while name in taken:
+        name, k = f"{role} {k}", k + 1
+    return name
+
+
+async def propose_extension(session_id: str, study_id: str, *, members: Iterable[Any]) -> dict:
+    """ONE MORE MESH IN A FAMILY (Areen's stack, 19 Dec: "add one more build to the family, finer, at 1.8 mm" got
+    words and no card, then a new one-build study): the card that adds meshes to this same family, started or finished
+    - its study, its next round, its budget raised by the builds it adds, saved in its set. Each new mesh is the
+    family's base commands at its own size: `size_mm` (the user's number, as it is) or `scale` (every size x it).
+    Returns {"study", "card", "warnings"}; nothing builds before the card's Proceed."""
+    p = await _family_of(session_id, study_id)
+    if p["status"] == "proposed":
+        raise VersionError("that mesh family has not started yet: change it with propose_family")
+    pay = dict(p["payload"])
+    dims, base_size = int(pay.get("dims") or 3), _num(pay.get("size_mm"))
+    real = {m["role"]: _num(_facts_of(m["build_obj"]).get("cells")) for m in await _members(session_id, pay)
+            if m["build_obj"] is not None and _delivered(m["build_obj"])}
+    taken = {m["role"] for m in pay["plan"]}
+    adds = []
+    for x in members or []:
+        if not isinstance(x, Mapping):
+            continue
+        size, scale = _num(x.get("size_mm")), _num(x.get("scale"))
+        if size:
+            if not base_size:
+                raise VersionError("this family's commands set no size in mm, so a new mesh can't be given one: give "
+                                   "its scale (every size of the family's base mesh x scale)")
+            scale = size / base_size
+        if not scale or not math.isfinite(scale) or scale <= 0:
+            raise VersionError("give each new mesh its size_mm (the user's number) or its scale")
+        role = _role_for(scale, pay["plan"], str(x.get("role") or ""), taken)
+        taken.add(role)
+        adds.append({"role": role, "scale": scale, "cells": _cells_at(pay, real, scale, dims), "added": True,
+                     **({"size_mm": size} if size else {})})
+    if not adds:
+        raise VersionError("name the mesh to add: its size_mm (the user's number) or its scale")
+    pay["extend"] = {"members": adds}
+    await store().update_proposal(p["id"], payload=pay, updated_at=_now())
+    warnings = [f"the {a['role']} mesh is about {count_words(a['cells'])} cells, above 20 M: it needs the user's own "
+                "words" for a in adds if a["cells"] > 20_000_000]
+    return {"study": str(study_id), "card": family_card_extend(str(study_id), pay, real), "warnings": warnings}
+
+
+def family_card_extend(study_id: str, pay: Mapping, real: Mapping[str, float]) -> dict:
+    """THE CARD THAT ADDS TO A FAMILY: every mesh it already has as it is, each new one with its size and about how
+    many cells, how many builds the press adds, and the set they are saved in."""
+    adds = list((pay.get("extend") or {}).get("members") or [])
+    rows = []
+    for m in sorted([*pay["plan"], *adds], key=lambda m: -float(m["scale"])):
+        if m.get("added") and m in adds:
+            how = f"{m['size_mm']:.3g} mm" if m.get("size_mm") else f"every size \u00d7 {float(m['scale']):.2f}"
+            rows.append([m["role"].capitalize(), f"{how} \u00b7 about {count_words(m['cells'])} cells \u00b7 new"])
+        else:
+            cells = real.get(m["role"])
+            rows.append([m["role"].capitalize(), f"build #{m.get('build')}, as it is"
+                         + (f" \u00b7 {count_words(cells)} cells" if cells else "")])
+    rows.append(["Builds", f"{len(adds)} more, in this family"])
+    rows.append(["Saved as", pay["set"]])
+    return {"kind": "family", "ref": study_id, "title": f"Mesh family \u00b7 {pay['name']}", "rows": rows, "more": 0,
+            "buttons": ["proceed"]}
+
+
+def _added_brief(pay: Mapping, a: Mapping) -> dict:
+    """An added mesh's brief: built as every level of the family is (_family_brief: the shared fix on top, the same
+    mode), from the family's base commands with every size x its own scale - so a count target the base set is left
+    out when the family has a size (it would pull the size off the number asked)."""
+    sized = [c for c in pay["commands"] if c.get("op") != "count_target"]
+    base = sized if has_size(sized) else list(pay["commands"])
+    why = (f"added to the family at the size asked, {float(a['size_mm']):g} mm" if a.get("size_mm") else
+           f"added to the family, every size x {float(a['scale']):.4f}")
+    brief = _family_brief({**pay, "base_build": None, "commands": base}, a, float(a["scale"]), int(a["cells"]),
+                          why=why)
+    return {**brief, "parent": pay.get("base_build")}
+
+
+async def _start_extension(session_id: str, study_id: str, p: Mapping) -> dict:
+    """THE PRESS OF THE ADDING CARD: the family's study runs again with its budget raised by the meshes added, and one
+    round builds them; they join the family's plan in size order, and its end saves them in the same set."""
+    pay = dict(p["payload"])
+    adds = [dict(a) for a in pay["extend"]["members"]]
+    briefs = [_added_brief(pay, a) for a in adds]
+    S = _studies()
+    await asyncio.to_thread(S.reopen_study, study_id, more_builds=len(adds),
+                            user_cells=max(int(a["cells"]) for a in adds))
+    rnd = await asyncio.to_thread(S.start_round, study_id, briefs=briefs,
+                                  why=" and ".join(a["role"] for a in adds).capitalize() + " mesh, added to the family.")
+    for a, w in zip(adds, list(_g(rnd, "workers") or []), strict=False):
+        a["build"] = _g(w, "build")
+    try:
+        from meshpipeline.application import study_lead as LEAD
+        await asyncio.to_thread(LEAD.reopened, str(session_id), study_id)       # (its round wakes this chat again)
+    except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the builds run; the family's end still saves them
+        logger.warning("versions: family %s was not marked open for its lead", study_id, exc_info=True)
+    pay["plan"] = sorted([*pay["plan"], *adds], key=lambda m: -float(m["scale"]))
+    pay.pop("extend", None)
+    await store().update_proposal(p["id"], status="started", payload=pay, updated_at=_now())
+    return {"round": _g(rnd, "n"), "builds": {m["role"]: m.get("build") for m in pay["plan"]},
+            "started": [a["build"] for a in adds if a.get("build") is not None], "added": [a["role"] for a in adds]}
+
+
 def _h(facts: Mapping, dims: int) -> float | None:
     cells = _num(facts.get("cells"))
     for k in _VOLUME_KEYS:
@@ -1582,9 +1712,14 @@ async def finish_family(study_id: str) -> dict | None:
     sid = p["session_id"]
     members = []
     saved: list[str] = []
+    before = set(pay.get("saved") or [])
     for member in await _members(sid, pay):
         role, n, b = member["role"], member["build"], member["build_obj"]
-        if b is not None and _delivered(b):
+        if role in before:
+            # (saved when the family first ended: a family that was added to keeps those versions as they are)
+            member["version"] = "saved before"
+            saved.append(role)
+        elif b is not None and _delivered(b):
             numbers, _missing = _key_numbers(b, pay["card_numbers"])
             refs = [i.ref for i in await available_items(b)]
             try:
@@ -1650,7 +1785,7 @@ def family_card_done(study_id: str, pay: Mapping, members: list[dict]) -> dict:
     elif pay.get("shared_fix"):
         rows.append(["Same fix", fix_card_words(pay["shared_fix"])])
     saved = sum(1 for m in members if m.get("version"))
-    rows.append(["Saved as", pay["set"] if saved == 3 else f"{pay['set']} ({saved} of 3)"])
+    rows.append(["Saved as", pay["set"] if saved == len(members) else f"{pay['set']} ({saved} of {len(members)})"])
     return {"kind": "family", "ref": study_id, "title": f"Mesh family · {pay['name']}", "rows": rows, "more": 0,
             "buttons": []}
 

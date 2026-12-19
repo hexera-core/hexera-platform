@@ -478,6 +478,27 @@ def adopt(session_id: str, study_id: str, kind: str, **meta: Any) -> None:
     _save_session(session_id, state)
 
 
+def reopened(session_id: str, study_id: str) -> None:
+    """A FAMILY OR STUDY THE LEAD HAD ENDED TAKES MORE BUILDS (its card's press, application/version_service): its next
+    round wakes this chat again, as any open study's does, and its end is the lead's once more."""
+    meta = study_meta(study_id) or {"session_id": str(session_id), "woken": []}
+    meta = {**meta, "session_id": str(session_id), "closed": False, "replaced": False}
+    meta.pop("stopped_by_user", None)
+    _save_meta(study_id, meta)
+    state = session_state(session_id)
+    state["studies"] = [*[s for s in state["studies"] if s != study_id], study_id][-50:]
+    _save_session(session_id, state)
+
+
+def latest_family(session_id: str) -> str | None:
+    """This part's newest family the lead put on the card, open or finished: the one "add one more to the family"
+    means."""
+    for sid in reversed(session_state(session_id)["studies"]):
+        if (study_meta(sid) or {}).get("kind") == "family":
+            return sid
+    return None
+
+
 # ------------------------------------------------------------------------------------------------ the user's words
 def turn_words(session: Any) -> tuple[str, dict[str, Any]]:
     """This turn's message and its context (contract 8.3 Context), from the turn record."""
