@@ -82,7 +82,7 @@ class Browser:
         self.name = version["Browser"]
         reached, ws = urlparse(base), urlparse(version["webSocketDebuggerUrl"])
         self._ws = connect(urlunparse(ws._replace(netloc=reached.netloc)),
-                           max_size=None, open_timeout=30)
+                           max_size=None, open_timeout=30, ping_interval=None)
         self._next_id = 0
         return self
 
@@ -107,7 +107,10 @@ class Browser:
         port = self._await_devtools_port()
         version = httpx.get(f"http://127.0.0.1:{port}/json/version", timeout=10).json()
         self.name = version["Browser"]
-        self._ws = connect(version["webSocketDebuggerUrl"], max_size=None, open_timeout=20)
+        # NO KEEPALIVE PING (19 Dec): a busy machine's Chrome, drawing WebGL in software, answered the socket's own ping
+        # later than its 20 s and the socket was cut mid-test ("keepalive ping timeout"), 38 tests in one shard. It is a
+        # local Chrome on loopback, and every command waits under its own timeout, so the ping guarded nothing.
+        self._ws = connect(version["webSocketDebuggerUrl"], max_size=None, open_timeout=20, ping_interval=None)
         self._next_id = 0
 
     def _await_devtools_port(self, limit: float = 30.0) -> int:
