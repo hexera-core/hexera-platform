@@ -113,6 +113,12 @@ def _enqueue_sizing_watch(**kwargs) -> None:
     watch_fea_sizing.apply_async(kwargs=kwargs, countdown=countdown)
 
 
+def _enqueue_study_view(**kwargs) -> None:
+    from meshpipeline.adapters.pipeline_execution.celery import ask_study_build_view
+    # a family or study build's 3D view made from its kept mesh (application/build_mesh.ask_remake)
+    ask_study_build_view(**kwargs)
+
+
 def _route_model(step: str) -> str:
     """The model a step's route asks (the decision cache keys by it: a new model is a new key)."""
     if step == "builder":
@@ -212,6 +218,9 @@ def install_adapters() -> None:
     from meshpipeline.contracts import fea_sizing_remote
     fea_sizing_remote.set_sizing_remote(VmSizing())
     fea_sizing_remote.set_watch_enqueuer(_enqueue_sizing_watch)
+    # a family or study build whose worker kept no 3D view has it made from its kept mesh on the first read
+    from meshpipeline.application import build_mesh
+    build_mesh.use_remaker(_enqueue_study_view)
     # where a waiting check stands in its queue, for the console's line ("queued behind 2 other checks")
     from meshpipeline.adapters.pipeline_execution.geometry_running import queue_state as _geometry_queue_state
     geometry_check.set_queue_reader(_geometry_queue_state)

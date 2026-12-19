@@ -14,6 +14,7 @@ import { get as getState, watch } from "../../core/state.js";
 import { intakeOrder } from "../../core/conversation.js";
 import { Stage, openLightbox } from "../../render/stage.js";
 import { holdPush, resumeSession } from "../../shell/composer.js";
+import { getGeometrySkin } from "../../api/endpoints.js";
 import { openViewer } from "../../viewer/viewer.js";
 import { renderBuildHeader } from "../builds/header.js";
 import { renderBuilds } from "../builds/list.js";
@@ -116,11 +117,23 @@ async function refresh() {
   const sid = ws.sid;
   const [b, s] = await Promise.all([api.listBuilds(sid), api.listStudies(sid)]);
   if (ws.sid !== sid || !b || !Array.isArray(b.builds)) return;
+  const was = new Map((ws.builds || []).map((x) => [x.number, x.status]));
   ws.builds = b.builds;
   if (s && s.studies) ws.studies = s.studies;
   for (const x of ws.builds) { ws.live.delete(x.number); if (x.status === "building") { ws.full.delete(x.number); ws.outputs.delete(x.number); } }
   followLive();
   frame();
+  // the shown build has just ended: its mesh takes the place of the part drawn while it built
+  const shown = ws.builds.find((x) => x.number === ws.shown);
+  if (shown && was.get(shown.number) === "building" && shown.status !== "building") await reshow(shown);
+}
+
+/* build `b`'s viewer opened again: the one drawn while it built goes, its mesh (or why it has none) comes */
+async function reshow(b) {
+  const old = $(`viewer-${b.job_id || `build-${ws.sid}-${b.number}`}`);
+  if (!old || old.hidden) return;
+  old.remove();
+  await showBuild(b.number, { chip: false, bring: false });
 }
 function refreshSoon(ms = 800) { clearTimeout(ws.refreshT); ws.refreshT = setTimeout(refresh, ms); }
 
@@ -496,7 +509,11 @@ function viewerApiOf(job, ms = 20000) {
 function viewerOpts(b) {
   const o = { files: [], createdAt: b.started_at, endedAt: b.ended_at, sid: ws.sid, build: b.number,
               loadSurface: () => api.buildSurface(ws.sid, b.number) };
-  if (b.status === "building") o.noMesh = `#${b.number} is still building.`;
+  if (b.status === "building") {
+    o.noMesh = `#${b.number} is still building.`;
+    // the part's CAD meanwhile, the stage's own skin of it (never an error on a build that has not ended)
+    o.cadSkin = () => getGeometrySkin(ws.sid);
+  }
   else if (b.status === "not_delivered" || b.status === "stopped") {
     o.noMesh = `#${b.number} was ${b.status === "stopped" ? "stopped" : "not delivered"}, so it has no mesh to show.`;
     o.metrics = { pass: false };

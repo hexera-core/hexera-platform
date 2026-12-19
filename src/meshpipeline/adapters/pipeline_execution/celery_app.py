@@ -128,6 +128,9 @@ celery_app.conf.update(
         # WORKSPACE STUDIES (package 04): each worker Opus of a study builds on a queue of its own, so a study never
         # slows another user's chat; its fleet is sized apart (deploy/gcp/worker/study_workers.md)
         "worker.tasks.study_worker_turn": {"queue": "study_workers"},
+        # a family or study build's 3D view made from its kept mesh, when its worker kept none (application/build_mesh):
+        # seconds to a minute of the meshers, like a geometry check
+        "worker.tasks.study_build_view": {"queue": "geometry_checks"},
         "tasks.cleanup.purge_expired_workspaces":  {"queue": "cleanup_tasks"},
         "tasks.cleanup.reap_stalled_jobs":         {"queue": "cleanup_tasks"},
         "tasks.cleanup.reconcile_orphan_artifacts": {"queue": "cleanup_tasks"},

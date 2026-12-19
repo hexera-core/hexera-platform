@@ -299,20 +299,33 @@ PICTURE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,79}$")
 
 
 def compare_picture_key(job_id: str, name: str) -> str:
+    return compare_picture_key_at(f"jobs/{job_id}", name)
+
+
+def compare_picture_key_at(prefix: str, name: str) -> str:
+    """The picture's key in a build's folder (application/build_mesh.BuildMesh.prefix: a job's or a study build's)."""
     if not PICTURE_NAME.match(str(name)):
         raise ValueError("not a picture name")
-    return f"jobs/{job_id}/compare/{name}.png"
+    return f"{prefix}/compare/{name}.png"
 
 
 def put_compare_picture(job_id: str, name: str, png: bytes) -> None:
-    _put_bytes(compare_picture_key(job_id, name), png, "image/png")
+    put_compare_picture_at(f"jobs/{job_id}", name, png)
+
+
+def put_compare_picture_at(prefix: str, name: str, png: bytes) -> None:
+    _put_bytes(compare_picture_key_at(prefix, name), png, "image/png")
 
 
 def get_compare_picture(job_id: str, name: str) -> bytes | None:
+    return get_compare_picture_at(f"jobs/{job_id}", name)
+
+
+def get_compare_picture_at(prefix: str, name: str) -> bytes | None:
     """The stored picture, or None when there is none (a bad name is none)."""
     from meshpipeline.contracts.object_storage import get_object_store
     try:
-        key = compare_picture_key(job_id, name)
+        key = compare_picture_key_at(prefix, name)
     except ValueError:
         return None
     store = get_object_store()
@@ -321,14 +334,30 @@ def get_compare_picture(job_id: str, name: str) -> bytes | None:
     return store.get_bytes(object_key=key)
 
 
+def put_json_at(key: str, body: dict) -> None:
+    """A small JSON object put at `key` (a build's own marks and payloads)."""
+    _put_json(key, body)
+
+
 async def stored_grid(job_id: str, *, surface: Mapping | None = None, db=None) -> dict | None:
     """The job's grid payload: the cached one, else made now from its viewer payload's surface (or `surface`, when
     the caller has it already) and cached. None when the job has no surface."""
+    async def load() -> Mapping | None:
+        if surface is not None:
+            return surface
+        data = await viewer_payload(str(job_id), db=db)
+        return (data or {}).get("surface") if data else None
+    return await stored_grid_at(f"jobs/{job_id}", load, label=str(job_id))
+
+
+async def stored_grid_at(prefix: str, load, *, label: str = "") -> dict | None:
+    """A build's grid payload in its folder (`prefix`: a job's or a study build's, application/build_mesh): the cached
+    one, else made now from the surface `load()` gives and cached. None when there is no surface."""
     import asyncio
     import json
 
     from meshpipeline.contracts.object_storage import get_object_store
-    key = grid_key(str(job_id))
+    key = f"{prefix}/{GRID_NAME}"
     store = get_object_store()
     try:
         if await asyncio.to_thread(lambda: store.exists(object_key=key)):
@@ -337,10 +366,8 @@ async def stored_grid(job_id: str, *, surface: Mapping | None = None, db=None) -
             if isinstance(got, dict) and got.get("patches") is not None:
                 return got
     except Exception:  # noqa: BLE001 - a cache that cannot be read is made again
-        logger.info("grid payload cache unreadable for job %s", job_id, exc_info=True)
-    if surface is None:
-        data = await viewer_payload(str(job_id), db=db)
-        surface = (data or {}).get("surface") if data else None
+        logger.info("grid payload cache unreadable for %s", label or prefix, exc_info=True)
+    surface = await load()
     if not surface:
         return None
     from meshpipeline.render.surface_extras import for_workspace
@@ -348,9 +375,10 @@ async def stored_grid(job_id: str, *, surface: Mapping | None = None, db=None) -
     try:
         await asyncio.to_thread(_put_json, key, grid)
     except Exception:  # noqa: BLE001 - served uncached; the next ask makes it again
-        logger.warning("grid payload not cached for job %s", job_id, exc_info=True)
+        logger.warning("grid payload not cached for %s", label or prefix, exc_info=True)
     return grid
 
 
-__all__ = ["GRID_MAX_FACES", "GRID_NAME", "compare_picture_key", "get_compare_picture", "grid_key", "grid_of",
-           "put_compare_picture", "stored_grid", "viewer_payload"]
+__all__ = ["GRID_MAX_FACES", "GRID_NAME", "compare_picture_key", "compare_picture_key_at", "get_compare_picture",
+           "get_compare_picture_at", "grid_key", "grid_of", "put_compare_picture", "put_compare_picture_at", "put_json_at",
+           "stored_grid", "stored_grid_at", "viewer_payload"]

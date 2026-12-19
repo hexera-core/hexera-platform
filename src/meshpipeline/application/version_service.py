@@ -502,6 +502,18 @@ def _picture_key(picture: Any) -> str | None:
     return None
 
 
+async def _study_artifacts(build: Any) -> list[dict]:
+    """A family or study build's downloads (it has no job: its worker kept them under the study,
+    application/study_workers.keep_outputs), as the rows a job's artifacts give. [] when none were kept."""
+    from meshpipeline.application.build_mesh import mesh_of
+    m = mesh_of(build)
+    if m is None or m.job_id or not m.study_id:
+        return []
+    from meshpipeline.application.study_workers import study_outputs
+    _engine, rows = await asyncio.to_thread(study_outputs, m.study_id, m.number)
+    return [{"artifact_type": t, "logical_key": k, "storage_key": key, "size_bytes": size} for t, k, key, size in rows]
+
+
 async def available_items(build: Any) -> list[Item]:
     """What the build delivered that a version can carry, in the download menu's order: the case bundle, the solver
     files, the mesh, the reports; then the settings and the pictures."""
@@ -509,7 +521,7 @@ async def available_items(build: Any) -> list[Item]:
     engine = str(_g(build, "engine") or "")
     items: list[Item] = []
     job_id = _g(build, "job_id")
-    rows = await store().build_artifacts(str(job_id)) if job_id else []
+    rows = await store().build_artifacts(str(job_id)) if job_id else await _study_artifacts(build)
     for a in rows:
         cls = str(getattr(_g(a, "artifact_type"), "value", _g(a, "artifact_type")) or "")
         logical = str(_g(a, "logical_key") or cls)
