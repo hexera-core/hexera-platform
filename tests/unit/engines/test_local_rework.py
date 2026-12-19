@@ -255,6 +255,154 @@ def test_tmp96_layers_redone_in_the_area_keep_every_cell_outside(tmp_path, args,
     assert rec["after"]["area_worst_non_ortho"] <= max(rec["before"]["area_worst_non_ortho"], 65.0)
 
 
+# a hex core's own make-up: layers, a thin band of tetrahedra and pyramids, cubes above (lab missile rw_4)
+_FACES = {4: ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3)),
+          5: ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)),
+          6: ((0, 2, 1), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)),
+          7: ((0, 3, 2, 1), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4))}
+
+
+def _cells_to_polymesh(case: Path, P_mm: np.ndarray, cells: list[np.ndarray], wall_z: float = 0.0) -> None:
+    """Mixed cells (gmsh node order: 4 tet, 5 hex, 6 prism, 7 pyramid, as (type, nodes)) written as a polyMesh in
+    metres: every face wound out of its owner, internal faces upper-triangular, z = wall_z "wall", the rest "far"."""
+    seen: dict[tuple, list] = {}
+    for c, (t, v) in enumerate(cells):
+        x0 = P_mm[v].mean(axis=0)
+        for loc in _FACES[t]:
+            f = v[list(loc)]
+            x = P_mm[f]
+            nrm = np.cross(x - x[0], np.roll(x, -1, axis=0) - x[0]).sum(axis=0)
+            if np.dot(nrm, x.mean(axis=0) - x0) < 0:
+                f = f[::-1]
+            k = tuple(sorted(f.tolist()))
+            if k in seen:
+                seen[k].append(c)
+            else:
+                seen[k] = [f, c]
+    inner, wall, far = [], [], []
+    for f, *cs in seen.values():
+        if len(cs) == 2:
+            a, b = cs
+            inner.append((a, b, f) if a < b else (b, a, f[::-1]))
+        elif np.all(np.abs(P_mm[f, 2] - wall_z) < 1e-9):
+            wall.append((cs[0], f))
+        else:
+            far.append((cs[0], f))
+    inner.sort(key=lambda r: (r[0], r[1]))
+    faces = [r[2] for r in inner] + [r[1] for r in wall] + [r[1] for r in far]
+    sz = np.array([len(f) for f in faces])
+    pats = _patches([("wall", "wall"), ("far", "patch")], [len(wall), len(far)])
+    pats[0]["startFace"], pats[1]["startFace"] = len(inner), len(inner) + len(wall)
+    M = {"points": P_mm / 1000.0, "verts": np.concatenate(faces).astype(np.int64),
+         "start": np.r_[0, np.cumsum(sz)[:-1]], "size": sz,
+         "owner": np.asarray([r[0] for r in inner] + [r[0] for r in wall] + [r[0] for r in far]),
+         "neighbour": np.asarray([r[1] for r in inner]), "patches": pats, "n_cells": len(cells),
+         "n_internal": len(inner)}
+    pm = case / "constant" / "polyMesh"
+    pm.mkdir(parents=True)
+    LR.write(pm, M)
+
+
+def _hexcore_box(case: Path) -> None:
+    """A 40 x 40 x 22 mm box as a hex core has it: three prism layers (3 mm) on the floor, a 4 mm band of tetrahedra
+    with pyramids under the cubes, then three rows of 5 mm cubes (from z = 7 mm)."""
+    gmsh.initialize(["-noenv"], interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        geo = gmsh.model.geo
+        p = [geo.addPoint(x, y, 0, 2.5) for x, y in ((0, 0), (40, 0), (40, 40), (0, 40))]
+        s = geo.addPlaneSurface([geo.addCurveLoop([geo.addLine(p[i], p[(i + 1) % 4]) for i in range(4)])])
+        lay = geo.extrude([(2, s)], 0, 0, 3, numElements=[1, 1, 1], heights=[0.2, 0.5, 1.0], recombine=True)
+        top = geo.extrude([(2, lay[0][1])], 0, 0, 4)[0][1]
+        geo.synchronize()
+        for _d, c in gmsh.model.getBoundary([(2, top)], oriented=False):
+            geo.mesh.setTransfiniteCurve(abs(c), 9)
+        geo.mesh.setTransfiniteSurface(top)
+        geo.mesh.setRecombine(2, top)
+        geo.extrude([(2, top)], 0, 0, 15, numElements=[3], recombine=True)
+        geo.synchronize()
+        gmsh.model.mesh.generate(3)
+        tag, xyz, _ = gmsh.model.mesh.getNodes()
+        P = np.asarray(xyz, float).reshape(-1, 3)
+        num = np.full(int(np.max(tag)) + 1, -1, np.int64)
+        num[np.asarray(tag, np.int64)] = np.arange(len(tag))
+        cells = []
+        for t, k in ((6, 6), (4, 4), (7, 5), (5, 8)):
+            rows = num[np.asarray(gmsh.model.mesh.getElementsByType(t)[1], np.int64)].reshape(-1, k)
+            cells += [(t, r) for r in rows]
+    finally:
+        gmsh.finalize()
+    used = np.unique(np.concatenate([v for _t, v in cells]))
+    new = np.full(len(P), -1, np.int64)
+    new[used] = np.arange(len(used))
+    _cells_to_polymesh(case, P[used], [(t, new[v]) for t, v in cells])
+
+
+def _cube_ids(case: Path, triangles: bool = False) -> set[tuple]:
+    """Each cube of the mesh as its box (mm, rounded): the same cube before and after a rework. `triangles`: a box
+    whose square side was cut in two in its plane (a fill against it) counts too."""
+    from meshpipeline.engines.bodyfit import cube_split as CS
+    m = CM.read(case)
+    B = CS.boxes(m, np.arange(m["n_cells"]), triangles=triangles)
+    return {tuple(np.round(np.r_[lo, hi] * 1000.0, 6).tolist()) for lo, hi in zip(B["lo"][B["ok"]], B["hi"][B["ok"]],
+                                                                                 strict=True)}
+
+
+@pytest.mark.parametrize("args", [{"n": 5, "first_mm": 0.1}, {"n": 4, "first_mm": 0.3, "growth": 1.0}])
+def test_tmp96_layers_redone_keep_every_cube_and_fill_only_the_band(tmp_path, args):
+    _hexcore_box(tmp_path)
+    cubes0 = _cube_ids(tmp_path)
+    assert len(cubes0) == 192
+    rec = LR.rework_layers(tmp_path, {"point": [20, 20, 1], "radius_mm": 16}, args)
+    assert rec["ok"] and rec["changed"], rec.get("why")
+    assert rec["outside"]["cells_changed_outside"] == 0 and rec["outside"]["kept_points_identical"]
+    v = _valid(tmp_path)
+    assert all(v[k] for k in ("positive", "closed", "pointing", "upper", "unique_faces")), v
+    assert v["volume"] == pytest.approx(40 * 40 * 22 * 1e-9, rel=1e-9)
+    # the new stack is no taller than the old: the band's 4 mm is room enough, every cube stays (the old area
+    # took every cube within reach and filled their space with tetrahedra)
+    assert rec["area"]["cubes_taken"] == 0 and rec["area"]["room"] == "band"
+    assert _cube_ids(tmp_path) == cubes0
+    assert _stack_at(tmp_path, 20, 20)[0] == args["n"]
+
+
+def test_tmp96_a_taller_stack_takes_only_the_cubes_it_needs_room_from(tmp_path):
+    _hexcore_box(tmp_path)
+    cubes0 = _cube_ids(tmp_path)
+    # 5 layers from 0.6 mm, growth 1.25: about 4.9 mm, through the band's 4 mm to within a band cell of the cubes
+    rec = LR.rework_layers(tmp_path, {"point": [20, 20, 1], "radius_mm": 16},
+                           {"n": 5, "first_mm": 0.6, "growth": 1.25})
+    assert rec["ok"] and rec["changed"], rec.get("why")
+    assert rec["outside"]["cells_changed_outside"] == 0
+    taken = rec["area"]["cubes_taken"]
+    assert rec["area"]["room"] == "band" and 0 < taken <= 64     # the first row at most
+    after = _cube_ids(tmp_path, triangles=True)
+    assert len(cubes0 - after) == taken                          # every other cube keeps its box
+    assert {c for c in cubes0 if c[2] >= 12.0 - 1e-6} <= after   # never a row above the first
+
+
+def test_tmp96_a_bad_spot_takes_the_kept_cells_round_it_never_a_layer_cell(tmp_path):
+    _hexcore_box(tmp_path)
+    m = CM.read(tmp_path)
+    vol, cc = CM.volumes_and_centres(m)
+    kind = CM.kind_of_cells(m)
+    ni = len(m["neighbour"])
+    # a face between two band cells in the middle of the box
+    band = np.flatnonzero((kind[m["owner"][:ni]] == LR.TET) & (kind[m["neighbour"]] == LR.TET))
+    fc = np.array([m["points"][LR._face(m, f)].mean(axis=0) for f in band.tolist()])
+    f = int(band[np.argmin(np.linalg.norm(fc - [0.02, 0.02, 0.005], axis=1))])
+    area = np.zeros(m["n_cells"], bool)
+    got = LR._round_spots(m, kind, area, cc, m, vol, np.array([f]))
+    assert got.any() and not (got & (kind == LR.PRISM)).any()
+    assert got[m["owner"][f]] and got[m["neighbour"][f]]
+    # every cell taken is near the spot: within SPOT_REACH of its own cells' edge
+    h = 2.0 * float(np.cbrt(max(vol[m["owner"][f]], vol[m["neighbour"][f]])))
+    assert np.linalg.norm(cc[got] - fc[np.flatnonzero(band == f)[0]], axis=1).max() <= LR.SPOT_REACH * h + 1e-12
+    # cells already in the area are not taken again; no face, nothing taken
+    assert not (LR._round_spots(m, kind, got, cc, m, vol, np.array([f])) & got).any()
+    assert not LR._round_spots(m, kind, area, cc, m, vol, np.zeros(0, np.int64)).any()
+
+
 def test_tmp96_a_count_change_nests_the_new_levels_in_the_old_at_the_border():
     pat = LR.level_pattern(np.array([0.0, 0.2, 0.7, 1.7]), 5)
     assert pat["kind"] == "split" and sum(pat["split"]) == 5 and pat["split"][2] == 3   # the thickest split most
