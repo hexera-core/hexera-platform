@@ -97,9 +97,30 @@ def event_vocabulary():
     return tuple(E.EVENT_TYPES), tuple(E.STAGES)
 
 
+#: the page's own package loader (main.js bootLive -> workspace/plugins.js): the same module URL, so the same instance
+PACKAGES_IN = """(async () => {
+  const m = await import('/static/js/workspace/plugins.js');
+  const names = await m.loaded;
+  return {names, failed: [...m.failed]};
+})()"""
+
+
+def workspace_in(page) -> list:
+    """THE WORKSPACE PACKAGES ARE IN (19 Dec): the page is ready before its packages have loaded (each is asked for
+    with a HEAD, then imported), and a push sent to a package's listener before then reached nobody - on a busy machine
+    a viewer card never came (hexsweep-7). Waits for the loader; a package that should be there and did not load
+    fails here, by name. The names that loaded."""
+    page.wait_for("!!globalThis.__hexeraWorkspacePackages", what="the workspace package loader")
+    got = page.evaluate(PACKAGES_IN, timeout=60)
+    assert not got["failed"], f"workspace packages did not load: {got['failed']} (loaded: {got['names']})"
+    assert "chat" in got["names"], f"the chat package is not there: loaded {got['names']}"
+    return got["names"]
+
+
 @pytest.fixture
 def live(page, base_url):
     page.open(f"{base_url}/ui", ready="document.getElementById('stage').children.length > 0")
+    workspace_in(page)
     return page
 
 
