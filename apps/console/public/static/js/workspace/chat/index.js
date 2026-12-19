@@ -48,12 +48,13 @@ function hideProceed(list) {
 }
 /* A FINISHED FAMILY'S MESHES: its table names the build that stands for each member, after any rebuild ("Coarse",
  * "#5 · 18 k cells · ..."; version_service.family_card_done writes the rows from the record). Its link compares those,
- * never the first round's builds; a card still to approve names no build and shows the study. */
-const MEMBER = /^(coarse|medium|fine)$/i;
-const familyBuilds = (card) => (card.rows || [])
-  .filter((r) => MEMBER.test(String(r[0] || "")))
-  .map((r) => /^#(\d+)\b/.exec(String(r[1] || "")))
-  .filter(Boolean).map((m) => Number(m[1]));
+ * never the first round's builds; a card still to approve names no build and shows the study. A member row is one
+ * whose value starts with its build ("#n"), whatever the member is called: coarse, medium, fine and every member
+ * extend_family adds ("Finer", "Extra fine", "In between"). A member not delivered ("build #n was not delivered") and
+ * the other rows (Ratio, Saved as, ...) name none. */
+const familyBuilds = (card) => [...new Set((card.rows || [])
+  .map((r) => /^#(\d+)(?:\s|$)/.exec(String(r[1] || "")))
+  .filter(Boolean).map((m) => Number(m[1])))];
 const LINKS = {
   family: (card) => {
     const builds = familyBuilds(card);

@@ -463,3 +463,27 @@ def test_the_card_fits_a_narrow_chat(chat):
         chat.evaluate("""(() => { const e = document.querySelector('.ws-chat-edge'); for (let i = 0; i < 8; i++)
           e.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); })()""")
         chat._send("Emulation.clearDeviceMetricsOverride", {})
+
+
+#: a finished family of four (extend_family added "Finer"; 20 Dec): every member row names its build, the others none
+FOUR = {"kind": "family", "ref": "st_9", "title": "Shaft family", "more": 0, "buttons": [], "state": "approved",
+        "rows": [["Coarse", "#5 \u00b7 18 k cells \u00b7 h 2.1 mm \u00b7 worst shape 0.31"],
+                 ["Medium", "#2 \u00b7 57 k cells \u00b7 h 1.4 mm \u00b7 worst shape 0.33"],
+                 ["Fine", "#3 \u00b7 177 k cells \u00b7 h 0.97 mm \u00b7 worst shape 0.34"],
+                 ["Finer", "#8 \u00b7 520 k cells \u00b7 h 0.68 mm \u00b7 worst shape 0.35"],
+                 ["Extra fine", "build #9 was not delivered"],
+                 ["Ratio", "1.44 \u00b7 1.45 \u00b7 1.43"], ["Saved as", "Shaft family v1 (4 of 5)"]]}
+
+
+def test_a_finished_familys_link_compares_every_member_it_delivered(chat):
+    chat.evaluate(f"""import('/static/js/workspace/registry.js').then((r) => r.emitPush({{status: 'card', card:
+      {json.dumps(FOUR)}}}))""")
+    chat.settle(0.2)
+    link = "[...document.querySelectorAll('#cc > .lc-record')].filter((e) => e.checkVisibility()).at(-1).querySelector('.lc-link')"
+    assert chat.evaluate(f"{link}.textContent") == "Compare the meshes"
+    # the frame's open, watched: the link asks for the compare of the family's own meshes, in the card's order
+    chat.evaluate("""import('/static/js/workspace/registry.js').then((r) => { window.__opened = [];
+      r._bindFrame({ open: (id, args) => window.__opened.push([id, args]) }); })""")
+    chat.evaluate(f"{link}.click()")
+    chat.settle(0.1)
+    assert chat.evaluate("window.__opened") == [["compare", {"builds": [5, 2, 3, 8]}]]
