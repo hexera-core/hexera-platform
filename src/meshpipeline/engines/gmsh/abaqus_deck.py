@@ -22,7 +22,10 @@ S4 = 3-4-1 on the corner nodes. A flat file (no *PART) so CalculiX reads the sam
 HEXAHEDRA, PRISMS AND PYRAMIDS (the AI engineer's gmsh route builds them: hexahedra on block-shaped
 solids, tetrahedra elsewhere, prisms and pyramids where they meet): the mesh carries each element's
 node count (SolidMesh.element_nodes, KINDS names the kind) and the deck one *ELEMENT block per kind
-and solid - C3D8 / C3D20, C3D6 / C3D15, C3D4 / C3D10 - all in ELSET=solid. Face labels S1..S6
+and solid - C3D8I / C3D20, C3D6 / C3D15, C3D4 / C3D10 - all in ELSET=solid. A linear brick is C3D8I
+(incompatible modes): the plain C3D8 locks in bending - a 100 x 10 x 10 mm cantilever, four bricks through
+its depth, bent 3% less than beam theory in CalculiX and code_aster alike; C3D8I comes within 1% (18 Dec).
+A collapsed brick (a pyramid, below) stays C3D8. Face labels S1..S6
 per kind as Abaqus numbers them (FACES); a boundary face is matched on its corner nodes, triangle or
 quadrilateral. CalculiX has no pyramid and Abaqus no 13-node one, so a pyramid is written the usual
 way, as a brick collapsed onto its apex (C3D8 with nodes 5-8 the apex; C3D20 with 5-8 and 13-16 the
@@ -121,7 +124,7 @@ def _kind(name: str, family: str, quadratic: bool, abaqus: str, gmsh_type: int) 
 
 #: THE KINDS, by node count (which names the kind), in the order the deck writes them within a solid
 KINDS: dict[int, Kind] = {k.nodes: k for k in (
-    _kind("hex8", "hex", False, "C3D8", 5), _kind("hex20", "hex", True, "C3D20", 17),
+    _kind("hex8", "hex", False, "C3D8I", 5), _kind("hex20", "hex", True, "C3D20", 17),
     _kind("wedge6", "wedge", False, "C3D6", 6), _kind("wedge15", "wedge", True, "C3D15", 18),
     _kind("pyr5", "pyr", False, "C3D8", 7), _kind("pyr13", "pyr", True, "C3D20", 19),
     _kind("tet4", "tet", False, "C3D4", 4), _kind("tet10", "tet", True, "C3D10", 11))}
@@ -401,6 +404,19 @@ def _coord(v: float) -> str:
     return "0" if s in ("-0", "0") else s
 
 
+#: THE MOST ENTRIES ON ONE DATA LINE: CalculiX stops on more ("*ERROR in splitline: there should not be more than
+#: 16 entries in a line") and Abaqus reads 16 a line too. A 20-node brick (C3D20, and a pyramid written as one) is its
+#: number and 20 nodes, so it goes on over a second line: the first ends with a comma.
+MAX_ENTRIES = 16
+
+
+def element_lines(e: int, conn) -> str:
+    """One element's data lines: its number and nodes, at most MAX_ENTRIES a line, a line that goes on ending in a
+    comma."""
+    vals = [str(int(e)), *(str(int(n)) for n in conn)]
+    return ",\n".join(", ".join(vals[i:i + MAX_ENTRIES]) for i in range(0, len(vals), MAX_ENTRIES)) + "\n"
+
+
 def _write_ids(fh: IO[str], values, per: int = _PER_LINE) -> None:
     v = np.asarray(values, dtype=np.int64)
     for i in range(0, len(v), per):
@@ -525,7 +541,7 @@ def write_inp(path: Path | str, mesh: SolidMesh, aliases: dict[str, list[int]] |
                 part = sel if n is None else sel & (en == n)
                 rows = elements[part] if n is None else elements[part][:, list(KINDS[n].deck_nodes)]
                 fh.write(f"*ELEMENT, TYPE={etype if n is None else KINDS[n].abaqus}, ELSET={elset}\n")
-                fh.writelines(f"{e}, " + ", ".join(map(str, conn)) + "\n"
+                fh.writelines(element_lines(e, conn)
                               for e, conn in zip(num[part].tolist(), rows.tolist(),
                                                  strict=True))
         if len(vols) > 1:

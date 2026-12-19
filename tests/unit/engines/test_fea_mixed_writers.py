@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -21,6 +24,8 @@ from meshpipeline.engines.gmsh.abaqus_deck import (  # noqa: E402
     non_tet,
     write_inp,
 )
+
+CCX = os.environ.get("HEXERA_CCX") or shutil.which("ccx") or ""
 
 # ------------------------------------------------------------------------------------------ the meshes, built here
 FAMILY = {4: "tet", 10: "tet", 5: "pyr", 13: "pyr", 6: "wedge", 15: "wedge", 8: "hex", 20: "hex"}
@@ -123,7 +128,14 @@ def _read_inp(path: Path) -> tuple[dict[int, tuple[str, tuple[int, ...]]], dict[
     sets: dict[str, set[int]] = {}
     surfs: dict[str, list] = {}
     mode, cur, typ = None, None, None
+    lines: list[str] = []
     for ln in path.read_text().splitlines():
+        # a data line that ends in a comma goes on over the next (a 20-node brick: 21 entries, 16 a line)
+        if lines and lines[-1].rstrip().endswith(",") and not lines[-1].startswith("*"):
+            lines[-1] = lines[-1].rstrip() + " " + ln
+        else:
+            lines.append(ln)
+    for ln in lines:
         if ln.startswith("**"):
             continue
         if ln.startswith("*"):
@@ -222,11 +234,16 @@ def test_every_file_carries_every_kind_the_right_way_out(tmp_path, case, order):
     assert "error" not in exports["nastran"] and "error" not in exports["ansys"], exports
     X = {int(i): np.asarray(p) for i, p in zip(mesh.node_ids.tolist(), mesh.xyz, strict=True)}
 
-    # ABAQUS / CALCULIX
+    # ABAQUS / CALCULIX: never more than 16 entries on a data line (CalculiX stops on a 21-entry C3D20 line)
+    too_long = [ln for ln in (tmp_path / "mesh.inp").read_text().splitlines()
+                if not ln.startswith("*") and len([v for v in ln.split(",") if v.strip()]) > 16]
+    assert not too_long, too_long[:2]
     els, sets, surfs = _read_inp(tmp_path / "mesh.inp")
     assert Counter(_kind_of(c) for _t, c in els.values()) == want
     types = Counter(t for t, _c in els.values())
-    assert set(types) <= {"C3D8", "C3D20", "C3D6", "C3D15", "C3D4", "C3D10"}
+    assert set(types) <= {"C3D8I", "C3D8", "C3D20", "C3D6", "C3D15", "C3D4", "C3D10"}
+    # a linear brick is C3D8I (C3D8 locks in bending); only a pyramid is a (collapsed) C3D8
+    assert all(len(set(c)) < 8 for t, c in els.values() if t == "C3D8")
     assert sum(deck["element_types"].values()) == len(els)
     if any(k.startswith("pyr") for k in want):
         assert "collapsed" in deck["pyramids"]
@@ -333,3 +350,87 @@ def test_engineer_delivery_of_a_mixed_mesh(tmp_path):
     assert set(q["fea"]["quality"]["kinds"]) == {"hex20", "pyr13", "tet10"}
     assert q["deck"]["element_types"]["C3D20 collapsed to a pyramid"] > 0
     assert all("error" not in v for v in q["fea"]["exports"].values())
+
+
+@pytest.mark.skipif(not (CCX and Path(CCX).exists()), reason="CalculiX (ccx) not installed - set HEXERA_CCX to run")
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_calculix_solves_every_kind_as_written(tmp_path, case, order):
+    """The deck as written, with only steel, a section, one face held and its own weight added, runs in CalculiX for
+    every kind and both orders - the 20-node bricks included (one line of 21 entries stopped it, 18 Dec)."""
+    mesh, _volume, _counts, _surface = _built(case, order)
+    write_inp(tmp_path / "mesh.inp", mesh)
+    (tmp_path / "job.inp").write_text("""*INCLUDE, INPUT=mesh.inp
+*MATERIAL, NAME=STEEL
+*ELASTIC
+210e9, 0.3
+*DENSITY
+7850.
+*SOLID SECTION, ELSET=solid, MATERIAL=STEEL
+*BOUNDARY
+Face_1, 1, 3, 0.0
+*STEP
+*STATIC
+*DLOAD
+solid, GRAV, 9.81, 0., 0., -1.
+*NODE FILE
+U
+*END STEP
+""")
+    proc = subprocess.run([CCX, "job"], cwd=tmp_path, capture_output=True, text=True, timeout=1200,
+                          env={**os.environ, "OMP_NUM_THREADS": "2"})
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0 and "*ERROR" not in out and "Job finished" in out, out[-1500:]
+
+
+def test_a_linear_brick_bends_as_beam_theory_says_in_calculix(tmp_path):
+    """A 100 x 10 x 10 mm steel cantilever of bricks, 4 through its depth, 1 kN on its tip: the deck as written
+    bends within 1.5% of Timoshenko beam theory at both orders (C3D8 locked: 3.8% short; C3D8I and C3D20 come
+    within 1%, as code_aster does on the same mesh)."""
+    if not (CCX and Path(CCX).exists()):
+        pytest.skip("CalculiX (ccx) not installed - set HEXERA_CCX to run")
+    L, h, E, nu, F = 0.1, 0.01, 210e9, 0.3, 1000.0
+    G, A, I = E / (2 * (1 + nu)), h * h, h ** 4 / 12
+    beam = F * L ** 3 / (3 * E * I) + F * L / (5 / 6 * G * A)
+    for order in (1, 2):
+        _start(order)
+        try:
+            gmsh.model.occ.addBox(0, 0, 0, L, h, h)
+            gmsh.model.occ.synchronize()
+            gmsh.option.setNumber("Mesh.MeshSizeMax", h / 4)
+            gmsh.model.mesh.setTransfiniteAutomatic(recombine=True)
+            gmsh.model.mesh.generate(3)
+            mesh = from_gmsh(gmsh, [1], by_tag=True)
+        finally:
+            gmsh.finalize()
+        run = tmp_path / f"o{order}"
+        run.mkdir()
+        write_inp(run / "mesh.inp", mesh)
+        deck = (run / "mesh.inp").read_text()
+        assert ("TYPE=C3D8I" if order == 1 else "TYPE=C3D20") in deck
+        X = {int(i): p for i, p in zip(mesh.node_ids.tolist(), np.asarray(mesh.xyz).tolist(), strict=True)}
+        tip = [i for i, p in X.items() if abs(p[0] - L) < 1e-9]
+        (run / "job.inp").write_text(
+            "*INCLUDE, INPUT=mesh.inp\n*MATERIAL, NAME=STEEL\n*ELASTIC\n210e9, 0.3\n"
+            "*SOLID SECTION, ELSET=solid, MATERIAL=STEEL\n*NSET, NSET=TIPN\n"
+            + "\n".join(", ".join(map(str, tip[i:i + 16])) for i in range(0, len(tip), 16))
+            + "\n*BOUNDARY\n" + "\n".join(f"{i}, 1, 3, 0.0" for i, p in X.items() if abs(p[0]) < 1e-9)
+            + "\n*STEP\n*STATIC\n*CLOAD\n" + "\n".join(f"{i}, 3, {-F / len(tip):.9e}" for i in tip)
+            + "\n*NODE PRINT, NSET=TIPN\nU\n*END STEP\n")
+        proc = subprocess.run([CCX, "job"], cwd=run, capture_output=True, text=True, timeout=1200,
+                              env={**os.environ, "OMP_NUM_THREADS": "2"})
+        assert proc.returncode == 0 and "*ERROR" not in proc.stdout + proc.stderr, (proc.stdout + proc.stderr)[-1500:]
+        uz = [float(p[3]) for ln in (run / "job.dat").read_text().splitlines()
+              if len(p := ln.split()) == 4 and p[0].isdigit()]
+        got = -sum(uz) / len(uz)
+        assert abs(got / beam - 1) < 0.015, (order, got, beam)
+
+
+def test_the_unv_record_names_the_groups_code_aster_cuts():
+    from meshpipeline.engines.fea_engineer import _unv_names
+
+    assert _unv_names({"tip": {}, "fixed": {}}) == {}
+    rec = _unv_names({"fixed_end": {}, "tip": {}})
+    assert rec["code_aster_names"] == {"fixed_end": "fixed_en"} and "fixed_end is fixed_en" in rec["note"]
+    rec = _unv_names({"load_side_a": {}, "load_side_b": {}})
+    assert "read as one group (load_sid)" in rec["note"]
