@@ -73,6 +73,13 @@ OWN_WORDS = frozenset({"reply", "report", "ask_user", "state_plan"})
 NOT_DATA = ("refused", "error", "skipped", "numbers_not_found")
 #: the part's builds whose counts are paired for the check (ratios and % change between any two): the newest this many
 PAIRED_BUILDS = 60
+#: words that tell the user a card waits for them (Areen's stack, 19 Dec: "a fourth, extra-fine mesh is on the card"
+#: and no card was put up). Said with no card waiting, they are sent back; after CARD_REFUSALS those sentences go.
+CARD_CLAIMS = ("is on the card", "are on the card", "'s on the card", "put it on the card", "put on the card",
+               "up on the card", "on the card now", "on the card for you", "press proceed", "proceed button",
+               "card is up", "card waits")
+CARD_REFUSALS = 2
+NO_CARD_YET = "Nothing is on the card yet. Say again what you want built and I'll put it up."
 #: how many times the review may send a report back for not telling the truth about what did not pass
 REPORT_SENDBACKS = 2
 #: the whole mesh's median moving by more than this share from the mesh the user has is said in the report
@@ -186,6 +193,25 @@ def _users_own(m: dict[str, Any]) -> bool:
     c = m.get("content")
     return (m.get("role") == "user" and isinstance(c, list) and bool(c) and isinstance(c[0], dict)
             and str(c[0].get("text") or "").startswith(PR.TURN_LEAD))
+
+
+def _card_claims(text: str) -> bool:
+    low = " ".join(str(text or "").replace("\u2019", "'").casefold().split())
+    return any(w in low for w in CARD_CLAIMS)
+
+
+def without_card_claims(text: str) -> str:
+    """The message with every sentence that says a card waits taken out (lines and sentences kept as they were)."""
+    lines = []
+    for line in str(text or "").split("\n"):
+        parts = line.split(". ")
+        kept = [p for p in parts if not _card_claims(p)]
+        if len(kept) == len(parts):
+            lines.append(line)
+        elif kept:
+            joined = ". ".join(kept).strip()
+            lines.append(joined if joined.endswith((".", "!", "?", ":")) else joined + ".")
+    return "\n".join(lines).strip()
 
 
 def _expect(a: dict[str, Any]) -> list[int] | None:
@@ -2438,6 +2464,9 @@ class EngineerSession:
                 return {"refused": str(got["refused"])}
             if isinstance(got, dict) and str(got.get("message") or "").strip():
                 message = str(got["message"]).strip()
+        refused, message = self._card_said(message, plan)
+        if refused:
+            return refused
         self._keep_expect(expect)
         if plan:
             self.s["card_plan"] = plan
@@ -2465,6 +2494,33 @@ class EngineerSession:
             except Exception:      # noqa: BLE001 - shown at the turn's end instead
                 logger.info("engineer: the reply was not shown early", exc_info=True)
         return {"said": True}, [], True
+
+    def _card_waits(self) -> bool:
+        """Whether a card waits for the user's Proceed on this part now (a tool may have put it up this turn). Unknown
+        (no card store here) counts as yes: the check never refuses on a guess."""
+        try:
+            from meshpipeline.application import card_rule as CR
+            return bool(CR.waiting(self.session_id))
+        except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the reply goes as it is
+            logger.info("engineer: the card in front was not read - session=%s", self.session_id, exc_info=True)
+            return True
+
+    def _card_said(self, message: str, plan: str) -> tuple[dict[str, Any] | None, str]:
+        """A reply that says a card waits when none does is sent back to the engineer: put it up with its tool, or say
+        it without the card. Out of refusals, those sentences are taken out. A plan in this reply, or a change to the
+        delivered mesh, puts its card up after the turn: that counts as a card."""
+        if not _card_claims(message) or plan or (self.s.get("delivered") and self._change_waits()) \
+                or self._card_waits():
+            return None, message
+        self.t["card_refusals"] = self.t.get("card_refusals", 0) + 1
+        if self.t["card_refusals"] > CARD_REFUSALS:
+            kept = without_card_claims(message)
+            self.t.setdefault("unchecked_cards", []).append({"message": message, "sent": kept or NO_CARD_YET})
+            return None, kept or NO_CARD_YET
+        return {"refused": "no card is up: nothing waits for the user's Proceed, so never say it is on the card or "
+                           "that Proceed starts it. Put it on the card first with its tool (extend_family adds a mesh "
+                           "to a family the part has; propose_family, propose_study, propose_version; for one mesh, "
+                           "the plan in reply), then say so. Or say it without the card."}, ""
 
     def _change_waits(self) -> bool:
         """Whether the commands (or the engine) now set differ from the delivered mesh's: a change to build."""

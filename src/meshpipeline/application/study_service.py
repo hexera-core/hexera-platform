@@ -745,6 +745,29 @@ def end_study(study_id: str, *, best: dict | None, status: str = "ended") -> Any
     return _as_study(_require(study_id), _store().rounds(st["id"]))
 
 
+def reopen_study(study_id: str, *, more_builds: int, user_cells: int | None = None) -> Any:
+    """A FAMILY OR STUDY THAT TAKES MORE BUILDS (the press of a card that adds to it, Areen 19 Dec: "add one more build
+    to the family"): an ended or stopped one runs again, so its next round can start; the budget is raised by exactly
+    the builds that card said, and the cell ceiling to the count it showed. The study_ended hook fires again at its
+    next end. One still waiting for its own first Proceed is not reopened: its own card starts it."""
+    if int(more_builds) < 1:
+        raise StudyError("More builds means at least one.")
+    st = _require(study_id)
+    if st["status"] == "waiting_proceed":
+        raise StudyError("This study has not started; the card in front starts it.")
+
+    def edit(row: dict[str, Any]) -> None:
+        if row["status"] in ("ended", "stopped"):
+            row["status"], row["ended_at"], row["ended_hook"] = "running", None, False
+        row["budget_builds"] = int(row["budget_builds"]) + int(more_builds)
+        if user_cells:
+            row["user_cells"] = max(int(row.get("user_cells") or 0), int(user_cells))
+    st = _store().update(st["id"], edit) or _require(study_id)
+    rounds = _store().rounds(st["id"])
+    _push_study(st, rounds)
+    return _as_study(st, rounds)
+
+
 def stopping(study_id: str) -> bool:
     """True when the study is stopped or ended: a working worker ends its turn at its next Opus call."""
     st = _store().get(str(study_id))
