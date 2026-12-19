@@ -551,6 +551,32 @@ async def _history_brief(session, owner_id: str, card: dict | None = None) -> di
 _NOT_EARLY = ("not_found", "requirement", "plan_question", "already_dispatched")
 
 
+async def _go_on_by_itself(session_id, owner_id: str, organization_id: str, session_repo) -> bool:
+    """THE PART CHECK GOES ON BY ITSELF (19 Dec): a message on Opus's FEA solid once the part is read and nothing holds
+    it - the server confirms what the check measured, as the page would, before Opus answers, so the turn can plan.
+    No turn of its own (this message is the turn). True when confirmed now. Never raises."""
+    import asyncio
+
+    from meshpipeline.agents.intake import reply_writer as RW
+    from meshpipeline.application import card_press as CP
+    from meshpipeline.application import check_by_itself as CB
+    from meshpipeline.application import engineer_chat as EC
+    try:
+        if await asyncio.to_thread(RW.check_confirmed, str(session_id)):
+            return False
+        reading = await asyncio.to_thread(CP.part_reading, str(session_id))
+        if reading is not None and reading.get("state") == "running":
+            return False            # (its end goes on instead: engineer_chat.wake_reading)
+        async with get_db() as db:
+            session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        if session is None or not await asyncio.to_thread(EC.solid_path, session):
+            return False
+        return await CB.confirm_if_free(session_id, owner_id, organization_id, go_on=False) is not None
+    except Exception:  # noqa: BLE001 - the page goes on as before
+        logger.warning("chat: the check did not go on by itself - session=%s", session_id, exc_info=True)
+        return False
+
+
 async def _early_reply(outcome, body, session_repo, owner_id: str, session_id, organization_id, faces):
     """OPUS FROM THE UPLOAD ON (Areen, 18 Dec): before the plan step, on a route that has the Opus chat, every message
     goes to Opus at once - the authority has done its bookkeeping (the part check queued, a unit recorded) and its own
@@ -616,6 +642,10 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
             wait = state == EC.THINKING
             if state in (EC.FAILED, EC.NOT_ASKED):
                 text = _users_words(session) or text
+        else:
+            # OPUS IS ON THE ANSWER BEFORE THIS ONE (19 Dec): the message waits for it and goes to Opus after - asked at
+            # once it took the reply slot, and the answer before it was never shown
+            wait = await asyncio.to_thread(EC.answering, str(session_id))
     from meshpipeline.application import chat_attachments as ca
     images = [r for r in ca.resolve(session, attachments or ()) if r.get("kind") == "image"]
     if wait:
@@ -882,6 +912,8 @@ async def chat_message(body: ChatMessageWithContext, owner_id: str = Depends(own
     """One chat turn, with the part's live card as it stands after it. No message starts a build: the card's Proceed
     does (api/v1/chat_card)."""
     out = await _chat_turn(body, owner_id, organization_id, plan)
+    from meshpipeline.contracts.user_notes import without_lead
+    out.reply = without_lead(out.reply)          # (the app's own mark is never shown as words: the stored copy keeps it)
     from meshpipeline.persistence.repositories.session_repository import SessionRepository
     try:
         async with get_db() as db:
@@ -923,6 +955,9 @@ async def _chat_turn(body: ChatMessageWithContext, owner_id: str, organization_i
 
     if outcome.status is msg.MessageStatus.not_found:
         raise HTTPException(404, "Session not found")
+    from meshpipeline.application.geometry_hold import CONTINUE_TEXT
+    if body.content != CONTINUE_TEXT:
+        await _go_on_by_itself(session_id, owner_id, organization_id, session_repo)
     early = await _early_reply(outcome, body, session_repo, owner_id, session_id, organization_id, faces)
     if early is not None:
         return early

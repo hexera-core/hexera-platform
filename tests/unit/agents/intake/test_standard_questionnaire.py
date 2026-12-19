@@ -730,10 +730,10 @@ async def test_a_repair_only_plan_is_not_swapped_to_the_flows_recommended_mesher
 
 def test_a_repair_only_run_is_accepted_in_the_repairs_own_words():
     said = ap.accepted_line("part.step", "j-1", {"goal": "standalone"})
-    assert said.startswith("We'll repair your CAD and give you a fixed STEP file.") and "j-1" in said
+    assert said == "We'll repair your CAD and give you a fixed STEP file. File: part.step." and "j-1" not in said
     assert "mesh" not in said.lower()
-    assert ap.accepted_line("part.step", "j-1", {"goal": "meshing"}).startswith("Mesh generation accepted")
-    assert ap.accepted_line("part.step", "j-1", None).startswith("Mesh generation accepted")
+    assert ap.accepted_line("part.step", "j-1", {"goal": "meshing"}) == "Started the mesh of part.step."
+    assert ap.accepted_line("part.step", "j-1", None) == "Started the mesh of part.step."
 
 
 def test_the_repair_plan_says_when_a_change_waits_and_follows_the_auto_accept_choice():

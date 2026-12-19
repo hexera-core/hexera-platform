@@ -152,6 +152,22 @@ def system_written(text: Any) -> bool:
     return any(t.startswith(lead) for lead in SYSTEM_LEADS) or t.strip() in SYSTEM_TURNS
 
 
+def without_lead(text: Any) -> str:
+    """`text` with the application's own leads taken off its start (SYSTEM_LEADS: "GEOMETRY CHECK (drawing your part):"
+    and the like), its first letter then upper case - what Opus reads, what it says and what a person sees (19 Dec: a
+    reply began with the mark). The stored copy keeps the mark: the intake reads it. Pure."""
+    t = str(text or "")
+    cut = t.lstrip()
+    while True:
+        lead = next((lead for lead in SYSTEM_LEADS if cut.startswith(lead)), "")
+        if not lead:
+            break
+        cut = cut[len(lead):].lstrip()
+    if cut == t.lstrip():
+        return t
+    return cut[:1].upper() + cut[1:]
+
+
 def _own(messages: Iterable[Any]) -> list[dict]:
     """The conversation as the user and the assistant said it - the application's synthetic
     nudges, and any user turn the application wrote (SYSTEM_LEADS), left out."""
@@ -249,6 +265,9 @@ def shown(note: Any) -> dict:
 def for_browser(message: Any) -> Any:
     """One stored chat message as the browser receives it: an attachment row loses its read text, the rest is
     as stored."""
+    if isinstance(message, Mapping) and message.get("role") == "assistant" \
+            and without_lead(message.get("content")) != str(message.get("content") or ""):
+        message = {**message, "content": without_lead(message.get("content"))}     # (the app's mark is not words)
     if not isinstance(message, Mapping) or not message.get("attachments"):
         return message
     return {**message, **shown(message)}
@@ -782,6 +801,6 @@ __all__ = ["ATTACHED_TEXT_MAX", "ATTACHMENT_KEYS", "FACE_KEYS", "carried", "for_
            "RULE_NEVER_FAILS", "RULE_VERBATIM", "SOURCE_CHAT", "SOURCE_CONSOLE", "SOURCE_SETTINGS", "answer",
            "answers_now", "asked", "capture", "chat_block", "clean", "clicked", "context_block", "drop_remark", "is_skip", "make", "says_internal_ids",
            "merge", "own_notes", "MAX_ANSWERS_CHARS", "PLAN_LEAD", "RULE_CHANGE_OF", "RULE_CLICK_ANSWERS", "said",
-           "prompt_block", "SYSTEM_LEADS", "system_written",
+           "prompt_block", "SYSTEM_LEADS", "system_written", "without_lead",
            "read_remarks", "record_remark", "render", "result_lines", "workspace_block",
            "write_file"]

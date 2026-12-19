@@ -468,7 +468,11 @@ async def _start_plan(ask: _Ask, session: Any, row: dict[str, Any]) -> dict[str,
                 ask.session_id, ask.owner_id, session_repo=ask.session_repo, db_factory=ask.db_factory)) from exc
     if not got.ok or not got.job_id:
         raise Refused(got.message)
-    return {"reply": got.message, "job_id": str(got.job_id)}
+    # A CHANGE TO THE DELIVERED MESH (19 Dec: change_of came back null): the run it changes is the one the session held
+    # before this press - the page holds that mesh as "being changed"
+    of = str(getattr(session, "job_id", None) or "")
+    changes = bool((row.get("data") or {}).get(CR.OF_DELIVERED)) and of and of != str(got.job_id)
+    return {"reply": got.message, "job_id": str(got.job_id), **({"change_of": of} if changes else {})}
 
 
 async def _start_study(ask: _Ask, session: Any, row: dict[str, Any]) -> dict[str, Any]:

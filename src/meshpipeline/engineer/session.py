@@ -84,6 +84,11 @@ DOING = {"look_parts": "Looking at the part…", "look_faces_edges": "Looking at
          "state_plan": "Writing the plan…", "decide": "Checking the mesh against your request…",
          "ask_user": "Writing a question…", "reply": "Checking the answer…", "report": "Checking the report…"}
 #: where a change run started for messages sent during the last run begins (review 4: never a mesh that was not made)
+#: why a command the user did not ask for is not set on a change to a delivered mesh (Session._unasked_change)
+UNASKED_CHANGE = ("not set: a change to the delivered mesh carries only what the user asked, and none of this command's "
+                  "numbers comes from their words. Suggest it in your reply, in words, and set it only once they agree "
+                  "(its source is then their words agreeing, quoted)")
+
 FOLLOWUP_FROM = {
     "delivered": "That run's mesh was handed over as its own version: start from it.",
     "earlier": ("That run delivered no mesh. Start from the last mesh delivered before it, and say so in your first "
@@ -1275,7 +1280,19 @@ class EngineerSession:
         sc = self._ensure_scene()
         return Checker(sc.exists, sc.diag, self.s["said"], set(self.s["looks"]), CAT.ENGINES)
 
+    def _unasked_change(self, control: dict[str, Any]) -> bool:
+        """A command set in the talk after a mesh was delivered that none of the user's words backs (19 Dec: asked only
+        for a finer ring round the holes, the change card also carried "all 12 rib edges about 1.2 mm"): no number of
+        it has the user as its source. A command without sources (a group, the engine) is never one."""
+        if not self.t or self.t.get("mode") != "talk" or not self.s.get("delivered") or "sources" not in control:
+            return False
+        src = control.get("sources")
+        found = [src] if isinstance(src, dict) and "from" in src else list(src.values()) if isinstance(src, dict) else []
+        return not any(isinstance(s, dict) and s.get("from") == "user" for s in found)
+
     def _add(self, control: dict[str, Any]) -> dict[str, Any]:
+        if self._unasked_change(control):
+            return {"refused": UNASKED_CHANGE}
         if self.s.get("engine") == "shell" and control.get("op") != "engine":
             # (clean-out E11, 18 Dec: a shell build dropped every set_* command without a word)
             return {"refused": "the shell route takes the job from the user's words and runs its own tools; set_* "
@@ -1288,7 +1305,28 @@ class EngineerSession:
         self.s["next_control"] += 1
         self.s["controls"].append(control)
         self.t["warnings"] += warnings
-        return {"set": control["id"], "warnings": warnings, "commands_now": len(self.s["controls"])}
+        got = {"set": control["id"], "warnings": warnings, "commands_now": len(self.s["controls"])}
+        expect = self._measured_expect()
+        if expect:
+            got["expect_elements_now"] = expect      # (the count these commands ask for: say this one)
+        return got
+
+    def _measured_expect(self) -> list[int] | None:
+        """THE EXPECTED COUNT FROM THE PART AND THE SIZES (live walk, 19 Dec: Opus's own guesses undershot twice): the
+        elements the commands as they stand ask for, from the part's measured volume and faces, its scale set by a
+        mesh of this part already built (engineer/count_estimate). None off the tetrahedral route or with no facts."""
+        if self.s.get("engine") != "gmsh":
+            return None
+        from meshpipeline.engineer import count_estimate as CE
+        try:
+            facts = self._ensure_scene().facts
+        except Exception:  # noqa: BLE001 - no part facts yet: the engineer's own estimate stands
+            return None
+        builds = self.s.get("builds") or {}
+        measured = [(int(b["elements"]), list(b.get("controls") or [])) for b in builds.values()
+                    if isinstance(b, dict) and b.get("ok") and isinstance(b.get("elements"), int | float)
+                    and b.get("elements") and b.get("engine") in (None, "gmsh")]
+        return CE.expected(facts, self.s.get("controls") or [], measured)
 
     def _t_set_size(self, a, out):
         return self._add({"op": "size", "where": a.get("where"), "size_mm": a.get("size_mm"),
@@ -1525,8 +1563,9 @@ class EngineerSession:
         message = str(a.get("message") or "").strip()
         if not message:
             return {"refused": "write the one short message the user reads"}
-        expect = _expect(a)
-        refused, message = self._checked(message, "plan", extra=[lines, expect],
+        own = _expect(a)
+        expect = self._measured_expect() or own
+        refused, message = self._checked(message, "plan", extra=[lines, own, expect],
                                          instead=lambda: "Plan: " + "; ".join(str(ln.get("says") or "")
                                                                              for ln in lines if ln.get("says")) + ".")
         if refused:
@@ -2242,9 +2281,10 @@ class EngineerSession:
         if not message:
             return {"refused": "write the reply"}
         plan = str(a.get("plan") or "").strip()
-        expect = _expect(a)
+        own = _expect(a)
+        expect = self._measured_expect() or own        # (the card's count is the part's and the sizes', not a guess)
         t_check = time.monotonic()
-        missing = NUM.unknown(message + ("\n" + plan if plan else ""), self._allowed_numbers("reply", expect))
+        missing = NUM.unknown(message + ("\n" + plan if plan else ""), self._allowed_numbers("reply", [own, expect]))
         self.t["check_s"] = round(float(self.t.get("check_s") or 0.0) + time.monotonic() - t_check, 3)
         if missing:
             refused = self._numbers_refused(missing, "reply")

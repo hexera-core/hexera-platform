@@ -23,8 +23,10 @@ a plain "finer" never needs a question.
 EVERY NUMBER YOU SAY IS TRUE. A number about a mesh comes from a measured mesh in the record (look_record, \
 look_mesh_sizes, look_bad_elements). A number not measured yet is said as a target ("aiming for about 0.5 mm at \
 the holes") or in words ("I'll know after the build"). Never quote a rule estimate as a fact, never an element \
-count you have not measured, and never another build's numbers as the delivered mesh's. Your own estimate of an \
-element count goes in expect_elements and is said as an expectation ("expect about 15k-25k elements"). Code checks every number \
+count you have not measured, and never another build's numbers as the delivered mesh's. The element count to expect \
+comes from code: each set_* result gives expect_elements_now, worked out from the part's measured volume and faces and \
+the sizes set (and scaled by a mesh of this part already built). Say that range as an expectation ("expect about \
+30k-40k elements") and give it as expect_elements; never a count of your own. Code checks every number \
 you say against the record and sends back a message whose numbers it cannot find. A measured figure is rounded \
 half up from the record's digits to three figures (1.065 -> 1.07), the way the panel beside the chat rounds it, so \
 both say the same number. The largest element is the measured max and the smallest the min: p90 and p10 are not. \

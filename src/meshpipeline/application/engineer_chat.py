@@ -287,6 +287,17 @@ def card_state(session_id: str) -> str:
     return FAILED if status == "failed" else ANSWERED
 
 
+def answering(session_id: str) -> bool:
+    """Whether Opus is on a turn's answer now (its reply slot thinking, not overdue). A message sent meanwhile waits for
+    it (hold): asked at once it took the slot, and the answer before it was lost - its poll said "gone" (live walk, 19
+    Dec: three messages in 11 s on a delivered mesh). Never raises."""
+    try:
+        now = owed(str(session_id)) or {}
+        return now.get("status") == "thinking" and not overdue(now)
+    except Exception:  # noqa: BLE001 - unknown: the message is asked at once, as before
+        return False
+
+
 def no_card_yet(session_id: str) -> bool:
     """True when no plan of Opus's has ever been up here: no Proceed is shown and none is taken."""
     return card_state(session_id) not in (UP, UNKNOWN)
@@ -297,7 +308,7 @@ def no_card_yet(session_id: str) -> bool:
 #: Opus once that answer is in the conversation, with whatever card it put up; the first answer is never dropped for it.
 WAITING = "waiting.json"
 #: the status line of a message that waits
-WAITING_WORDS = "Finishing my first answer, then I'll read this…"
+WAITING_WORDS = "Finishing my answer to your last message, then I'll read this…"
 #: how long a message taken out of the wait may be on its way to the queue before it counts as lost
 HANDED_S = 60.0
 
@@ -486,6 +497,21 @@ def keep_wake(session_id: str, key: str) -> None:
         logger.warning("engineer chat: the wake turn's key was not kept - session=%s", session_id, exc_info=True)
 
 
+def _went_on(row) -> str:
+    """The check confirmed by the server once the part was read (application/check_by_itself), when nothing holds it;
+    the key of the turn that followed it ("" when it was not confirmed now, or its turn gave no key)."""
+    from meshpipeline.application import check_by_itself as CB
+    from meshpipeline.application.engineer_part import _in_own_loop
+    org = getattr(row, "organization_id", None)
+    got = _in_own_loop(lambda: CB.confirm_if_free(row.id, str(row.owner_id), str(org) if org else "", go_on=True),
+                       timeout=CONFIRM_WAIT_S)
+    return str(((got or {}).get("next") or {}).get("engineer_reply") or "")
+
+
+#: the most a confirmation by the server waits (the route waits up to ten seconds for a full reading, then its turn)
+CONFIRM_WAIT_S = 120.0
+
+
 def wake_reading(session_id: str, state: str) -> bool:
     """One turn nobody typed, now the part's reading has ended (application/engineer_part._wake_if_asked): Opus makes or
     updates the plan, or says the part could not be read. Not while a run is going (the run owns the record, and read
@@ -505,8 +531,11 @@ def wake_reading(session_id: str, state: str) -> bool:
         row, going = _in_own_loop(load)
         # (before the plan step too: Opus answers from the upload on, and the part read is its to tell - 18 Dec)
         if row is not None and not going and (applies(row) or early_route(row) is not None):
-            key = str(ask(row, owner_id=str(row.owner_id), kind=PART_READ_KIND,
-                          text=PART_READ_TEXT if state == "done" else PART_NOT_READ_TEXT) or "")
+            # THE PART CHECK GOES ON BY ITSELF (19 Dec): read, and nothing holding it, the check is confirmed as the
+            # page would - its own turn is Opus's answer now (application/check_by_itself), else Opus is told the part
+            key = _went_on(row) if state == "done" else ""
+            key = key or str(ask(row, owner_id=str(row.owner_id), kind=PART_READ_KIND,
+                                 text=PART_READ_TEXT if state == "done" else PART_NOT_READ_TEXT) or "")
     finally:
         keep_wake(session_id, key)          # (with no turn too: the page stops waiting for one)
     return bool(key)
@@ -937,7 +966,9 @@ def _plan_card(session_id: str, session, began: float) -> None:
             rows.append(["Expected cells", f"about {int(expect[0]):,} to {int(expect[1]):,}"])
         # (with a mesh delivered, Opus's next plan is a change to it: the card says so)
         title = CR.title("change", "the delivered mesh") if s.get("delivered") else CR.title("plan")
-        CR.put_up(sid, "plan", None, title, rows=rows, what=what)
+        # (its press names the run it changes, so the page holds that mesh as "being changed": card_press._start_plan)
+        CR.put_up(sid, "plan", None, title, rows=rows, what=what,
+                  **({"data": {CR.OF_DELIVERED: True}} if s.get("delivered") else {}))
     except Exception:  # noqa: BLE001 - the reply stands; the card in front is unchanged
         logger.warning("engineer chat: the plan's card was not brought up to date - session=%s", sid, exc_info=True)
 
@@ -979,13 +1010,15 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
                 _plan_card(session_id, session, began)
                 from meshpipeline.application.started_claims import held_to_the_card
                 text = held_to_the_card(text)
-            on_reply(text, str(session.s.get("card_plan") or ""), bool(session.s.get("plan_to_build")),
+            from meshpipeline.contracts.user_notes import without_lead
+            on_reply(without_lead(text), str(session.s.get("card_plan") or ""), bool(session.s.get("plan_to_build")),
                      bool(session.t.get("corrected")))
         session.on_reply = said
     read_before = str(session.s.get("part_reading") or "done")      # (where the last turn left it)
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
-    words = text.strip() or FIRST_ASK
+    from meshpipeline.contracts.user_notes import without_lead
+    words = without_lead(text).strip() or FIRST_ASK     # (the app's own marks are never the user's words to Opus)
     # (the message's context: what the workspace's chip said it is about, kept in the turn as session.t["context"])
     ctx = {"context": context} if context else {}
     out = await session.talk(words, picks=_picks(faces, text), images=images, running=running, into=into, **ctx)
@@ -998,7 +1031,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
         CR.push_changed(session_id)
     if session.part_reading.get("state") != "done":
         shutil.rmtree(here / "scene", ignore_errors=True)      # (a stand-in is never kept as the conversation's part)
-    reply = "\n\n".join(m for m in out.messages if m.strip())
+    reply = without_lead("\n\n".join(m for m in out.messages if m.strip()))
     if not running:
         from meshpipeline.application.started_claims import held_to_the_card
         reply = held_to_the_card(reply)

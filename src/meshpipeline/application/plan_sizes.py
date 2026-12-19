@@ -272,7 +272,7 @@ def build(plan: Mapping | None, fm, scale: float = 1.0, *, max_triangles: int = 
 PENDING = {"pending": True}
 #: CHAT-N8: why the sizes are not shown yet, in the stage's words: `pending_why` is mesh_lookup's notes state
 PENDING_WORDS = {
-    "typed": "Your typed sizes go into the plan once the part check is confirmed.",
+    "typed": "Your typed sizes go into the plan once the part check is done.",
 }
 PENDING_WORKING = "Working out the sizes with what you typed…"     # (the stage's own ellipsis, one character)
 
