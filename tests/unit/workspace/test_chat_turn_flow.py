@@ -204,7 +204,8 @@ def test_the_plan_made_once_the_part_was_read_is_the_chats_plan(tmp_path, monkey
     EC2.run_talk(session_id=SID, owner_id="u1", key=key, text=EC.PART_READ_TEXT)
     now = EC.owed(SID)
     assert now["key"] == "u1" and now["status"] == status and now["reply"] == "Still reading it."
-    assert now["plan"] == plan and EC.proceed_offered(SID) is (status == "done")
+    # (the card itself is put up by the turn's own end, engineer_chat._plan_card; the slot keeps the plan beside it)
+    assert now["plan"] == plan and bool(now.get("proceed")) is (status == "done")
 
 
 def test_the_walls_of_a_part_are_measured_on_the_geometry_worker_not_in_the_chat(tmp_path, monkeypatch):

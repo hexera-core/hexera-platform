@@ -167,7 +167,8 @@ def test_the_route_maps_typed_outcomes_and_reinterprets_no_gate_policy():
 
     from meshpipeline.api.v1 import chat
 
-    tree = ast.parse(inspect.getsource(chat.chat_message))
+    # (chat_message is the turn, _chat_turn, and the part's live card read after it)
+    tree = ast.parse(inspect.getsource(chat.chat_message) + "\n" + inspect.getsource(chat._chat_turn))
     called = {n.func.attr for n in ast.walk(tree)
               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
     called |= {n.func.id for n in ast.walk(tree)

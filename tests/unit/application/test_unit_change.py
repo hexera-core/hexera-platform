@@ -160,8 +160,8 @@ async def test_the_file_is_in_metres_re_reads_the_confirmation_and_withdraws_the
     assert change.approval_withdrawn and change.reread
     assert change.reply() == ("The file is in metres, so the part is 117 m long, not 117 mm. I've re-read "
                               "every size you confirmed on the picture in metres. Everything else you confirmed "
-                              "stands. The run I summarised used the old sizes, so I've withdrawn it; say go on "
-                              "and I'll set it up again with these.")
+                              "stands. The run I summarised used the old sizes, so I've withdrawn it. I'll set it "
+                              "up again with these as soon as you answer.")
 
 
 @pytest.mark.asyncio

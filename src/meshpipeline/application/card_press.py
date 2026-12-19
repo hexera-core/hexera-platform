@@ -104,8 +104,9 @@ def sync_plan(session: Any) -> None:
             return
         notes = [str(n.get("text") or "") for n in getattr(session, "user_notes", None) or [] if isinstance(n, dict)]
         what = CR.finger(a.get("payload"), notes)
-        if row is not None and row.get("kind") != "plan" and row.get("last_plan") == what:
-            return              # (that plan was replaced by the card in front)
+        if row is not None and row.get("last_plan") == what and (row.get("kind") != "plan"
+                                                                  or row.get("state") == CR.APPROVED):
+            return              # (that plan was replaced by the card in front, or its Proceed started it already)
         CR.put_up(sid, "plan", None, CR.title("plan"), rows=_plan_rows(session), what=what)
     except Exception:  # noqa: BLE001 - the card stays as it was
         logger.warning("card press: the plan's card was not brought up to date - session=%s", sid, exc_info=True)

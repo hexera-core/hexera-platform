@@ -222,6 +222,10 @@ def test_an_fea_solid_message_goes_to_the_engineer_never_the_old_replies(monkeyp
     monkeypatch.setattr(EC, "applies", lambda s: True)
     monkeypatch.setattr(EC, "ask", lambda s, **k: asked.append(k) or "key1")
     monkeypatch.setattr(EC, "owed", lambda sid: {"key": "key0"})
+
+    async def _card(session):          # (the plan's card waits for its Proceed: awaiting_confirmation follows it)
+        return {"kind": "plan", "state": "waiting", "can_approve": True}
+    monkeypatch.setattr(chat, "_live_card", _card)
     import meshpipeline.agents.intake.agent as intake_agent
     monkeypatch.setattr(intake_agent, "node_intake", _never)
     from meshpipeline.persistence.repositories import session_repository

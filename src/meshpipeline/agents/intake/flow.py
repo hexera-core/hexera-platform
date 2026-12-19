@@ -200,9 +200,11 @@ def step_of(text: Any) -> tuple[str, ...]:
     if t == READING_FIRST_SAID:
         return (READING,)
     from meshpipeline.agents.intake import plan_talk as PT
-    if t in (PT.ASK_LINE, PT.ASKED_BEFORE, PT.HOLD_LINE, PT.KEPT_LINE):
+    from meshpipeline.agents.intake.message import PRESS_PROCEED
+    if t in (PT.ASK_LINE, PT.ASKED_BEFORE, PT.HOLD_LINE, PT.KEPT_LINE, PRESS_PROCEED):
         # NOTE-18: the one go question is the plan step asking again, in fewer words; "not starting yet" is too, and
-        # so is "I'll keep those" (the OK to the conditions the plan assumed, CFDREQ-37)
+        # so is "I'll keep those" (the OK to the conditions the plan assumed, CFDREQ-37), and the one line a go typed
+        # in words gets: the card's Proceed starts it (CHAT-card1)
         return (PLAN,)
     if is_conditions_question(t):
         return (FLOW_QUESTION,) if any(t.startswith(lead) for lead in _LEADS) \

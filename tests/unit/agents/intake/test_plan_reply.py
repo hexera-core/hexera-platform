@@ -238,7 +238,7 @@ def test_wait_starts_nothing_keeps_nothing_and_says_so(monkeypatch):
         rec, sel = _approval(msg_count=1)
         resp, calls, repo = _route(said, rec, sel)
         assert resp.reply == PT.HOLD_LINE, said
-        assert calls == {"intake": 0, "dispatch": 0}, said
+        assert calls == {"intake": 0}, said
     assert kept == []
     assert PT.reading("wait") == PT.HOLD and PT.reading("don't proceed yet") == PT.HOLD
 

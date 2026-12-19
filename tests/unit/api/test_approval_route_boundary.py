@@ -16,7 +16,7 @@ from meshpipeline.agents.intake import message as msg
 from meshpipeline.api.v1 import chat, chat_card
 from meshpipeline.application import card_press as CP
 from meshpipeline.application import card_rule as CR
-from meshpipeline.persistence import object_storage
+from meshpipeline.contracts import object_storage
 
 SID = uuid.UUID("bbbbcccc-3333-4333-b333-bbbbbbbbbbbb")
 ORG = "0e6a2a2a-1111-4111-a111-0e6a2a2a1111"
@@ -109,7 +109,7 @@ async def test_every_refusal_is_said_in_plain_words_and_the_card_waits_again(pre
     assert ei.value.status_code == 409
     want = "The mesh did not start" if status is ap.ConfirmStatus.dispatch_failed else "Upload the file again."
     assert want in ei.value.detail["message"]
-    assert ei.value.detail["card"].can_approve is True and CR.front(str(SID))["state"] == CR.WAITING
+    assert ei.value.detail["card"]["can_approve"] is True and CR.front(str(SID))["state"] == CR.WAITING
 
 
 # ownership
