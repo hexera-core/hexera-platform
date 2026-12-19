@@ -124,29 +124,30 @@ def test_a_number_without_a_source_is_refused_and_the_quote_must_be_the_users(tm
 
 def test_a_checker_that_always_complains_still_ends_within_the_caps_and_keeps_the_best(tmp_path):
     cad = SP.two_blocks(tmp_path)
+    # (2.2 mm, 3%: none of the sizes tried lands on it - since 19 Dec a size asked lands, so 3 mm would pass at once)
     sizes = iter([6.0, 3.0, 5.0, 4.0, 2.5, 2.0])
-    line = {"id": "A1", "says": "blocks about 3 mm", "kind": "asked",
-            "measure": {"what": "element_size", "where": ["all"]}, "target": 3.0, "tolerance_pct": 10}
+    line = {"id": "A1", "says": "blocks about 2.2 mm", "kind": "asked",
+            "measure": {"what": "element_size", "where": ["all"]}, "target": 2.2, "tolerance_pct": 3}
 
     def rebuild(_messages):
         size = next(sizes)
         return reply(("look_views", {"show": ["iso"]}), decide("rebuild", "the checker failed A1"),
-                     ("set_size", {"where": ["all"], "size_mm": size, "sources": {"size_mm": derived(f"the last build missed 3 mm, so try {size} mm")}}),
+                     ("set_size", {"where": ["all"], "size_mm": size, "sources": {"size_mm": derived(f"the last build missed 2.2 mm, so try {size} mm")}}),
                      ("build", {}))
 
     script = [reply(("set_size", {"where": ["all"], "size_mm": next(sizes),
                                   "sources": {"size_mm": derived("first try, 6 mm")}}),
-                    ("state_plan", {"message": "Blocks at about 3 mm. Engine: gmsh.", "acceptance": [line]}),
+                    ("state_plan", {"message": "Blocks at about 2.2 mm. Engine: gmsh.", "acceptance": [line]}),
                     ("build", {}))]
     for _ in range(12):
         script += [reply(("look_views", {"show": ["iso"]}), decide("deliver")), rebuild]
     eng = Recorded(script, when_empty=reply(("report", {"message": "Best I could do."})))
     s = session(tmp_path, cad, eng, checker_always_fails(), rebuilds=4, checker_sendbacks=2)
-    out = asyncio.run(s.turn("blocks about 3 mm"))
+    out = asyncio.run(s.turn("blocks about 2.2 mm"))
     t = s.s["turns"][-1]
     assert out.delivered is not None and t["rebuilds"] <= 4 and t["sendbacks"] <= 2
     assert 3 <= len(t["builds"]) <= 5      # it really rebuilt, and stopped at the caps
-    # the delivered mesh is the best one seen: no build measured closer to 3 mm on A1
+    # the delivered mesh is the best one seen: no build measured closer to 2.2 mm on A1
     misses = {b: s.s["builds"][b]["scores"]["A1"] for b in t["builds"] if s.s["builds"][b].get("scores")}
     assert misses[out.delivered] == min(misses.values())
     assert t["decisions"] and all(d.get("why") for d in t["decisions"])

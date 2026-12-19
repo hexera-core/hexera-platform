@@ -71,27 +71,57 @@ def _cells():
     return C, np.where(C[:, 0] < 20, 5.0, 6.0)
 
 
+def _row(note: str) -> list[dict]:
+    return [{"id": "C2", "op": "size", "done": True, "note": note}]
+
+
 def test_a_region_row_says_the_measured_size_and_at_only_when_it_landed():
-    from meshpipeline.engineer.routes.gmsh_cfd import region_words
+    from meshpipeline.engineer.size_rows import region_rows
     C, H = _cells()
-    words, landed = region_words({"box": [0, 0, 0, 15, 40, 40]}, 5.0, C, H)
-    assert landed and "measured 5 mm" in words and "at 5 mm" not in words, words
-    words, landed = region_words({"cone": [25, 20, 20, 38, 20, 20, 8, 3]}, 5.0, C, H)
-    assert not landed and "measured 6 mm, 20% coarser than the 5 mm asked" in words, words
-    words, landed = region_words({"sphere": [30, 20, 20, 5]}, 7.0, C, H)
-    assert landed and "14% finer than the 7 mm asked" in words, words
-    words, landed = region_words({"cylinder": [100, 0, 0, 120, 0, 0, 3]}, 5.0, C, H)
-    assert not landed and "holds no cell" in words, words
+    cases = [({"box": [0, 0, 0, 15, 40, 40]}, 5.0, "the box region measured 5 mm against the 5 mm asked", True),
+             ({"cone": [25, 20, 20, 38, 20, 20, 8, 3]}, 5.0, "measured 6 mm, 20% coarser than the 5 mm asked", False),
+             ({"sphere": [30, 20, 20, 5]}, 7.0, "14% finer than the 7 mm asked", True),
+             ({"cylinder": [100, 0, 0, 120, 0, 0, 3]}, 5.0, "holds no cell", False)]
+    for ref, asked, want, landed in cases:
+        kind = next(iter(ref))
+        applied = _row(f"the {kind} region at {asked:g} mm")
+        region_rows([("C2", ref, asked)], applied, C, H, empty="holds no cell of the air")
+        assert want in applied[0]["note"] and "region at" not in applied[0]["note"], applied
+        assert applied[0]["done"] is landed, applied
 
 
 def test_the_sizers_asked_words_become_the_measured_ones_in_order():
-    from meshpipeline.engineer.routes.gmsh_cfd import region_rows
+    from meshpipeline.engineer.size_rows import region_rows
     C, H = _cells()
     a, b = {"box": [0, 0, 0, 15, 40, 40]}, {"box": [25, 0, 0, 40, 40, 40]}
-    applied = [{"id": "C2", "op": "size", "done": True,
-                "note": "every part at 4 mm; the box region at 5 mm; the box region at 5 mm"}]
+    applied = _row("every part at 4 mm; the box region at 5 mm; the box region at 5 mm")
     region_rows([("C2", a, 5.0), ("C2", b, 5.0)], applied, C, H)
     note = applied[0]["note"]
     assert note.startswith("every part at 4 mm; the box region measured 5 mm against the 5 mm asked"), note
     assert note.endswith("the box region measured 6 mm, 20% coarser than the 5 mm asked (median element size)"), note
     assert "region at 5 mm" not in note and applied[0]["done"] is False
+
+
+def test_a_solid_part_is_measured_outside_the_regions_asked_finer_and_faces_on_their_own_elements():
+    """The body's 6 mm is held on its elements outside the 5 mm box (those are the box's), a face on its own facts;
+    a part measured finer than asked says why (other sizes or automatic refinement), coarser makes it not done."""
+    from meshpipeline.engineer.size_rows import solid_rows
+    C, H = _cells()
+    O = np.ones(len(H), dtype=np.int64)
+    box = {"box": [0, 0, 0, 19.9, 40, 40]}
+    controls = [{"id": "C1", "op": "size", "where": ["all"], "size_mm": 6.0},
+                {"id": "C2", "op": "size", "where": [box, "F3"], "size_mm": 5.0}]
+    applied = [{"id": "C1", "op": "size", "done": True, "note": "every part at 6 mm"},
+               {"id": "C2", "op": "size", "done": True,
+                "note": "the box region at 5 mm; F3 at 5 mm (finer than the 6 mm around it)"}]
+    facts = {"parts": {"P1": {}}, "faces": {"F3": {"median": 5.6}}}
+    solid_rows(controls, applied, facts, C, H, O)
+    assert applied[0]["note"] == "every part measured 6 mm against the 6 mm asked (median element size)", applied
+    assert applied[1]["note"].startswith("the box region measured 5 mm against the 5 mm asked"), applied
+    assert "F3 measured 5.6 mm, 12% coarser than the 5 mm asked" in applied[1]["note"], applied
+    assert applied[0]["done"] is True and applied[1]["done"] is False
+    applied = [{"id": "C1", "op": "size", "done": True, "note": "every part at 8 mm"}]
+    solid_rows([{"id": "C1", "op": "size", "where": ["all"], "size_mm": 8.0}], applied, facts, C, H, O,
+               automatic=True)
+    assert "finer than the 8 mm asked" in applied[0]["note"] and "automatic refinement" in applied[0]["note"]
+    assert applied[0]["done"] is True

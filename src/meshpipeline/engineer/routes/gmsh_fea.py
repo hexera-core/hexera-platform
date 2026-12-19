@@ -167,6 +167,17 @@ DEFAULT_ORDER = 2
 TINY_SHARE_WORDS = "0.5% of the element size"
 #: the volume meshers by the engineer's name -> gmsh's Mesh.Algorithm3D
 VOLUME_MESHERS = {"delaunay": 1, "frontal": 4, "hxt": 10}
+#: gmsh's tetrahedra come out coarser than its size field (a thick block's median element size - each element's mean
+#: edge, the product's measure - was 1.31x the size asked with Delaunay, 1.26x frontal, 1.35x HXT). The faces land at
+#: their sizes, so only the volume is meshed this much finer, by Mesh.Algorithm3D: with these a 100 x 40 x 40 mm block
+#: and a holed 80 x 40 x 10 mm bracket at 2-4 mm measured 0.99-1.02x (Delaunay, orders 1 and 2) and 0.99-1.02x (HXT)
+#: of the size asked (18-19 Dec lab, two rounds, this route). Frontal does not settle: up to 1.33 the block stays
+#: 1.09-1.15x, at 1.35 it jumps to 0.73x, so 1.33 is kept and its rows say the coarser size measured.
+TET_EDGE_PER_FIELD = {1: 1.37, 4: 1.33, 10: 1.455}
+#: hexahedra made by splitting every tetrahedron (and every surface triangle) come out at this share of the size
+#: asked (0.39-0.42 on the block and the bracket), so the whole mesh is asked this much coarser (then 0.99-1.06x on
+#: the block; the bracket's holes pull it finer, as its row says)
+SPLIT_EDGE_PER_FIELD = 0.39
 
 
 def _elements(gmsh, controls: list[dict[str, Any]], applied: list[dict[str, Any]]) -> int:
@@ -628,7 +639,30 @@ def _cusps(gmsh, loaded: dict[str, Any], merges: dict[str, Any]) -> list[dict[st
     return CUSP.plan(gmsh, skip_faces=[t for d, t in own if d == 2], skip_curves=[t for d, t in own if d == 1])
 
 
-def _generate(gmsh, merges: dict[str, Any], cusps: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+def _landing(gmsh) -> tuple[float, float]:
+    """(whole-mesh factor, volume factor) that make the sizes asked land (TET_EDGE_PER_FIELD, SPLIT_EDGE_PER_FIELD);
+    a structured (transfinite) volume takes its counts from its edges and is not changed by either."""
+    if int(gmsh.option.getNumber("Mesh.SubdivisionAlgorithm")) == 2:
+        return 1.0 / SPLIT_EDGE_PER_FIELD, 1.0
+    return 1.0, 1.0 / TET_EDGE_PER_FIELD.get(int(gmsh.option.getNumber("Mesh.Algorithm3D")), 1.37)
+
+
+def _volume(gmsh, volume_factor: float) -> None:
+    """The volume, meshed volume_factor times the size field (the faces already meshed at it)."""
+    if abs(volume_factor - 1.0) < 1e-9:
+        gmsh.model.mesh.generate(3)
+        return
+    gmsh.model.mesh.generate(2)
+    f0 = float(gmsh.option.getNumber("Mesh.MeshSizeFactor"))
+    gmsh.option.setNumber("Mesh.MeshSizeFactor", f0 * volume_factor)
+    try:
+        gmsh.model.mesh.generate(3)
+    finally:
+        gmsh.option.setNumber("Mesh.MeshSizeFactor", f0)
+
+
+def _generate(gmsh, merges: dict[str, Any], cusps: list[dict[str, Any]] | None = None,
+              volume_factor: float = 1.0) -> list[dict[str, Any]]:
     """The mesh: with tiny faces merged, the surfaces first and their nodes put back on the CAD (MESH-9); with cusps
     at split lines, the curves first and each split line aligned with its other edge, then the surfaces and the
     cusps closed (CUSP-1); then the volume. Returns the cusps closed. A mesh the cusps break is made again as drawn
@@ -644,7 +678,7 @@ def _generate(gmsh, merges: dict[str, Any], cusps: list[dict[str, Any]] | None =
             if tiny:
                 _settle(gmsh, merges)
             done = CUSP.close(gmsh, cusps)
-            gmsh.model.mesh.generate(3)
+            _volume(gmsh, volume_factor)
             return done
         except Exception as exc:      # noqa: BLE001 - the cusps as drawn, said; the part is meshed without them
             for c in cusps:
@@ -653,7 +687,7 @@ def _generate(gmsh, merges: dict[str, Any], cusps: list[dict[str, Any]] | None =
     if tiny:
         gmsh.model.mesh.generate(2)
         _settle(gmsh, merges)
-    gmsh.model.mesh.generate(3)
+    _volume(gmsh, volume_factor)
     return []
 
 
@@ -819,6 +853,7 @@ def _build(job: dict[str, Any]) -> None:
 
         loaded, sizer, field, order, mesher, merges, structured, cusps = setup(result)
         cusp_rows = list(cusps)
+        whole_f, volume_f = _landing(gmsh)
 
         def fresh_mesh(tried: bool) -> tuple[Any, ...]:
             # A PART READ FROM TRIANGLES (17 Dec): its faces stand on the triangles read, and clearing the mesh wipes
@@ -861,10 +896,10 @@ def _build(job: dict[str, Any]) -> None:
         cusps_done: list[dict[str, Any]] = []
         tried = False
         for _i in range(COUNT_TRIES if target else 1):
-            gmsh.option.setNumber("Mesh.MeshSizeFactor", factor)
+            gmsh.option.setNumber("Mesh.MeshSizeFactor", factor * whole_f)
             loaded, sizer, field, order, mesher, merges, structured, cusps = fresh_mesh(tried)
             tried = True
-            cusps_done = _generate(gmsh, merges, cusps)
+            cusps_done = _generate(gmsh, merges, cusps, volume_f)
             n = sum(len(t) for t in gmsh.model.mesh.getElements(3)[1])
             tries.append((factor, n))
             if not target or n == 0 or abs(n / target - 1.0) <= COUNT_TOLERANCE:
@@ -873,9 +908,9 @@ def _build(job: dict[str, Any]) -> None:
         if target and tries:
             best_f, best_n = min(tries, key=lambda fn: abs(fn[1] / target - 1.0))
             if best_f != tries[-1][0]:
-                gmsh.option.setNumber("Mesh.MeshSizeFactor", best_f)
+                gmsh.option.setNumber("Mesh.MeshSizeFactor", best_f * whole_f)
                 loaded, sizer, field, order, mesher, merges, structured, cusps = fresh_mesh(True)
-                cusps_done = _generate(gmsh, merges, cusps)
+                cusps_done = _generate(gmsh, merges, cusps, volume_f)
             c = next(c for c in reversed(controls) if c.get("op") == "count_target")
             result["applied"].append({"id": c.get("id"), "op": "count_target", "done": True,
                                       "note": f"every size scaled by {best_f:.3g} to reach {best_n:,} elements "
@@ -934,6 +969,9 @@ def _build(job: dict[str, Any]) -> None:
         _structured_built(gmsh, structured, result["applied"])
         facts, arrays = GF.mesh_facts(gmsh, fea=True)
         facts["order"] = order
+        from meshpipeline.engineer.size_rows import solid_rows
+        solid_rows(controls, result["applied"], facts, arrays["C"], arrays["H"], arrays["O"],
+                   scale=float(result.get("size_factor") or 1.0), automatic=bool(getattr(sizer, "auto_rows", None)))
         walls = GF.through_wall(scene, facts.get("faces") or {})
         if walls:
             facts["through_wall"] = walls

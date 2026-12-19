@@ -30,11 +30,13 @@ FRONT = {"eye": [30, -200, 60], "target": [30, 5, 5], "up": [0, 0, 1]}
 
 
 def _plain_first_mesh(size: float, words: str):
+    # (50%: these thin plates are mostly sized by automatic refinement - two elements through each wall - so since the
+    # volume lands at its sizes (19 Dec) their median is about 0.6 of the body size)
     return [reply(("set_size", {"where": ["all"], "size_mm": size, "sources": {"size_mm": user(words)}}),
                   ("state_plan", {"message": f"Everything at {size:g} mm. Engine: gmsh.",
                                   "acceptance": [{"id": "A1", "says": f"about {size:g} mm", "kind": "asked",
                                                   "measure": {"what": "element_size", "where": ["all"]},
-                                                  "target": size, "tolerance_pct": 40}, *QUALITY]}),
+                                                  "target": size, "tolerance_pct": 50}, *QUALITY]}),
                   ("build", {})),
             reply(("look_views", {"show": ["iso"]}), decide("deliver")),
             reply(("report", {"message": f"Done at {size:g} mm."}))]
@@ -333,9 +335,10 @@ def test_coarser_nominal_size_with_no_specific_refinement_switches_the_automatic
     out = asyncio.run(s.turn("make the whole mesh coarser, nominal 4 mm, no specific refinement"))
     b = s.s["builds"][out.delivered]
     assert holes and b["scores"]["A1"] == 0 and b["scores"]["A2"] == 0, b["measured"]
-    # the holes were refined before (about 0.44 of the rest), not now; a 10 mm deep, 8 mm hole still holds its
-    # cells a little under 4 mm (it is only 25 mm round), which the bar allows
-    assert b["before"]["A2"] < 0.5 and b["measured"]["A2"] >= 0.6
+    # the holes were refined before (about half the rest: 0.44 while gmsh's volume came out coarse, 0.51 since it
+    # lands at its size), not now; a 10 mm deep, 8 mm hole still holds its cells a little under 4 mm (it is only
+    # 25 mm round), which the bar allows
+    assert b["before"]["A2"] < 0.55 and b["measured"]["A2"] >= 0.6
 
 
 def test_way_too_fine_chill_doubles_the_measured_size_and_reports_before_and_after(tmp_path):

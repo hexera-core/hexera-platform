@@ -29,7 +29,7 @@ def talk_effort(monkeypatch):
 def _plan(size):
     return ("state_plan", {"message": f"Plate at {size:g} mm. Engine: gmsh.", "acceptance": [
         {"id": "A1", "says": f"plate about {size:g} mm", "kind": "asked",
-         "measure": {"what": "element_size", "where": ["P1"]}, "target": size, "tolerance_pct": 40}, *QUALITY]})
+         "measure": {"what": "element_size", "where": ["P1"]}, "target": size, "tolerance_pct": 50}, *QUALITY]})
 
 
 def _build_turn(size, looks):
