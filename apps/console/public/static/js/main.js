@@ -26,9 +26,9 @@ import { Stage, closeLightbox, openLightbox, setCancelHandler, setPlanCostHandle
 import { configure as configureStream, lastSeq, replay, start as startStream, terminalResult }
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
-import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer, reopenStage, resumeEngineerReply,
-  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, noteCard,
-  setPlaceholder, showRunFile }
+import { REPAIR_GOING, REVIEW_WAITING, RUN_GOING, browseForPart, configureComposer, continueSession, disableInput,
+  enableInput, holdForRun, mountComposer, noteCard, offerNewRun, planAfterModel, promptForRun, reopenStage,
+  resumeEngineerReply, resumeSession, say, setPlaceholder, showRunFile, waitForPart }
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
@@ -37,6 +37,7 @@ import { adoptChange, configureDispute, revisionEnded, revisionOf } from "./view
 import { offerReview, openParked } from "./review/review.js";
 import { openGeometryStage } from "./viewer/geometry_stage.js";
 import { dropPartsHost, partsHost, runStarted } from "./viewer/intake_view.js";
+import { openStart, startSays } from "./viewer/start_view.js";
 import { mountPartsView } from "./viewer/parts_view.js";
 import { keepMarks } from "./viewer/face_pick.js";
 import { savedUp } from "./viewer/view_controls.js";
@@ -142,7 +143,7 @@ configureStream({
 });
 
 /* A FINISHED RUN'S CONVERSATION TAKES THE NEXT WORD: a question about the mesh, a change, or the same run again. One
-   wording, live and reopened alike (R-01: a finished run opened by link read "Upload a geometry file to begin…"). */
+   wording, live and reopened alike (R-01). */
 const NEXT_PROMPT = "Message Opus";
 const NEW_SESSION_PROMPT = "Upload a new part to start again";
 /* THE WORKSPACE (Areen, 18 Dec): a part's conversation is open whenever its run is on the page, so the box never locks
@@ -234,6 +235,7 @@ setResultHandler((data, anchor) => {
     // a deliverable in its own right and it exists whatever the mesher went on to do - so it is
     // handed over here rather than withheld because a later stage failed.
     openRepairPanel(job, anchor, data);
+    startSays("This run made no mesh.");   // in the empty view, when that is what is there
   }
   // REPAIR + MESH: the repair is shown as fully as the mesh, under the run, whatever the mesh came to (the failure
   // path above already drew it)
@@ -315,7 +317,6 @@ configureComposer({
   brief: (b) => Stage.brief(b, null, briefParts),
   // the buttons under an application question: what the mesh is for, an FEA part's analysis type
   choices: (list, pick) => Stage.choices(list, pick),
-  supportedCopy: (t, short) => Stage.setSupportedCopy(t, short),
   onJobStarted: (id) => attachJob(id),
   // a change asked in the chat: its run's mesh takes the old one's place (what changed is told in the chat)
   onChangeStarted: (from, id, { sessionId } = {}) => adoptChange(from, id, { sessionId }),
@@ -381,6 +382,11 @@ window.addEventListener("online", () => { Notice.release("net"); refreshHealth()
    lines and answers come out as their package draws them (a reload drew them before, as the frame's stand-in card) */
 let _packages = Promise.resolve([]);
 const packagesReady = () => _packages;
+/* one that did not load: the page keeps its layout (it is the page's own markup) and says so, with the way on */
+function packagesLost() {
+  Notice.hold("packages", "Part of this page did not load. Reload it to try again.", "warn",
+    { action: "Reload", onAction: () => location.reload() });
+}
 
 function bootLive() {
   Stage.mount();
@@ -390,8 +396,9 @@ function bootLive() {
   // THE WORKSPACE (spec Part 5.2): a pushed card goes into the chat where the conversation is now, drawn by the package
   // that registered its kind; then every package that has landed plugs in (workspace/plugins.js)
   onPush("card", (msg) => { if (msg && msg.card) Stage.card(msg.card); });
-  _packages = import("./workspace/plugins.js").then((m) => m.loaded)
-    .catch((e) => { console.warn("workspace", e); return []; });
+  _packages = import("./workspace/plugins.js")
+    .then((m) => m.loaded.then((names) => { if (m.failed.length) packagesLost(); return names; }))
+    .catch((e) => { console.warn("workspace", e); packagesLost(); return []; });
 
   /* Deep link: /ui?job=<id>[&user=<owner>]
    *
@@ -408,8 +415,12 @@ function bootLive() {
   const deepLinkJob = params.get("job") || globalThis.__HEXERA_BOOT_JOB__ || null;
   if (params.get("user")) useIdentity(params.get("user"));
   const deepLinkSession = params.get("session") || null;
+  // ONE LAYOUT (Areen, 18 Dec): the page is painted as the workspace - the chat on the left, the empty view on the
+  // right - whatever the address opens: a new part, a conversation read back, a run
+  openStart({ run: !!deepLinkJob, onBrowse: browseForPart });
+  if (deepLinkJob || deepLinkSession) startSays("Opening your part…");
   if (!deepLinkJob && deepLinkSession) { openSession(deepLinkSession); return; }
-  if (!deepLinkJob) return;
+  if (!deepLinkJob) { waitForPart(); return; }
   openRun(deepLinkJob);
 }
 
@@ -422,6 +433,7 @@ async function openSession(sessionId) {
   if (!history) {
     Stage.chat("assistant", "I could not open that conversation. The link may be wrong, or it may belong to another "
       + "account.");
+    waitForPart();            // the page still takes a new part
     return;
   }
   if (history.job_id) { openRun(history.job_id); return; }
@@ -448,6 +460,7 @@ async function openRun(runId) {
     job = await getJob(runId, { throwOnError: false });
   } catch { /* already reported by the HTTP boundary */ }
   if (!job) {
+    startSays("");
     // ...with the way back to the runs list (P-37), where the console has one
     const said = Stage.chat("assistant", "I could not open that run. The link may be wrong, or the run may belong to "
       + "another account.");
@@ -512,6 +525,7 @@ async function showRun(runId, job, sessionId = null) {
   // LIVE. since=0 makes the server replay the entire log, then go live - a reload used to
   // cost the user the history of their run; now it costs them nothing.
   startStream(0);
+  startSays("Your mesh will show here.");
   Stage.showCancel();
   holdForRun();
 }

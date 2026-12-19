@@ -179,7 +179,11 @@ def measured_of(numbers: Mapping | None, summary: Mapping | None = None) -> dict
         if across:
             out["cells_across_min"] = min(across)
     elif isinstance(walls, Mapping):
-        _put(out, "cells_across_min", walls.get("min"))
+        # {"min": ...}, or a tetrahedral FEA mesh's own form: each thin face's count (engineer/gmsh_facts.through_wall)
+        across = [num(walls["min"])] if "min" in walls else [num(v) for v in walls.values()]
+        across = [a for a in across if a is not None]
+        if across:
+            out["cells_across_min"] = min(across)
     return out
 
 

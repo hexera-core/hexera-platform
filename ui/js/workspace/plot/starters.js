@@ -1,4 +1,4 @@
-// Responsibility: The plots a part starts with when nobody has asked for one: picked from the settings that changed
+// Responsibility: The build-against-build plots a part starts with when nobody has asked for one: picked from the settings that changed
 //                 between its finished builds and the numbers its checks set limits on. Two, three at most.
 // Boundaries: pure: the part's fields and builds in, plot specs out. The Plot window decides when to use them; a plot
 //             Opus or the user made always comes first.
@@ -15,9 +15,11 @@ export function finishedBuilds(recs) {
     .filter((b) => b && b.status !== "building" && b.facts && Object.keys(b.facts).length);
 }
 
-/** How many builds have finished, numbers or not (what the empty line counts). */
-export function finishedCount(recs) {
-  return (Array.isArray(recs) ? recs : []).filter((b) => b && b.status !== "building").length;
+/** The builds that delivered a mesh, oldest first: the ones whose elements can be plotted. */
+export function meshed(recs) {
+  return (Array.isArray(recs) ? recs : [])
+    .filter((b) => b && Number.isInteger(b.number) && !["building", "not_delivered", "stopped"].includes(b.status))
+    .sort((a, b) => a.number - b.number);
 }
 
 export function starterSpecs(fields, recs) {
@@ -30,11 +32,9 @@ export function starterSpecs(fields, recs) {
   const changed = fields.map((f, i) => ({ f, i, n: f.kind === "setting" && has(f.key).length >= 2 ? kinds(f.key) : 0 }))
     .filter((s) => s.n >= 2).sort((a, b) => b.n - a.n || a.i - b.i).map((s) => s.f.key);
 
-  if (!changed.length) {
-    // the same settings built again: how the shape spread differs is what there is to see
-    const two = done.map((b) => b.number).filter(Number.isInteger).sort((a, b) => b - a).slice(0, 2);
-    return two.length === 2 ? [{ kind: "histogram", builds: two.sort((a, b) => a - b), checks: true }] : [];
-  }
+  // the same settings built again: how the elements' spread differs is what there is to see, and that plot is already
+  // up (the window opens on it)
+  if (!changed.length) return [];
 
   // numbers measured on at least two builds; those with a limit first, then the ones a mesh is judged by first
   const limited = new Set();
