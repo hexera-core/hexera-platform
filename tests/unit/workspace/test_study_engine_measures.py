@@ -159,3 +159,63 @@ def test_a_real_fea_build_gets_the_distance_to_the_cad_and_the_sizes(tmp_path):
     assert {"size_min_mm", "size_median_mm", "size_max_mm", "cad_gap_max_mm"} <= set(facts), facts
     assert 0 <= facts["cad_gap_max_mm"] < 6.0
     assert "layer_cover_pct" not in facts and "y_plus_est_max" not in facts      # CFD facts: absent on FEA
+
+
+# ------------------------------------------------------------------------------------- a part read from triangles
+def test_a_study_build_from_a_triangle_file_is_measured_against_its_surface(tmp_path):
+    """19 Dec: a study build from a triangle file read its distance to the input "not measured" (_stage_brep skips
+    triangles). A real FEA build from an STL now gets it, as a job does."""
+    pytest.importorskip("gmsh")
+    import gmsh
+    from tests.unit.engineer import synthetic_parts as SP
+
+    from meshpipeline.engineer.routes.gmsh_fea import GmshFea
+
+    cad = SP.bracket_with_holes(tmp_path)
+    stl = tmp_path / "bracket.stl"
+    gmsh.initialize(["-noenv"], interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.occ.importShapes(str(cad))
+        gmsh.model.occ.synchronize()
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 2.0)
+        gmsh.model.mesh.generate(2)
+        gmsh.write(str(stl))
+    finally:
+        gmsh.finalize()
+    route = GmshFea(stl, 1.0)
+    root = tmp_path / "w"
+    route.scene(root)
+    res = route.build(root, "b1", [{"id": "C1", "op": "size", "where": ["all"], "size_mm": 6}])
+    assert res.ok, res.error
+    facts = SW.measure_delivered(root, root / "builds" / "b1" / "mesh.msh", {"controls": []}, "b1", route)
+    assert "cad_gap_max_mm" in facts and 0 <= facts["cad_gap_max_mm"] < 6.0, facts
+
+
+def test_the_route_s_own_staging_is_laid_beside_a_cfd_build(tmp_path):
+    from types import SimpleNamespace
+
+    from meshpipeline.cad.stl_io import write_stl_binary
+    from meshpipeline.cad.triangle_solid import read_triangles
+    base = tmp_path / "staged"
+    (base / "_internal_stls").mkdir(parents=True)
+    tri = [[[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0]]]
+    for f in ("input.stl", "fluid_boundary.stl", "_internal_stls/wall.stl"):
+        write_stl_binary(base / f, tri)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    SW._stage_reference(ws, SimpleNamespace(base=str(base), cad=str(tmp_path / "none.step"), k=1.0))
+    assert (ws / "input.stl").exists() and (ws / "fluid_boundary.stl").exists()
+    assert (ws / "_internal_stls" / "wall.stl").exists()
+    # no staging: a part read from triangles (millimetres here) is laid in metres
+    mm = tmp_path / "part.stl"
+    write_stl_binary(mm, [[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]])
+    ws2 = tmp_path / "ws2"
+    ws2.mkdir()
+    SW._stage_reference(ws2, SimpleNamespace(base="", cad=str(mm), k=1.0))
+    assert abs(float(read_triangles(ws2 / "input.stl").max()) - 0.01) < 1e-9
+    # nothing to lay: nothing written, never an error
+    ws3 = tmp_path / "ws3"
+    ws3.mkdir()
+    SW._stage_reference(ws3, SimpleNamespace(base="", cad="", k=1.0))
+    assert not any(ws3.iterdir())
