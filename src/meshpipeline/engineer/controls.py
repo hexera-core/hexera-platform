@@ -95,7 +95,14 @@ def _region_problem(r: dict[str, Any]) -> str:
         ok = isinstance(r["cylinder"], list) and len(r["cylinder"]) == 7 and all(_num(v) is not None
                                                                                 for v in r["cylinder"])
         return "" if ok and float(r["cylinder"][6]) > 0 else "a cylinder is [x1, y1, z1, x2, y2, z2, radius] in mm"
-    return "a place is a part (P3), a face (F12), an edge (E7), 'all', or a region {box|sphere|cylinder|point}"
+    if "cone" in r:
+        c = r["cone"]
+        ok = isinstance(c, list) and len(c) == 8 and all(_num(v) is not None for v in c)
+        ok = ok and min(float(c[6]), float(c[7])) >= 0 and max(float(c[6]), float(c[7])) > 0 \
+            and any(float(c[i]) != float(c[i + 3]) for i in range(3))
+        return "" if ok else ("a cone is [x1, y1, z1, x2, y2, z2, radius1, radius2] in mm: two different end points, "
+                              "a radius at each end (0 at a tip), not both 0")
+    return "a place is a part (P3), a face (F12), an edge (E7), 'all', or a region {box|sphere|cylinder|cone|point}"
 
 
 class Checker:

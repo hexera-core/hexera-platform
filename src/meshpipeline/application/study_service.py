@@ -595,11 +595,16 @@ def worker_doing(study_id: str, build: int, doing: str, *, step: int | None = No
     _update_worker(study_id, build, edit)
 
 
-def worker_report(study_id: str, build: int, summary: str, pictures: list[Any]) -> None:
-    """The worker's report_to_lead: kept with its place in the round until its build is recorded."""
-    _update_worker(study_id, build, lambda w: w.update(report={"summary": str(summary or ""),
-                                                             "pictures": list(pictures or [])},
-                                                     doing="Reporting", beat=_now()))
+def worker_report(study_id: str, build: int, summary: str, pictures: list[Any], *,
+                  found: list[str] | None = None, fixed: list[str] | None = None,
+                  left: list[str] | None = None) -> None:
+    """The worker's report_to_lead - its summary, every bad spot it found, what it fixed, what it left, the pictures
+    of them - kept with its place in the round until its build is recorded."""
+    report: dict[str, Any] = {"summary": str(summary or ""), "pictures": list(pictures or [])}
+    for k, v in (("found", found), ("fixed", fixed), ("left", left)):
+        if v:
+            report[k] = [str(x) for x in v]
+    _update_worker(study_id, build, lambda w: w.update(report=report, doing="Reporting", beat=_now()))
 
 
 def worker_report_of(study_id: str, build: int) -> dict[str, Any]:

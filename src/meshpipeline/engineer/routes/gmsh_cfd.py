@@ -22,6 +22,11 @@ MODULE = "meshpipeline.engineer.routes.gmsh_cfd"
 #: unless the engineer commands them (a size on a region box sets the far cell)
 UPSTREAM, DOWNSTREAM, SIDES = 3.0, 6.0, 3.0
 FAR_CELL_SHARE = 0.5
+#: gmsh's tetrahedra come out coarser than its size field: the median element size (each element's mean edge, the
+#: product's measure) was 1.345x the field value inside a box, sphere, point, cylinder and cone alike at 2-12 mm
+#: (1.33-1.40; 18 Dec lab, the wing on this route, Delaunay 3D + Optimize). A region's field asks this much finer so
+#: the size the engineer asked is the size that lands - and the row says what was measured.
+TET_EDGE_PER_FIELD = 1.345
 
 
 def flow_of(controls: list[dict[str, Any]], extent) -> tuple[int, int, str]:
@@ -239,9 +244,12 @@ def _build(job: dict[str, Any]) -> None:
                 box_lo[ax] -= SIDES * length
                 box_hi[ax] += SIDES * length
         far = max(FAR_CELL_SHARE * length, 4.0 * wall_cell)
-        # a size on a region (a box or a ball in the air: a wake, a gap) refines the air there, growing back out
-        regions = [(r, float(c["size_mm"])) for c in controls if c.get("op") == "size"
-                   for r in c.get("where") or [] if isinstance(r, dict) and ("box" in r or "sphere" in r)]
+        # a size on a region (a box, a sphere, a point with a radius, a cylinder or a cone in the air: a wake, a gap,
+        # a jet) refines the air there, growing back out. Cylinders, cones and points were dropped without a word
+        # until 18 Dec (the wall's sizer said them done or "not a part"): every region kind the commands take is built
+        from meshpipeline.engineer.gmsh_sizes import REGION_KINDS, region_field
+        regions = [(c.get("id"), r, float(c["size_mm"])) for c in controls if c.get("op") == "size"
+                   for r in c.get("where") or [] if isinstance(r, dict) and any(k in r for k in REGION_KINDS)]
         result["notes"].append(f"far field: a box {UPSTREAM:g} body lengths upstream, {DOWNSTREAM:g} downstream, "
                                f"{SIDES:g} to each side; far cells {far:.3g} mm (route defaults)")
         growth = next((float(c["rate"]) for c in reversed(controls) if c.get("op") == "growth"), 1.3)
@@ -307,22 +315,9 @@ def _build(job: dict[str, Any]) -> None:
                          ("DistMax", max(far - wall_cell, 0.0) / max(growth - 1.0, 1e-6))):
             gmsh.model.mesh.field.setNumber(th, key, float(val))
         fields = [th]
-        for r, size in regions:
+        for _cid, r, size in regions:
             ramp = max(far - size, 0.0) / max(growth - 1.0, 1e-6)
-            if "box" in r:
-                x0, y0, z0, x1, y1, z1 = (float(v) for v in r["box"])
-                f = gmsh.model.mesh.field.add("Box")
-                for key, val in (("XMin", min(x0, x1)), ("XMax", max(x0, x1)), ("YMin", min(y0, y1)),
-                                 ("YMax", max(y0, y1)), ("ZMin", min(z0, z1)), ("ZMax", max(z0, z1)),
-                                 ("VIn", size), ("VOut", far), ("Thickness", ramp)):
-                    gmsh.model.mesh.field.setNumber(f, key, float(val))
-            else:
-                x, y, z, rad = (float(v) for v in r["sphere"])
-                f = gmsh.model.mesh.field.add("Ball")
-                for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", rad), ("VIn", size),
-                                 ("VOut", far), ("Thickness", ramp)):
-                    gmsh.model.mesh.field.setNumber(f, key, float(val))
-            fields.append(f)
+            fields.append(region_field(gmsh.model.mesh.field, r, size / TET_EDGE_PER_FIELD, far, ramp))
         if len(fields) > 1:
             both = gmsh.model.mesh.field.add("Min")
             gmsh.model.mesh.field.setNumbers(both, "FieldsList", fields)
@@ -346,6 +341,16 @@ def _build(job: dict[str, Any]) -> None:
                 result["applied"].append({"id": c.get("id"), "op": "elements", "done": False,
                                           "note": "this route makes prisms on the wall and tetrahedra in the air"})
         facts, arrays = GF.mesh_facts(gmsh)
+        from meshpipeline.engineer.size_rows import region_rows
+        region_rows([(cid, r, size) for cid, r, size in regions], result["applied"], arrays["C"], arrays["H"],
+                    empty="holds no cell of the air (it lies inside the body or outside the far-field box)")
+        # the far cells are a route default, never asked by anyone: the build says what landed beside the box's sides
+        far_got = _far_measured(arrays["C"], arrays["H"], box_lo, box_hi, far)
+        if far_got is not None:
+            said = f"far cells {far:.3g} mm (route defaults)"
+            result["notes"] = [n.replace(said, f"far cells {far:.3g} mm asked (route default), {far_got:.3g} mm "
+                                               "measured at the far-field box (median element size)")
+                               for n in result["notes"]]
         prisms = int(facts["kinds"].get("prisms", 0))
         if layers:
             built = prisms / max(len(T), 1)
@@ -354,6 +359,7 @@ def _build(job: dict[str, Any]) -> None:
             facts["layers"] = {"all": round(built, 3), **{f["id"]: round(built, 3) for f in scene["faces"]},
                                **{pp["id"]: round(built, 3) for pp in scene["parts"]}}
         facts["cfd"] = {"wall_cell_mm": round(wall_cell, 5), "far_cell_mm": round(far, 4),
+                        "far_cell_measured_mm": None if far_got is None else round(far_got, 4),
                         "box_mm": [round(float(v), 3) for v in [*box_lo, *box_hi]], "layers": layer_rec,
                         "patches": ["wall", "inlet", "outlet", "farfield"], "body_volume_mm3": round(body_vol, 3)}
         facts["order"] = 1
@@ -385,6 +391,18 @@ def _build(job: dict[str, Any]) -> None:
             gmsh.finalize()
 
 
+def _far_measured(C, H, lo, hi, far: float) -> float | None:
+    """The median element size of the cells within one far cell of the far-field box's sides."""
+    import numpy as np
+
+    C, H = np.asarray(C), np.asarray(H)
+    if not len(C):
+        return None
+    gap = np.minimum(C - np.asarray(lo, float), np.asarray(hi, float) - C).min(axis=1)
+    sel = gap < far
+    return float(np.median(H[sel])) if sel.any() else None
+
+
 def unused_rows(controls: list[dict[str, Any]], applied: list[dict[str, Any]]) -> None:
     """Every command Opus set gets a row (E2): one this route did not use is said as not applied, never left silent.
     The engine choice is not a mesh setting, so it gets none."""
@@ -413,12 +431,12 @@ def _openfoam(out: Path) -> dict[str, Any]:
         prefix = f"source {bashrc} >/dev/null 2>&1; "
     else:
         prefix = ""
+    # the body-fitted route's case files: controlDict, fvSchemes, fvSolution. checkMesh on OpenFOAM v2412 reads
+    # fvSchemes and stopped with "cannot find file system/fvSchemes" on every build of this route until 18 Dec
+    from meshpipeline.engines.bodyfit.case_scaffold import write_case_skeleton
     (case / "system").mkdir(parents=True, exist_ok=True)
     (case / "constant").mkdir(parents=True, exist_ok=True)
-    (case / "system" / "controlDict").write_text(
-        "FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\n"
-        "application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;\n"
-        "writeControl timeStep; writeInterval 1;\n", encoding="utf-8")
+    write_case_skeleton(case)
     words = []
     ok = True
     for cmd, log in (("gmshToFoam ../mesh_m.msh -case .", "gmshToFoam.log"), ("checkMesh -case .", "checkMesh.log")):
