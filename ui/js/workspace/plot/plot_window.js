@@ -1,16 +1,22 @@
-// Responsibility: The Plot window: a list of plots of the part's builds, each with its kind and axes picked from the
-//                 part's fields, kept per part across reloads; Add plot, expand, duplicate and close; hover says a build's
-//                 numbers and a click shows that build (Viewer + "About #N"). Every state is drawn: empty, loading, error.
-// Boundaries: data only through the injected api (the workspace api module: fields, series, histogram, listBuilds);
+// Responsibility: The Plot window: a list of plots - how one mesh's elements are spread over a measure, and the part's
+//                 builds against each other - each with its measure or axes picked from what was measured, kept per part
+//                 across reloads; Add plot, expand, duplicate and close; hover says the numbers, a click shows that build
+//                 (Viewer + "About #N"), a bar's elements lit on it. Every state is drawn: empty, loading, error.
+// Boundaries: data only through the injected api (the workspace api module: fields, series, spreads, listBuilds);
 //             the frame only through the injected openWindow / setContext / currentPart. Opus decides what to plot,
-//             through a `view` push, and a person may change a plot's picks here; a part nobody has plotted yet
-//             starts, once, with the plots of what changed between its builds (starters.js).
+//             through a `view` push, and a person may change a plot's picks here. A part opens on the spread of its
+//             newest mesh, and once two builds have finished on the plots of what changed between them (starters.js).
 import { drawChart } from "./chart.js";
-import { finishedCount, starterSpecs } from "./starters.js";
-import { buildList, fieldOf, keyWords, measureWords, nounOf } from "./format.js";
+import { meshed, starterSpecs } from "./starters.js";
+import { buildList, fieldOf, keyWords, measureWords } from "./format.js";
+import { measureOf, measuresOf, spreadNote, wallLine } from "./spread.js";
 
 export const KINDS = [["scatter", "Scatter"], ["line", "Line"], ["histogram", "Histogram"], ["bar", "Bar"]];
+/** The builds laid over each other in one spread: at most, and how many of the newest when none is picked. */
 export const HIST_MAX = 4;
+export const HIST_NEWEST = 2;
+/** The one line while no mesh is done. */
+export const WAITING = "Plots appear when the mesh is done.";
 export const HEIGHT = 300;
 export const HEIGHT_WIDE = 480;
 /* charts get a little taller as they get wider, so a lone plot on a 2560 screen does not look flat */
@@ -69,23 +75,26 @@ function specsOf(args) {
 }
 
 export function createPlotWindow(deps) {
-  const { api = {}, openWindow = () => {}, setContext = () => {}, currentPart = () => ({}) } = deps || {};
+  const { api = {}, openWindow = () => {}, setContext = () => {}, currentPart = () => ({}),
+          light = null } = deps || {};
   const storage = deps && "storage" in deps ? deps.storage : globalThis.localStorage;
   const fn = {
     fields: api.fields || api.listFields,
     series: api.series || api.getSeries,
-    histogram: api.histogram || api.getHistogram,
+    spreads: api.spreads,
     builds: api.listBuilds,
   };
   const S = { el: null, sid: null, builds: [], plots: [], fields: null, recs: null, seq: 0, list: null, head: null,
-              sub: null, add: null, empty: null, tip: null, ro: null, refreshTimer: 0, seeded: false };
+              sub: null, add: null, empty: null, tip: null, ro: null, refreshTimer: 0, seeded: false,
+              first: false, reading: false, spreads: new Map() };
 
   /* ------------------------------------------------------------------ persistence ------------------------------ */
   function save() {
     if (!S.sid || !storage) return;
     try {
       storage.setItem(storeKey(S.sid), JSON.stringify({
-        plots: S.plots.map((p) => ({ spec: p.spec, wide: !!p.wide })), builds: S.builds, seeded: S.seeded }));
+        plots: S.plots.map((p) => ({ spec: p.spec, wide: !!p.wide })), builds: S.builds, seeded: S.seeded,
+        first: S.first }));
     } catch { /* a full or blocked store keeps the plots for this visit only */ }
   }
   function restore(sid) {
@@ -93,6 +102,7 @@ export function createPlotWindow(deps) {
     try { d = JSON.parse((storage && storage.getItem(storeKey(sid))) || "null"); } catch { d = null; }
     S.builds = ints(d && d.builds);
     S.seeded = !!(d && d.seeded);
+    S.first = !!(d && d.first);
     S.plots = (d && Array.isArray(d.plots) ? d.plots : []).filter((p) => p && p.spec)
       .map((p) => newPlot(p.spec, !!p.wide));
   }
@@ -107,12 +117,15 @@ export function createPlotWindow(deps) {
     S.sid = sid;
     S.fields = null;
     S.recs = null;
+    S.spreads = new Map();
+    S.reading = true;
     restore(sid);
     renderList();
     const [fd, bd] = await Promise.all([call(fn.fields, sid), call(fn.builds, sid)]);
     if (S.sid !== sid) return true;
     S.fields = arr(fd, "fields");
     S.recs = arr(bd, "builds");
+    S.reading = false;
     renderHead();
     S.plots.forEach((p) => { renderBar(p); load(p); });
     seed();
@@ -120,17 +133,28 @@ export function createPlotWindow(deps) {
     return true;
   }
 
-  /* A part nobody has plotted yet starts with the plots of what changed between its builds - once: a plot Opus or the
-     person made counts as the choice, and starters that were closed stay closed. */
+  /* The plots a part opens on, each once: the spread of its newest mesh as soon as one is done, and the plots of what
+     changed between its builds when there are two. A plot Opus or the person made counts as the choice (chosen), and
+     one that was closed stays closed. */
   function seed() {
-    if (S.seeded || !S.sid || !S.fields || !S.recs) return;
-    if (S.plots.length) { S.seeded = true; save(); return; }
-    const specs = starterSpecs(S.fields, S.recs);
-    if (!specs.length) return;
-    S.plots = specs.map((s) => Object.assign(newPlot(s), { fresh: true }));
-    S.seeded = true;
+    if (!S.sid || !S.recs) return;
+    const add = [];
+    if (!S.first && meshed(S.recs).length) {
+      S.first = true;
+      if (!S.plots.some((p) => p.spec.kind === "histogram")) add.push({ kind: "histogram", checks: true });
+    }
+    const compare = S.seeded || !S.fields ? [] : starterSpecs(S.fields, S.recs);
+    if (compare.length) S.seeded = true;
+    if (!add.length && !compare.length) return;
+    const fresh = (spec) => Object.assign(newPlot(spec), { fresh: true });
+    S.plots = [...add.map(fresh), ...S.plots, ...compare.map(fresh)];
     save();
     renderList();
+  }
+  /* a plot asked for is the choice: no starter of its kind joins it */
+  function chosen(spec) {
+    S.first = true;
+    if (spec.kind !== "histogram") S.seeded = true;
   }
 
   /* ------------------------------------------------------------------ the window ------------------------------- */
@@ -166,13 +190,19 @@ export function createPlotWindow(deps) {
     const specs = specsOf(a);
     if (!specs.length && Array.isArray(a.builds)) {
       S.builds = ints(a.builds);
+      // one build picked: its own plot, the spread of its elements
+      if (S.builds.length === 1 && !S.plots.some((p) => p.spec.kind === "histogram" && !p.spec.builds.length)) {
+        S.first = true;
+        S.plots.unshift(Object.assign(newPlot({ kind: "histogram", checks: true }), { fresh: true }));
+      }
       save();
-      renderHead();
-      S.plots.forEach((p) => load(p));
+      renderList();
+      S.plots.forEach((p) => { renderBar(p); load(p); });
       return;
     }
     let first = null;
     specs.forEach((s) => {
+      chosen(cleanSpec(s));
       const same = S.plots.find((p) => sameSpec(p.spec, s));
       if (same) {
         S.plots = [same, ...S.plots.filter((p) => p !== same)];
@@ -209,7 +239,7 @@ export function createPlotWindow(deps) {
       S.plots.forEach(renderBar);
     }
     renderHead();
-    S.plots.forEach((p) => load(p));
+    S.plots.forEach((p) => { renderBar(p); load(p); });
     seed();
     renderEmpty();
   }
@@ -221,22 +251,18 @@ export function createPlotWindow(deps) {
   /* ------------------------------------------------------------------ head, empty, list ----------------------- */
   function renderHead() {
     if (!S.el) return;
-    const n = S.builds.length;
-    S.sub.textContent = n ? ` · ${n} build${n === 1 ? "" : "s"} ticked`
-      : S.recs && S.recs.length ? ` · all ${S.recs.length} build${S.recs.length === 1 ? "" : "s"}` : "";
-    S.add.hidden = !(S.fields && S.fields.length);
+    const done = meshed(S.recs), n = S.builds.length;
+    S.sub.textContent = n > 1 ? ` · ${n} builds ticked` : n ? ` · Build #${S.builds[0]}`
+      : done.length > 1 ? ` · all ${done.length} builds` : done.length ? ` · Build #${done[0].number}` : "";
+    S.add.hidden = !done.length;
   }
 
   function renderEmpty() {
     if (!S.el) return;
     let words = "";
-    if (!S.plots.length) {
-      words = S.recs && S.recs.length === 0
-        ? "No builds yet. Plots fill in as builds finish."
-        : S.recs && !S.seeded && finishedCount(S.recs) < 2
-          ? "Plots start on their own once two builds have finished."
-        : "No plots yet. Ask Opus in the chat, for example \u201cplot worst shape against base size\u201d"
-          + (S.fields && S.fields.length ? ", or add one." : ".");
+    if (!S.plots.length && !S.reading) {
+      words = S.recs && !meshed(S.recs).length ? WAITING
+        : "No plots yet. Ask Opus in the chat, for example \u201cplot the element size\u201d, or add one.";
     }
     S.empty.textContent = words;
     S.empty.hidden = !words;
@@ -287,11 +313,22 @@ export function createPlotWindow(deps) {
   }
 
   function addPlot() {
-    if (!S.fields || !S.fields.length) return;
+    if (S.builds.length === 1 || meshed(S.recs).length < 2 || !S.fields || S.fields.length < 2) {
+      // one mesh: the next number measured on it that is not plotted yet
+      const got = histBuilds({ spec: { builds: [] } }).ns.map((n) => S.spreads.get(n)).filter(Boolean);
+      const shown = S.plots.filter((p) => p.spec.kind === "histogram").map((p) => measureOf(p.spec, got, S.fields));
+      const next = measuresOf(got).find((m) => !shown.includes(m.measure));
+      place({ kind: "histogram", measure: next ? next.measure : null, checks: true });
+      return;
+    }
     const set = S.fields.filter((f) => f.kind === "setting"), mea = S.fields.filter((f) => f.kind === "measure");
     const x = (set[0] || S.fields[0]).key;
     const y = (mea.find((f) => f.key !== x) || S.fields.find((f) => f.key !== x) || S.fields[0]).key;
-    const p = newPlot({ kind: "scatter", x, y, checks: true });
+    place({ kind: "scatter", x, y, checks: true });
+  }
+  function place(spec) {
+    const p = newPlot(spec);
+    chosen(p.spec);
     p.fresh = true;
     S.plots.push(p);
     save();
@@ -304,7 +341,8 @@ export function createPlotWindow(deps) {
     p.bar = h("div", { class: "wsp-bar" });
     p.note = h("p", { class: "wsp-note", hidden: true });
     p.chart = h("div", { class: "wsp-chart" });
-    p.el = h("article", { class: "wsp-plot", "data-id": p.id }, p.bar, p.note, p.chart);
+    p.more = h("p", { class: "wsp-more", hidden: true });
+    p.el = h("article", { class: "wsp-plot", "data-id": p.id }, p.bar, p.note, p.chart, p.more);
     renderBar(p);
     sizeChart(p);
   }
@@ -333,6 +371,22 @@ export function createPlotWindow(deps) {
     sel.value = value || "";
   }
 
+  /* what a spread is of: only the numbers measured on the builds it is drawn of */
+  function measurePick(p) {
+    const ms = p.measures || [];
+    const now = p.spec.measure || p.measure;
+    const sel = h("select", { class: "wsp-sel wsp-measure", "data-key": "measure", "aria-label": "Measure" },
+      ms.map((m) => h("option", { value: m.measure }, m.unit ? `${m.label} (${m.unit})` : m.label)));
+    if (now && !ms.some((m) => m.measure === now)) sel.append(h("option", { value: now }, `${measureWords(now)} (not measured)`));
+    sel.value = now || "";
+    sel.addEventListener("change", () => {
+      p.spec = cleanSpec({ ...p.spec, x: null, measure: sel.value || null });
+      save();
+      load(p);
+    });
+    return h("label", { class: "wsp-pick" }, h("span", { class: "wsp-k" }, "Measure"), sel);
+  }
+
   function pick(p, key, label, opts) {
     const sel = h("select", { class: "wsp-sel", "data-key": key, "aria-label": label });
     if (key === "kind") {
@@ -356,19 +410,27 @@ export function createPlotWindow(deps) {
   function renderBar(p) {
     if (!p.bar) return;
     const sp = p.spec;
-    const picks = [pick(p, "kind", "Kind")];
+    const held = p.bar.contains(document.activeElement) && document.activeElement.dataset.key;
+    const hist = sp.kind === "histogram";
+    // (one mesh alone has nothing to be plotted against: its kind is not a choice)
+    const picks = hist && meshed(S.recs).length < 2 ? [] : [pick(p, "kind", "Kind")];
+    if (hist && p.measures && p.measures.length) picks.push(measurePick(p));
     if (S.fields && S.fields.length && sp.kind !== "histogram") {
       picks.push(pick(p, "y", "Y"));
       picks.push(pick(p, "x", "X", { none: sp.kind === "bar" }));
       picks.push(pick(p, "colour_by", "Colour by", { none: true }));
       if (sp.kind !== "bar") picks.push(pick(p, "lines_by", "Lines by", { none: true }));
     }
+    const limited = !hist || ((p.data && p.data.hists) || []).some((x) => typeof x.hist.limit === "number");
     const checks = h("button", { type: "button", class: "wsp-checks", "aria-pressed": sp.checks ? "true" : "false",
-                                 title: "Draw the limits and ring the builds that fail them" }, "Checks");
+                                 hidden: !limited,
+                                 title: hist ? "Draw the limit" : "Draw the limits and ring the builds that fail them" },
+                     "Checks");
     checks.addEventListener("click", () => {
       p.spec = cleanSpec({ ...p.spec, checks: !p.spec.checks });
       save();
       checks.setAttribute("aria-pressed", p.spec.checks ? "true" : "false");
+      if (p.data && p.data.hists) sayHist(p);
       if (p.data) draw(p);
     });
     const tools = h("div", { class: "wsp-tools" }, checks,
@@ -395,11 +457,19 @@ export function createPlotWindow(deps) {
         renderList();
       }));
     p.bar.replaceChildren(h("div", { class: "wsp-picks" }, picks), tools);
+    const again = held ? p.bar.querySelector(`[data-key="${held}"]`) : null;
+    if (again) again.focus();
   }
 
-  function setNote(p, words) {
+  /* `more`: the server's own line, why an older mesh has fewer numbers */
+  function setNote(p, words, more) {
     p.note.textContent = words || "";
     p.note.hidden = !words;
+    p.more.textContent = more || "";
+    p.more.hidden = !more;
+  }
+  function sayHist(p) {
+    setNote(p, spreadNote(p.data.hists, { checks: p.spec.checks, left: p.data.left }), p.data.more);
   }
 
   function message(p, words, retry) {
@@ -414,14 +484,20 @@ export function createPlotWindow(deps) {
     return p.spec.builds.length ? p.spec.builds : S.builds;
   }
 
+  /* the builds a spread is drawn of: the ones it names, the ticked ones, or the newest meshes; `left` are not drawn */
   function histBuilds(p) {
-    let ns = usedBuilds(p);
-    if (!ns.length && S.recs) {
-      const done = S.recs.filter((b) => b && b.status !== "building" && Number.isInteger(b.number))
-        .map((b) => b.number).sort((a, b) => b - a);
-      ns = done.slice(0, 1);
-    }
-    return ns;
+    const all = usedBuilds(p);
+    if (all.length) return { ns: all.slice(0, HIST_MAX).sort((a, b) => a - b), left: Math.max(0, all.length - HIST_MAX) };
+    return { ns: meshed(S.recs).slice(-HIST_NEWEST).map((b) => b.number), left: 0 };
+  }
+
+  /* one build's spreads, read once: a finished mesh does not change */
+  async function spreadsOf(n) {
+    const sid = S.sid;
+    if (S.spreads.has(n)) return S.spreads.get(n);
+    const got = await call(fn.spreads, sid, n);
+    if (got && Array.isArray(got.measures) && got.measures.length && sid === S.sid) S.spreads.set(n, got);
+    return got;
   }
 
   async function load(p) {
@@ -434,24 +510,35 @@ export function createPlotWindow(deps) {
     if (!S.sid) { message(p, "Open a part to plot its builds."); return; }
     const sp = p.spec;
     if (sp.kind === "histogram") {
-      const all = histBuilds(p);
-      const ns = all.slice(0, HIST_MAX);
-      if (!ns.length) { setNote(p, ""); message(p, "No finished build to draw yet."); return; }
-      const measure = sp.measure || (sp.x && S.fields && !S.fields.some((f) => f.key === sp.x) ? sp.x : "scaled_jacobian");
-      const got = await Promise.all(ns.map((n) => call(fn.histogram, S.sid, n, measure)));
-      if (my !== p.seq || !p.el) return;
-      const hists = ns.map((n, i) => ({ build: n, hist: got[i] }))
-        .filter((x) => x.hist && Array.isArray(x.hist.bins) && x.hist.bins.length);
-      let note = `${measureWords(measure)} \u00b7 ${buildList(hists.map((x) => x.build))}`;
-      if (all.length > ns.length) note += ` \u00b7 the first ${ns.length} of ${all.length} builds`;
-      setNote(p, hists.length ? note : "");
-      if (!hists.length) {
-        if (got.every((x) => x === null)) message(p, "The spread could not be read just now.", true);
-        else message(p, `${buildList(ns)} ${ns.length === 1 ? "has" : "have"} no spread recorded for this measure.`);
+      const { ns, left } = histBuilds(p);
+      if (!ns.length) {
+        if (S.reading) return;
+        setNote(p, "");
+        message(p, S.recs ? WAITING : "The builds could not be read just now.", !S.recs);
         return;
       }
-      const rec = (S.recs || []).find((b) => b.number === hists[0].build);
-      p.data = { hists, noun: nounOf(rec && rec.engine) };
+      const got = await Promise.all(ns.map(spreadsOf));
+      if (my !== p.seq || !p.el) return;
+      const measure = measureOf(sp, got, S.fields);
+      const hists = ns.map((n, i) => ({ build: n, hist: ((got[i] && got[i].measures) || []).find((m) => m.measure === measure) }))
+        .filter((x) => x.hist && Array.isArray(x.hist.bins) && x.hist.bins.length);
+      p.measures = measuresOf(got);
+      p.measure = measure;
+      const notes = got.filter((g) => g && g.note);
+      if (!hists.length) {
+        setNote(p, "");
+        const whys = [...new Set(notes.map((g) => g.note))].join(" ");
+        if (got.every((x) => x === null)) message(p, "The numbers for this plot could not be read just now.", true);
+        else message(p, p.measures.length ? `${measureWords(measure)} was not measured on ${buildList(ns)}. ${whys}`.trim()
+                                          : whys || `${buildList(ns)} ${ns.length === 1 ? "has" : "have"} nothing measured to plot.`);
+        renderBar(p);
+        return;
+      }
+      const more = notes.map((g) => (ns.length > 1 ? `#${g.build}: ${g.note}` : g.note));
+      const wall = ns.length === 1 ? wallLine(hists[0].hist, (S.recs || []).find((b) => b.number === ns[0]), got[0].measures) : "";
+      p.data = { hists, left, more: [wall, ...more].filter(Boolean).join(" ") };
+      sayHist(p);
+      renderBar(p);
       draw(p);
       return;
     }
@@ -483,7 +570,7 @@ export function createPlotWindow(deps) {
     p.chart.style.height = `${height}px`;
     p.chart.classList.remove("is-loading");
     p.result = drawChart(p.chart, {
-      kind: p.spec.kind, spec: p.spec, series: p.data.series, hists: p.data.hists, noun: p.data.noun,
+      kind: p.spec.kind, spec: p.spec, series: p.data.series, hists: p.data.hists,
       fields: S.fields || [], width, height,
       onHover: (info, node) => showTip(info, node), onLeave: hideTip, onPick: openBuild,
     });
@@ -493,6 +580,7 @@ export function createPlotWindow(deps) {
   function showTip(info, node) {
     if (!S.el || !S.tip) return;
     const kids = [h("div", {}, info.words)];
+    if (light && info.bar) kids.push(h("div", { class: "wsp-tip-do" }, "Click to see them on the mesh"));
     if (info.fails && info.fails.length) kids.push(h("div", { class: "wsp-tip-fail" }, `Fails: ${info.fails.join(", ")}`));
     S.tip.replaceChildren(...kids);
     S.tip.hidden = false;
@@ -506,11 +594,12 @@ export function createPlotWindow(deps) {
   function hideTip() {
     if (S.tip) S.tip.hidden = true;
   }
-  function openBuild(n) {
+  function openBuild(n, info) {
     if (!Number.isInteger(n)) return;
     hideTip();
     setContext({ build: n });
     openWindow("viewer", { builds: [n] });
+    if (light && info && info.bar) light(n, info.bar);
   }
 
   return {

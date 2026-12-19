@@ -467,7 +467,7 @@ def attach_quality_fields(resp: dict, polymesh_dir, *, non_ortho_limit: float,
         names = [p.get("name") for p in (resp.get("patches") or []) if isinstance(p, dict)]
         fields = quality_fields(polymesh_dir, non_ortho_limit=non_ortho_limit,
                                 skew_limit=skew_limit, aspect_limit=aspect_limit, patch_names=names,
-                                asks=_typed_asks_of(polymesh_dir), extras=extras)
+                                asks=_typed_asks_of(polymesh_dir), extras=extras, unit_mm=_unit_mm(resp))
         if fields:
             resp["quality_fields"] = fields
     except Exception:  # noqa: BLE001 - a heatmap is never worth a delivery
@@ -477,6 +477,12 @@ def attach_quality_fields(resp: dict, polymesh_dir, *, non_ortho_limit: float,
         from meshpipeline.render import surface_extras
         surface_extras.cfd(resp, polymesh_dir, extras)
     extras.clear()
+
+
+def _unit_mm(resp: dict) -> float:
+    """Millimetres per one of the response's length unit (metres when it does not say)."""
+    from meshpipeline.render.surface_extras import mm_per
+    return mm_per(resp.get("mesh_units"))
 
 
 def _typed_asks_of(polymesh_dir) -> list:
@@ -503,7 +509,7 @@ _ASK_CELL = {"non_orthogonality": "non_ortho", "skewness": "skewness", "aspect_r
 def quality_fields(polymesh_dir, *, non_ortho_limit: float,
                    skew_limit: float = INTERNAL_SKEW_LIMIT,
                    aspect_limit: float = ASPECT_RATIO_LIMIT, patch_names=None, asks=None,
-                   extras: dict | None = None) -> dict | None:
+                   extras: dict | None = None, unit_mm: float = 1000.0) -> dict | None:
     """Per-face quality fields for the viewer, or None when the mesh cannot or should not be measured.
 
     A boundary face carries the WORST value of the cell behind it, over that cell's internal
@@ -530,13 +536,14 @@ def quality_fields(polymesh_dir, *, non_ortho_limit: float,
         logger.info("viewer quality fields skipped: %s", exc)
         return None
     return quality_fields_of(mesh, non_ortho_limit=non_ortho_limit, skew_limit=skew_limit,
-                             aspect_limit=aspect_limit, patch_names=patch_names, asks=asks, extras=extras)
+                             aspect_limit=aspect_limit, patch_names=patch_names, asks=asks, extras=extras,
+                             unit_mm=unit_mm)
 
 
 def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
                       skew_limit: float = INTERNAL_SKEW_LIMIT,
                       aspect_limit: float = ASPECT_RATIO_LIMIT, patch_names=None, asks=None,
-                      extras: dict | None = None) -> dict | None:
+                      extras: dict | None = None, unit_mm: float = 1000.0) -> dict | None:
     """The per-face quality fields of a mesh already in memory - read from a polyMesh above, or
     built from a volume mesh's cells by render/volume_quality. One measurement for every engine,
     so a gmsh or VMTK delivery is coloured by exactly the numbers an OpenFOAM one is."""
@@ -647,6 +654,17 @@ def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
         "patches": per_patch,
         "hotspots": hot,
     }
+    # THE PLOT VIEW'S SPREADS (render/plot_spreads), from the same arrays: what each measure lives on, the cells' sizes
+    # (the cube root of the volume, in the mesh's unit: `unit_mm` makes it mm) and each cell's step to its neighbours
+    from meshpipeline.render import plot_spreads as PS
+    seen = PS.on_surface(nc, *(_patch_faces(mesh, p)[1] for p in patches))
+    PS.add(out, "non_ortho", no, noun="face", limit=non_ortho_limit)
+    PS.add(out, "skewness", sk, noun="face", limit=skew_limit, past=sk > sk_limits)
+    PS.add(out, "aspect_ratio", ar, noun="cell", limit=aspect_limit, seen=seen)
+    size = np.cbrt(np.abs(cVols))
+    PS.add(out, "size", size, noun="cell", scale=unit_mm, seen=seen)
+    if ni:
+        PS.add(out, "size_step", PS.step_between(size, mesh.owner[:ni], mesh.neighbour), noun="cell", seen=seen)
     # RESULT-4: each limit the user typed on the cells, counted and placed cell by cell as the report counts it
     if asks:
         from meshpipeline.render.quality_spread import ask_spread

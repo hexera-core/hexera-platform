@@ -110,11 +110,15 @@ function splitOn() {
 }
 
 function splitOff() {
+  if (document.querySelector("#workbench > .start-view")) return;   // the empty view keeps the split until a part is drawn
   const app = document.getElementById("app");
   if (app) { app.classList.remove("intake", "iv-dragging"); app.style.removeProperty("--intake-w"); }
   if (divider) divider.remove();
   if (onResize) { window.removeEventListener("resize", onResize); onResize = null; }
 }
+
+/** The chat beside the view, on or off, for the page with no part yet (viewer/start_view.js). */
+export function chatSplit(on) { if (on) splitOn(); else splitOff(); }
 
 /* THE HELD VIEWER: the geometry stage's box (or, when the stage never opened, a box of the parts model's own),
    kept from the moment the part is drawn until the run starts. */

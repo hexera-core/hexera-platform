@@ -93,20 +93,3 @@ async def test_a_run_refused_at_dispatch_is_told_then_with_the_plan_offered_agai
     reply = await msg.offer_again_after_failed_start(uuid.uuid4(), "alice", session_repo=repo, db_factory=_db)
     assert reply.startswith("That run did not start:") and repo.said == [("assistant", reply)]
     assert ap.is_live(repo.gate["approval"]) and repo.released is True
-
-
-async def test_the_route_answers_a_run_that_did_not_start_in_words_not_a_500(monkeypatch):
-    from meshpipeline.api.v1 import chat
-
-    async def _confirm(*a, **k):
-        raise ap.ApprovalTransactionError(ap.ConfirmOutcome(ap.ConfirmStatus.dispatch_failed, "x",
-                                                            job_id=uuid.uuid4()))
-
-    async def _offer(*a, **k):
-        return msg.DID_NOT_START_REPLY.format(why=msg.DID_NOT_START_WHY)
-    monkeypatch.setattr(ap, "confirm_pending_approval", _confirm)
-    monkeypatch.setattr(msg, "offer_again_after_failed_start", _offer)
-    resp = await chat._confirm_pending_approval(SimpleNamespace(), session_repo=None, owner_id="alice",
-                                                session_id=uuid.uuid4())
-    assert resp.awaiting_confirmation is True and resp.reply.startswith("That run did not start:")
-    assert resp.done is not True

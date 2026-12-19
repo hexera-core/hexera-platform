@@ -60,6 +60,12 @@ def test_a_real_fea_build_is_delivered_with_the_job_s_own_downloads(tmp_path, st
     facts = SW.measure_delivered(root, root / "builds" / "b1" / "mesh.msh", {"controls": []}, "b1", route,
                                  keep=lambda ws, engine: SW.keep_outputs(ws, engine, STUDY, 3))
     assert "cad_gap_max_mm" in facts
+    # the Plot view's counts of this mesh, kept beside its downloads: a study build has no stored viewer mesh
+    from meshpipeline.render import plot_spreads as PS
+    kept = json.loads(store.keys[SW.spreads_key("st_9", 3)].read_text())
+    assert kept["v"] == PS.VERSION and kept["default"] == "scaled_jacobian" and kept["note"] == ""
+    assert {"scaled_jacobian", "size", "size_step", "max_dihedral"} <= {m["measure"] for m in kept["measures"]}
+    assert len({m["n"] for m in kept["measures"]}) == 1              # every one of them counts every element
     engine, rows = SW.study_outputs("st_9", 3)
     assert engine == "gmsh"
     types = {t for t, _k, _s, _b in rows}

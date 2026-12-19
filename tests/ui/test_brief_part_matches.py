@@ -178,8 +178,9 @@ def test_the_model_is_drawn_on_the_one_viewer_beside_the_conversation(live):
       split: document.getElementById('app').classList.contains('intake'),
       divider: !!document.querySelector('#workbench .iv-split'),
       tris: window.__view.debug.triangles, tags: window.__view.debug.tags(),
-      chatLeft: document.getElementById('stage').getBoundingClientRect().right
-                <= document.getElementById('workbench').getBoundingClientRect().left + 1}))()""")
+      // (the view runs under the chat: the chat is the left part of it, and most of the view is clear)
+      chatLeft: document.getElementById('stage').getBoundingClientRect().left <= document.getElementById('workbench').getBoundingClientRect().left + 1
+                && document.getElementById('stage').getBoundingClientRect().right < document.getElementById('workbench').getBoundingClientRect().right * .6}))()""")
     assert out["inCard"] == 0, "no second viewer in the chat card"
     assert out["onViewer"] == 1 and out["viewers"] == 1, out
     assert out["split"] and out["divider"] and out["chatLeft"], out

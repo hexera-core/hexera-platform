@@ -443,9 +443,11 @@ async def run_standalone(job_id: str, body: StandaloneIn) -> dict:
         await db.commit()
 
     from meshpipeline.application import pipeline_run
+    from meshpipeline.contracts import start_gate
 
-    async with get_db() as db:
-        await pipeline_run.dispatch(db, str(jid), payload)
+    with start_gate.pressed(start_gate.OPERATOR):
+        async with get_db() as db:
+            await pipeline_run.dispatch(db, str(jid), payload)
 
     logger.info("admin_repair: job %s re-dispatched as a %s repair job by %r", jid,
                 asked.goal.value, body.actor)

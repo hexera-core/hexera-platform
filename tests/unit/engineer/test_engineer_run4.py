@@ -318,6 +318,21 @@ def test_a_message_sent_just_before_the_first_build_goes_into_this_mesh(tmp_path
     assert s.s["midrun"][0]["applied"] == "this build"
 
 
+@pytest.mark.parametrize("about", ["changes_plan", "question", ""])
+def test_a_message_that_changes_the_approved_plan_never_touches_the_running_build(tmp_path, about):
+    # Areen, 18 Dec: only a press changes what is built. The run leaves it, unclaimed, for the card at its end
+    from tests.unit.engineer import synthetic_parts as SP
+    from tests.unit.engineer.test_engineer_review_2 import _note
+
+    from meshpipeline.engineer.ports import Recorded
+    s = session(tmp_path, SP.two_blocks(tmp_path), Recorded([]), checker_passes())
+    s.t = {"mode": "build", "locked": "", "phase": "working", "builds": [], "lines": []}
+    claimed = []
+    s.inbox = lambda: [{**_note("make it 8 mm instead"), "about": about}]
+    s.claim_this = lambda nid: claimed.append(nid) or True
+    assert asyncio.run(s._take_inbox()) == 0 and not s.s.get("midrun") and claimed == []
+
+
 def test_a_message_the_talk_sent_to_the_next_run_is_not_taken_into_this_one(tmp_path):
     from tests.unit.engineer import synthetic_parts as SP
     from tests.unit.engineer.test_engineer_review_2 import _note
@@ -335,8 +350,8 @@ def test_a_talk_during_a_run_says_plainly_which_of_the_two_happens(tmp_path):
     from tests.unit.engineer import synthetic_parts as SP
 
     from meshpipeline.engineer.ports import Recorded
-    for into, said in (("this", "it goes into the mesh being built now"),
-                       ("next", "this mesh is handed over first and a new run")):
+    for into, said in (("this", "the run reads it before its first build"),
+                       ("next", "it goes on the card when this run ends")):
         eng = Recorded([reply(("reply", {"message": "Kept."}))])
         (tmp_path / into).mkdir()
         s = session(tmp_path / into, SP.two_blocks(tmp_path / into), eng, checker_passes())

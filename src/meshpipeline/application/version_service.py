@@ -6,7 +6,7 @@
 #   bundle copy, list / get / diff / a fresh signed bundle link / soft delete, the family's briefs and its version set,
 #   and the card rows for the version and family cards (filled from the record, never typed by Opus).
 # Boundaries: Opus chooses every name, number, note, bundle and family ratio; code checks, copies and records. Nothing is
-#   tagged without a proposal the user proceeded on (the tool checks the Proceed). It never edits a build: the build's
+#   tagged without the press of its card's Proceed (contracts/start_gate). It never edits a build: the build's
 #   version label goes through build_ledger.set_version. It never solves: the GCI is application/gci.py's arithmetic.
 # Collaborates with: application/build_ledger.py (builds and their facts), application/study_service.py (the family
 #   study), contracts/object_storage.py (the store), persistence artifact rows (what a build delivered),
@@ -662,7 +662,7 @@ def version_card(pid: str, payload: Mapping, prev: Mapping | None) -> dict:
 
 
 async def make(session_id: str, proposal_id: str) -> dict:
-    """Make the version a proposal describes (after the user's Proceed - the tool checks that): copy the chosen files to
+    """Make the version a proposal describes (on the press of the card's Proceed - contracts/start_gate checks that): copy the chosen files to
     versions/{id}/, record it, and label the build. Returns the Version shape."""
     p = await store().get_proposal(proposal_id)
     if p is None or p["session_id"] != str(session_id) or p["kind"] != "version":
@@ -673,6 +673,8 @@ async def make(session_id: str, proposal_id: str) -> dict:
             return await _shaped(got)
     if p["status"] != "proposed":
         raise VersionError("that proposal is no longer waiting for Proceed")
+    from meshpipeline.contracts import start_gate
+    start_gate.require_version(str(p["id"]))
     pay = dict(p["payload"])
     row = await _write_version(session_id, name=pay["name"], major=pay["major"], minor=pay["minor"],
                                build=pay["build"], note=pay.get("note") or "", item_refs=pay["items"],
@@ -943,69 +945,144 @@ def _family_name(name: str, rows: Iterable[dict]) -> tuple[str, int]:
     return vname, 1 + max((r["major"] for r in live), default=0)
 
 
+#: the keys of a mesher command that are a size in mm, and scale with the mesh (layer heights and the widths of features
+#: to mesh over are the part's own: they stay)
+SIZE_KEYS = {"size": ("size_mm",), "graded_size": ("near_mm", "far_mm"), "domain": ("far_cell_mm",)}
+#: how many builds a family may use past its first round, to put a member right when the real counts miss the ratio
+FAMILY_FIXES = 2
+#: how far a measured ratio may be from the wanted one and still be called met, as a fact for Opus
+RATIO_TOLERANCE = 0.05
+
+
+def _with_engine(commands: list[dict], engine: str | None) -> list[dict]:
+    """The commands with the engine as an `op: engine` command (the study engine reads a worker's engine from there), so
+    all three members mesh with the same engine."""
+    if engine and not any(c.get("op") == "engine" and c.get("engine") for c in commands):
+        commands = [*commands, {"op": "engine", "engine": str(engine)}]
+    return commands
+
+
 def member_commands(commands: Iterable[Any], cells: int, how: str, engine: str | None = None) -> list[dict]:
     """The base build's commands with its count target (if any) replaced by this member's: the mesher scales every size
-    together to reach it, while an absolute length the base set (a first-layer height) stays as it was. The engine
-    stays an `op: engine` command (the study engine reads a worker's engine from there); when the base's commands do
-    not name one, the base build's engine is added, so all three members mesh with the same engine."""
-    out = [dict(c) for c in commands or [] if isinstance(c, Mapping) and c.get("op") != "count_target"]
-    if engine and not any(c.get("op") == "engine" and c.get("engine") for c in out):
-        out.append({"op": "engine", "engine": str(engine)})
+    together to reach it, while an absolute length the base set (a first-layer height) stays as it was."""
+    out = _with_engine([dict(c) for c in commands or [] if isinstance(c, Mapping) and c.get("op") != "count_target"],
+                       engine)
     out.append({"op": "count_target", "elements": int(cells),
                 "sources": {"elements": {"from": "derived", "how": how}}})
     return out
 
 
-async def propose_family(session_id: str, *, base_build: int, ratio: float, commands: Iterable[Any],
+def has_size(commands: Iterable[Any]) -> bool:
+    """Whether the commands set a size or a count a family can scale."""
+    return any(c.get("op") in (*SIZE_KEYS, "expression_size", "count_target") and c.get("op") != "domain"
+               for c in commands or [] if isinstance(c, Mapping))
+
+
+def scaled_commands(commands: Iterable[Any], scale: float, how: str, *, dims: int = 3,
+                    engine: str | None = None) -> list[dict]:
+    """The medium's commands with every size they set multiplied by `scale`, and nothing else changed (a first-layer
+    height, a growth rate, a count through a wall stay). A count target becomes the count that scale gives."""
+    out = []
+    for c in commands or []:
+        if not isinstance(c, Mapping) or not c.get("op"):
+            continue
+        c = dict(c)
+        told = dict(c.get("sources") or {})
+        why = {"from": "derived", "how": how}
+        for k in SIZE_KEYS.get(str(c["op"]), ()):
+            v = _num(c.get(k))
+            if v and abs(scale - 1) > 1e-9:
+                c[k], told[k] = round(v * scale, 6), why
+        if c["op"] == "expression_size" and c.get("expression") and abs(scale - 1) > 1e-9:
+            c["expression"], told["expression"] = f"{scale:.6g}*({c['expression']})", why
+        if c["op"] == "count_target" and _num(c.get("elements")) and abs(scale - 1) > 1e-9:
+            c["elements"], told["elements"] = int(round(float(c["elements"]) * scale ** -dims)), why
+        if told:
+            c["sources"] = told
+        out.append(c)
+    return _with_engine(out, engine)
+
+
+async def propose_family(session_id: str, *, base_build: int | None = None, ratio: float, commands: Iterable[Any],
                          keep: Iterable[Any] = (), count: int = 3, base_as: str = "medium",
-                         name: str | None = None) -> dict:
-    """Make the family study (kind "family", waiting for Proceed) and return {"study", "card", "warnings"}. The builds
-    start only after Proceed (start_family). `commands` are the base build's commands (each worker starts from them
-    alone)."""
+                         name: str | None = None, cells: float | None = None, shell: bool = False) -> dict:
+    """Make the family study (kind "family", waiting for its card's Proceed) and return {"study", "card", "warnings"}.
+
+    ON A FRESH PART (Areen, 18 Dec: "give me a coarse, medium and fine mesh" gets this card straight away; no mesh is
+    needed first): `commands` are the plan's own for the `base_as` member and `cells` about how many cells it will have.
+    Every size they set is scaled for the other two, and all three build at once.
+    WITH A BUILD ALREADY DELIVERED (`base_build`): that build is the `base_as` member as it is, never built again; only
+    the other two are built, from its `commands`."""
     commands = [dict(c) for c in commands or [] if isinstance(c, Mapping) and c.get("op")]
     if not commands:
-        raise VersionError("give the base build's commands (look_plan or look_build shows them): each member's "
-                           "worker starts from them alone")
+        raise VersionError("give the commands the family is built from: on a fresh part your plan's own, with a size; "
+                           "with a base build, that build's (look_build shows them)")
     if int(count) != 3:
         raise VersionError("a mesh family is three meshes (coarse, medium, fine); give count 3")
     r = float(ratio)
     if not math.isfinite(r) or r <= 1.0:
         raise VersionError("the refinement ratio must be above 1 (1.3 or more per direction is the usual)")
-    b = await _build(session_id, base_build)
-    if b is None:
-        raise NotFound(f"there is no build #{int(base_build)} on this part")
-    if not _delivered(b):
-        raise VersionError(f"build #{int(base_build)} has no delivered mesh to start a family from")
-    facts = _facts_of(b)
-    cells = _num(facts.get("cells"))
-    if not cells:
-        raise VersionError(f"build #{int(base_build)} has no cell count, so the family's sizes cannot be set")
-    dims = _dims(b)
-    plan = family_targets(cells, r, base_as=base_as, dims=dims)
+    facts: dict[str, Any] = {}
+    engine = next((str(c["engine"]) for c in commands if c.get("op") == "engine" and c.get("engine")), None)
+    b = None
+    if base_build:
+        b = await _build(session_id, base_build)
+        if b is None:
+            raise NotFound(f"there is no build #{int(base_build)} on this part")
+        if not _delivered(b):
+            raise VersionError(f"build #{int(base_build)} delivered no mesh, so it can't be a member. Leave base_build "
+                               "out: the family then builds all three from the commands you give")
+        facts = _facts_of(b)
+        n_cells = _num(facts.get("cells"))
+        if not n_cells:
+            raise VersionError(f"build #{int(base_build)} has no cell count. Leave base_build out and give about how "
+                               "many cells the medium mesh will have")
+        dims, engine = _dims(b), engine or _g(b, "engine") or None
+    else:
+        n_cells = _num(cells)
+        if not n_cells or n_cells <= 0:
+            raise VersionError(f"give cells: about how many cells the {base_as} mesh will have with these commands "
+                               "(your estimate; the card says 'about')")
+        if not has_size(commands):
+            raise VersionError("these commands set no size, so the three meshes would be the same: give the "
+                               f"{base_as} mesh's size (or a count target) first")
+        dims = 2 if shell else 3
+    plan = family_targets(n_cells, r, base_as=base_as, dims=dims)
     rows = await store().list_versions(session_id)
-    base_name = (str(name or "").strip() or _name_from_label(_g(b, "version")) or _latest_name(rows) or "Part")
+    base_name = (str(name or "").strip() or (_name_from_label(_g(b, "version")) if b is not None else "")
+                 or _latest_name(rows) or "Part")
     vname, k = _family_name(base_name, rows)
     set_name = f"{vname} v{k}"
     keep_keys = [str(x) for x in keep or [] if str(x).strip()]
     keep_words = _keep_words(keep_keys, facts)
     card_numbers = ["cells", "worst_shape"] + [x for x in keep_keys if x in FIELDS and x not in ("cells", "worst_shape")]
-    plan_words = (f"Coarse, medium and fine of #{int(base_build)}: every size \u00d7 {r:.2f} per step"
+    plan_words = ("Coarse, medium and fine" + (f" around #{int(base_build)}" if base_build else "")
+                  + f": every size \u00d7 {r:.2f} per step"
                   + (f"; kept fixed: {', '.join(keep_words)}" if keep_words else "") + ".")
+    to_build = 2 if base_build else 3
     S = _studies()
     study = await asyncio.to_thread(
         S.create_study, str(session_id), kind="family", name=set_name, aim=None, limits=[],
         vary=[{"field": "cells", "from": plan[0]["cells"], "to": plan[-1]["cells"]}], worker_mode="as_set",
-        plan=plan_words, budget_builds=3, card_numbers=card_numbers,
+        plan=plan_words, budget_builds=to_build + FAMILY_FIXES, card_numbers=card_numbers,
         # the card shows every member's count before Proceed, so the fine member is not held below what it says
-        user_cells=max(int(m["cells"]) for m in plan), engine=_g(b, "engine") or None)
+        user_cells=max(int(m["cells"]) for m in plan), engine=engine)
     study_id = str(_g(study, "id"))
-    payload = {"base_build": int(base_build), "ratio": r, "keep": keep_keys, "keep_words": keep_words, "dims": dims,
-               "base_as": base_as, "base_cells": cells, "name": base_name, "version_name": vname, "set_number": k,
-               "set": set_name, "plan": plan, "card_numbers": card_numbers, "commands": commands,
-               "engine": _g(b, "engine")}
+    if base_build:
+        for m in plan:
+            if m["role"] == base_as:
+                m["build"], m["kept"] = int(base_build), True
+    sizes = [v for c in commands for k2 in SIZE_KEYS.get(str(c.get("op")), ()) if c.get("op") != "domain"
+             for v in [_num(c.get(k2))] if v]
+    payload = {"base_build": int(base_build) if base_build else None, "ratio": r, "keep": keep_keys,
+               "keep_words": keep_words, "dims": dims, "base_as": base_as, "base_cells": n_cells, "name": base_name,
+               "version_name": vname, "set_number": k, "set": set_name, "plan": plan, "card_numbers": card_numbers,
+               "commands": commands, "engine": engine, "fixes": FAMILY_FIXES,
+               "size_mm": max(sizes) if sizes else None}
     now = _now()
     await store().insert_proposal({"id": f"vf_{uuid.uuid4().hex}", "session_id": str(session_id), "kind": "family",
-                                   "status": "proposed", "study_id": study_id, "build_number": int(base_build),
+                                   "status": "proposed", "study_id": study_id,
+                                   "build_number": int(base_build) if base_build else None,
                                    "payload": payload, "version_id": None, "created_at": now, "updated_at": now})
     warnings = []
     if r < G.RECOMMENDED_RATIO:
@@ -1028,49 +1105,157 @@ def _latest_name(rows: list[dict]) -> str:
 
 
 def family_card_proposed(study_id: str, pay: Mapping) -> dict:
+    """THE FAMILY CARD before its Proceed: one row per mesh with its size and about how many cells (an estimate: the
+    finished card has the real ones), the ratio, what stays fixed, how many builds one press covers."""
     rows = []
     for m in pay["plan"]:
-        how = (f"build #{pay['base_build']}'s sizes" if abs(m["scale"] - 1) < 1e-9
-               else f"every size \u00d7 {m['scale']:.2f}")
-        rows.append([m["role"].capitalize(), f"about {count_words(m['cells'])} cells · {how}"])
+        if m.get("kept"):
+            rows.append([m["role"].capitalize(), f"build #{m['build']}, as it is · {count_words(m['cells'])} cells"])
+            continue
+        size = pay.get("size_mm") if pay.get("base_build") is None else None
+        how = (f"{size * m['scale']:.3g} mm" if size else f"every size \u00d7 {m['scale']:.2f}")
+        rows.append([m["role"].capitalize(), f"{how} · about {count_words(m['cells'])} cells"])
     rows.append(["Ratio", f"{pay['ratio']:.2f} per direction"])
     if pay.get("keep_words"):
         rows.append(["Kept fixed", " · ".join(pay["keep_words"])])
+    n = sum(1 for m in pay["plan"] if not m.get("kept"))
+    rows.append(["Builds", f"{n} at once" + (f", and up to {pay['fixes']} more if the real counts miss the ratio"
+                                              if pay.get("fixes") else "")])
     rows.append(["Saved as", pay["set"]])
     return {"kind": "family", "ref": study_id, "title": f"Mesh family · {pay['name']}", "rows": rows, "more": 0,
             "buttons": ["proceed"]}
 
 
-async def start_family(session_id: str, study_id: str) -> dict:
-    """After Proceed: one round of three "as set" briefs through the study engine. Returns {"round", "builds"}."""
+def _family_brief(pay: Mapping, m: Mapping, scale: float, cells: int, why: str = "") -> dict:
+    """One member's brief: the same settings as every member, with its own size scale and nothing else changed."""
+    note = (f"Mesh family, {m['role']}: {why or f'every size x {scale:.4f}'} (about {count_words(cells)} cells)."
+            + (f" Keep fixed: {', '.join(pay['keep_words'])}." if pay.get("keep_words") else "")
+            + " Change nothing else.")
+    if pay.get("base_build"):
+        how = (f"mesh family, {m['role']}: build #{pay['base_build']} had {int(pay['base_cells'])} cells; every size "
+               f"\u00d7 {scale:.4f} gives about {cells}")
+        commands = member_commands(pay["commands"], cells, how, engine=pay.get("engine"))
+    else:
+        how = f"mesh family, {m['role']}: the {pay['base_as']} mesh's size x {scale:.4f}"
+        commands = scaled_commands(pay["commands"], scale, how, dims=int(pay.get("dims") or 3), engine=pay.get("engine"))
+    return {"commands": commands, "mode": "as_set", "report": pay["card_numbers"], "parent": pay.get("base_build"),
+            "rework_of": None, "note": note}
+
+
+async def _family_of(session_id: str, study_id: str) -> dict:
     found = [p for p in await store().find_proposals(study_id=str(study_id), kind="family")
              if p["session_id"] == str(session_id)]
     if not found:
-        raise NotFound("there is no mesh family waiting on this part")
-    p = found[-1]
+        raise NotFound("there is no such mesh family on this part")
+    return found[-1]
+
+
+async def start_family(session_id: str, study_id: str) -> dict:
+    """THE PRESS OF ITS CARD'S PROCEED: one round, every member that is not already built, all at once. Returns
+    {"round", "builds"}."""
+    p = await _family_of(session_id, study_id)
     if p["status"] != "proposed":
         raise VersionError("that mesh family has already started")
     pay = dict(p["payload"])
-    briefs = []
-    for m in pay["plan"]:
-        how = (f"mesh family, {m['role']}: build #{pay['base_build']} had {int(pay['base_cells'])} cells; every size "
-               f"\u00d7 {m['scale']:.4f} multiplies the cells by {m['scale']:.4f}^-{pay['dims']}, about {m['cells']}")
-        note = (f"Mesh family {m['role']} of build #{pay['base_build']}: start from its settings and scale every size "
-                f"by {m['scale']:.4f} (about {count_words(m['cells'])} cells)."
-                + (f" Keep fixed: {', '.join(pay['keep_words'])}." if pay.get("keep_words") else "")
-                + " Change nothing else.")
-        briefs.append({"commands": member_commands(pay["commands"], m["cells"], how, engine=pay.get("engine")),
-                       "mode": "as_set", "report": pay["card_numbers"], "parent": pay["base_build"],
-                       "rework_of": None, "note": note})
+    todo = [m for m in pay["plan"] if not m.get("kept")]
+    briefs = [_family_brief(pay, m, float(m["scale"]), int(m["cells"])) for m in todo]
     rnd = await asyncio.to_thread(_studies().start_round, str(study_id),
-                                  why=f"Coarse, medium and fine of #{pay['base_build']}, ratio {pay['ratio']:.2f} "
-                                      "per direction.", briefs=briefs)
-    workers = list(_g(rnd, "workers") or [])
-    numbers = [_g(w, "build") for w in workers]
-    for m, n in zip(pay["plan"], numbers, strict=False):
-        m["build"] = n
+                                  why=("Coarse, medium and fine, " if len(todo) == 3 else
+                                       " and ".join(m["role"] for m in todo).capitalize()
+                                       + f" around #{pay['base_build']}, ")
+                                  + f"ratio {pay['ratio']:.2f} per direction.", briefs=briefs)
+    for m, w in zip(todo, list(_g(rnd, "workers") or []), strict=False):
+        m["build"] = _g(w, "build")
     await store().update_proposal(p["id"], status="started", payload=pay, updated_at=_now())
-    return {"round": _g(rnd, "n"), "builds": {m["role"]: m.get("build") for m in pay["plan"]}}
+    return {"round": _g(rnd, "n"), "builds": {m["role"]: m.get("build") for m in pay["plan"]},
+            "started": [m["build"] for m in todo if m.get("build") is not None]}
+
+
+async def _members(session_id: str, pay: Mapping) -> list[dict]:
+    """Each member with the build that stands for it: its newest delivered one, else its newest."""
+    out = []
+    for m in pay["plan"]:
+        tries = [n for n in (m.get("build"), *reversed(m.get("earlier") or [])) if n]
+        built = [(n, await _build(session_id, n)) for n in tries]
+        n, b = next(((n, b) for n, b in built if b is not None and _delivered(b)), built[0] if built else (None, None))
+        out.append({"role": m["role"], "build": n, "build_obj": b})
+    return out
+
+
+async def family_facts(study_id: str) -> str:
+    """WHAT THE FAMILY'S BUILDS CAME TO, for Opus when a round ends: every member's real cells, the real ratios against
+    the wanted one, and what can be done inside the family. "" when this study is no started family."""
+    found = [p for p in await store().find_proposals(study_id=str(study_id), kind="family") if p["status"] == "started"]
+    if not found:
+        return ""
+    p = found[-1]
+    pay, dims = p["payload"], int(p["payload"].get("dims") or 3)
+    table = family_table(await _members(p["session_id"], pay), dims)
+    lines = [f"MESH FAMILY “{pay['set']}”: the wanted ratio is {pay['ratio']:.2f} per direction."]
+    for m, want in zip(table["members"], pay["plan"], strict=True):
+        lines.append(f"  {m['role']}: " + (f"#{m['build']}, {count_words(m['cells'])} cells"
+                                             f" (about {count_words(want['cells'])} on the card)" if m["delivered"] and m["cells"]
+                                             else f"#{m['build']} delivered no mesh" if m["build"] else "not built"))
+    off = []
+    for pair, r in zip(("coarse to medium", "medium to fine"), table["ratios"], strict=True):
+        if r is None:
+            off.append(pair)
+            lines.append(f"  {pair}: no ratio, a mesh is missing")
+        else:
+            miss = abs(r - float(pay["ratio"])) > RATIO_TOLERANCE
+            off += [pair] if miss else []
+            lines.append(f"  {pair}: {r:.2f} per direction" + (" (misses the wanted ratio)" if miss else ""))
+    lines.append("Say so in one line and put it right inside this family with fix_family: the member's size is scaled "
+                 "from its real count. Never ask the user to start over." if off else
+                 "The ratio is met. End the family with end_study (no best): its three meshes are then saved together "
+                 "and the card shows the table.")
+    return "\n".join(lines)
+
+
+async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]) -> tuple[list[dict], list[str]]:
+    """The builds that put members right inside a running family: each one's size scale from its own real cell count to
+    the count the wanted ratio asks of it, around the medium's real count (or the nearest built member's). (briefs,
+    roles)."""
+    p = await _family_of(session_id, study_id)
+    if p["status"] != "started":
+        raise VersionError("that mesh family has not started, or its set is saved already")
+    pay = dict(p["payload"])
+    dims, r = int(pay.get("dims") or 3), float(pay["ratio"])
+    want = [x for x in dict.fromkeys(str(x) for x in roles or []) if x in ROLES]
+    if not want:
+        raise VersionError("name the meshes to put right: coarse, medium or fine")
+    kept = [m["role"] for m in pay["plan"] if m.get("kept") and m["role"] in want]
+    if kept:
+        raise VersionError(f"the {kept[0]} mesh is build #{pay['base_build']} as it is; scale the others to it")
+    real = {m["role"]: _num(_facts_of(m["build_obj"]).get("cells")) for m in await _members(session_id, pay)
+            if m["build_obj"] is not None and _delivered(m["build_obj"])}
+    fixed = [x for x in ("medium", "coarse", "fine") if real.get(x) and x not in want]
+    if not fixed:
+        raise VersionError("no other mesh of this family is built, so there is nothing to scale to: name fewer meshes")
+    ref = fixed[0]
+    briefs = []
+    for role in want:
+        m = next(x for x in pay["plan"] if x["role"] == role)
+        cells = int(round(real[ref] * r ** (dims * (ROLES.index(role) - ROLES.index(ref)))))
+        now_scale = float(m.get("scale_now") or m["scale"])
+        scale = now_scale * (real[role] / cells) ** (1.0 / dims) if real.get(role) else now_scale
+        m["next_scale"] = scale
+        briefs.append(_family_brief(pay, m, scale, cells,
+                                    why=f"its size scaled again so it has ratio {r:.2f} to the {ref} mesh"))
+    await store().update_proposal(p["id"], payload=pay, updated_at=_now())
+    return briefs, want
+
+
+async def family_fix_started(session_id: str, study_id: str, roles: Iterable[str], builds: Iterable[int]) -> None:
+    """The new build of each member that was put right now stands for it (the one before stays as its earlier try)."""
+    p = await _family_of(session_id, study_id)
+    pay = dict(p["payload"])
+    for role, n in zip(roles, builds, strict=False):
+        m = next(x for x in pay["plan"] if x["role"] == role)
+        if m.get("build"):
+            m["earlier"] = [*(m.get("earlier") or []), m["build"]]
+        m["build"], m["scale_now"] = int(n), m.pop("next_scale", None) or m["scale"]
+    await store().update_proposal(p["id"], payload=pay, updated_at=_now())
 
 
 def _h(facts: Mapping, dims: int) -> float | None:
@@ -1093,19 +1278,9 @@ async def finish_family(study_id: str) -> dict | None:
     pay = dict(p["payload"])
     sid = p["session_id"]
     members = []
-    by_role: dict[str, int | None] = {m["role"]: m.get("build") for m in pay["plan"]}
-    if not all(by_role.values()):
-        try:
-            got = await asyncio.to_thread(_studies().round_results, str(study_id), 1)
-            for role, b in zip(ROLES, got or [], strict=False):
-                by_role[role] = by_role.get(role) or _g(b, "number")
-        except Exception:  # noqa: BLE001 - the members found so far still count
-            logger.warning("versions: the family round's builds were not read - study=%s", study_id, exc_info=True)
     saved: list[str] = []
-    for role in ROLES:
-        n = by_role.get(role)
-        b = await _build(sid, n) if n else None
-        member = {"role": role, "build": n, "build_obj": b}
+    for member in await _members(sid, pay):
+        role, n, b = member["role"], member["build"], member["build_obj"]
         if b is not None and _delivered(b):
             numbers, _missing = _key_numbers(b, pay["card_numbers"])
             refs = [i.ref for i in await available_items(b)]
@@ -1264,6 +1439,6 @@ async def flush_offers(session_id: str) -> list[tuple[str, dict]]:
 
 __all__ = ["FIELDS", "LINK_LIFE", "PROPOSALS", "ROLES", "VERSIONS", "Item", "MemoryStore", "NotFound", "SqlStore",
            "VersionError", "available_items", "bundle_link", "bundle_prefix", "count_words", "delete", "diff",
-           "family_table", "family_targets", "finish_family", "flush_offers", "get_record", "get_version",
+           "family_facts", "family_fix_briefs", "family_fix_started", "family_table", "family_targets", "finish_family", "flush_offers", "get_record", "get_version",
            "list_versions", "make", "next_minor", "parse_number", "propose", "propose_family", "shape",
            "start_family", "store", "study_ended", "value_words", "version_card"]

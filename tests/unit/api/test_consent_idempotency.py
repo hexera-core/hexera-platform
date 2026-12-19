@@ -1,29 +1,29 @@
-# Responsibility: Verify confirming an approval whose job already exists is idempotent.
+# Responsibility: Verify the approval authority is idempotent for a session whose run already exists.
+import logging
 import uuid
 from types import SimpleNamespace
 
 import pytest
 
-from meshpipeline.api.v1 import chat  # noqa: E402
-
-# The approved upload these runs carry.
-_GEOMETRY_SOURCE = {'source_id': '33333333-3333-4333-8333-333333333333', 'owner_id': 'owner-1', 'object_key': 'sources/33333333-3333-4333-8333-333333333333', 'sha256': '1cf0557a718c367ab1cb8e34e7a86a191fbc5f1ff9f1b64f4466c8d2784ba4b8', 'size_bytes': 512, 'original_filename': 'input.step', 'suffix_hint': '.step'}
+from meshpipeline.agents.intake import approval as ap
 
 
-
-@pytest.mark.asyncio
-async def test_confirm_pending_approval_is_idempotent_when_job_linked(monkeypatch):
+async def test_an_approval_of_an_already_linked_session_answers_its_job_and_dispatches_nothing(monkeypatch):
     existing_job = uuid.uuid4()
-    session = SimpleNamespace(
-        job_id=existing_job, geometry_source=_GEOMETRY_SOURCE, request_txt="req",
-        intake_gate=None,
-    )
-    # If the guard fails, this would be called - make it explode to prove it isn't.
+    session = SimpleNamespace(job_id=existing_job, geometry_source={"source_id": "s"}, request_txt="req",
+                              intake_gate=None)
+
     def _boom(*a, **k):
         raise AssertionError("run_simulation must NOT be dispatched for an already-linked session")
-    monkeypatch.setattr("meshpipeline.adapters.pipeline_execution.celery.run_simulation", SimpleNamespace(apply_async=_boom), raising=False)
+    monkeypatch.setattr("meshpipeline.adapters.pipeline_execution.celery.run_simulation",
+                        SimpleNamespace(apply_async=_boom), raising=False)
+    try:
+        got = await ap.confirm_pending_approval(session, None, "alice", uuid.uuid4(), logger=logging.getLogger("t"))
+    except ap.ApprovalTransactionError as exc:
+        got = exc.outcome
+    assert got.ok and got.job_id == existing_job
 
-    resp = await chat._confirm_pending_approval(session, session_repo=None, owner_id="alice",
-                                                session_id=uuid.uuid4())
-    assert resp.done is True
-    assert resp.job_id == existing_job
+
+@pytest.mark.parametrize("status,ok", [(ap.ConfirmStatus.already_running, True), (ap.ConfirmStatus.refused, False)])
+def test_only_a_run_that_exists_is_ok(status, ok):
+    assert ap.ConfirmOutcome(status).ok is ok

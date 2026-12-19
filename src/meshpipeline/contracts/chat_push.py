@@ -29,7 +29,9 @@ THINKING, DONE, FAILED, LIVE = "thinking", "done", "failed", "live"
 #: THE WORKSPACE'S PUSHES (contract workspace-v1 8.7): Opus opens a view, a card lands in the chat, a study and its
 #: workers move. Sent with publish_event; each may carry its turn's `key`, so the page puts it where its event began.
 VIEW, CARD, STUDY, WORKER = "view", "card", "study", "worker"
-EVENT_FIELDS = ("show", "card", "study", "worker", "study_id")
+#: the part's one live card has changed ({id, revision, state}): the page reads it again (GET /chat/card/{sid})
+LIVE_CARD = "live_card"
+EVENT_FIELDS = ("show", "card", "study", "worker", "study_id", "live_card")
 #: the fields a live payload may carry, and the most text one carries (a reply is one short chat message)
 LIVE_FIELDS = ("text", "plan", "lines", "thought_s")
 LIVE_TEXT_CHARS = 8000
@@ -137,6 +139,6 @@ def listener(session_id: str) -> ChatListener | None:
     return _listen(str(session_id)) if _listen is not None else None
 
 
-__all__ = ["CARD", "DONE", "EVENT_FIELDS", "FAILED", "FIELDS", "LIVE", "STUDY", "THINKING", "VIEW", "WORKER",
+__all__ = ["CARD", "DONE", "EVENT_FIELDS", "FAILED", "FIELDS", "LIVE", "LIVE_CARD", "STUDY", "THINKING", "VIEW", "WORKER",
            "ChatListener", "event_payload", "listener", "live_payload", "payload", "publish", "publish_event",
            "publish_live", "set_chat_push"]
