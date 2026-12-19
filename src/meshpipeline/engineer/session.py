@@ -1533,8 +1533,7 @@ class EngineerSession:
             return refused
         self._keep_expect(expect)
         # THE PRODUCT'S QUALITY FLOOR IS ON EVERY CHECKLIST: the same floor the final code check holds the mesh to
-        floor = self._floor_lines()
-        lines = [ln for ln in lines if ln.get("id") not in {f["id"] for f in floor}] + floor
+        lines = with_floor(lines, self._floor_lines())
         self.t["echo"] = message
         self.t["lines"] = lines
         self._say(out, message)
@@ -2401,7 +2400,9 @@ class EngineerSession:
         for ln in self.t.get("lines") or []:
             v = (b.get("measured") or {}).get(ln["id"])
             ok = (b.get("verdicts") or {}).get(ln["id"], ACC.within(ln, v))
-            (met if ok is not False else missed).append(f"{ln.get('says')} ({v if v is not None else 'not measured'})")
+            said = f"{ln.get('says')} ({v if v is not None else 'not measured'})"
+            if said not in met and said not in missed:     # one fact is said once, whoever wrote its line
+                (met if ok is not False else missed).append(said)
         n = b.get("elements") or (b.get("numbers") or {}).get("elements") or (b.get("numbers") or {}).get("cells")
         words = [f"Delivered: {int(n):,} {'cells' if self.purpose == 'cfd' else 'elements'}, engine "
                  f"{b.get('engine')}." if n else f"Delivered: a mesh from engine {b.get('engine')}."]
@@ -2432,3 +2433,20 @@ class EngineerSession:
             # beside a delivered one - the CFD lab run, 16 Dec)
             await self._safety_build()
         await self._deliver(out, self._fallback_words(why))
+
+
+def _bar_key(line: Any) -> tuple | None:
+    """What a checklist line measures and its bar; None for a line with no measure."""
+    if not isinstance(line, dict) or not isinstance(line.get("measure"), dict):
+        return None
+    m = line["measure"]
+    return (json.dumps(m, sort_keys=True, default=str), line.get("at_most"), line.get("at_least"))
+
+
+def with_floor(lines: list[dict[str, Any]], floor: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Opus's checklist with the product floor added. A line of Opus's that measures the same thing to the same bar
+    as a floor line is that line said twice ("Met: no inverted elements (0); no inverted elements (0)", lab of
+    18 Dec): the floor's line stands for both."""
+    ids = {f.get("id") for f in floor}
+    bars = {k for k in map(_bar_key, floor) if k is not None}
+    return [ln for ln in lines if ln.get("id") not in ids and _bar_key(ln) not in bars] + list(floor)
