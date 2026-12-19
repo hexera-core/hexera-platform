@@ -56,19 +56,16 @@ def test_the_lead_closes_a_family_by_comparing_its_own_meshes(fake_ledger, fake_
     from meshpipeline.engineer.ws_tools import study_lead as T
 
     from .test_study_lead_fakes import Lead, says
+    from .test_study_lead_flow import _propose
     lead = Lead(fake_ledger, fake_session(), monkeypatch)
     try:
         s = lead.s
-        args = {"name": "Shaft family", "aim": {"field": "worst_shape", "better": "high"}, "limits": [],
-                "vary": [{"field": "base_size_mm", "from": 2, "to": 6}], "worker_mode": "as_set", "plan": "three",
-                "budget": 5, "card_numbers": ["cells"],
-                "points": [{"commands": [{"op": "size", "base_mm": 2 + i}], "note": f"p{i}"} for i in range(3)]}
-        study = T.propose_study(s, args)["study"]
+        study = _propose(s, n=3)["study"]
         a, b, c = lead.press(study)["builds"]
         for n, cells in ((a, 26_580), (b, 56_674), (c, 176_885)):
             lead.finish(n, status="passed", facts={"cells": cells}, checks=[], summary="ok", pictures=[])
         says(s, "study round")
-        lead.engine.get_study(study)["kind"] = "family"
+        lead.engine.studies[study]["kind"] = "family"
         seen: list = []
         monkeypatch.setattr(SL, "_family_members", lambda sid: seen.append(sid) or [9, b, c])
         got = T.end_study(s, {"why": "the ratio is met"})

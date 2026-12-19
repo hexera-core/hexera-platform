@@ -12,7 +12,6 @@ import base64
 import hashlib
 import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -463,10 +462,10 @@ class EngineerSession:
         """BUILD #n OF THE PART, when this record has no build of that id (workspace, 19 Dec: a family's and a study's
         builds are made by worker engineers, so the chat's own record never holds them): its record entry with its
         files fetched beside this record, once. None outside a workspace, or when it kept no mesh to read."""
-        m = re.fullmatch(r"#?\s*(\d+)", ref.strip())
-        if not m or self.ledger_build is None:
+        number = ref.strip().removeprefix("#").strip()
+        if not number.isdigit() or self.ledger_build is None:
             return None
-        n = int(m.group(1))
+        n = int(number)
         cache = self.__dict__.setdefault("_part_builds", {})
         if n not in cache:
             try:
