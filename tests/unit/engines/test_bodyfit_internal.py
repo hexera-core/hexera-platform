@@ -711,3 +711,14 @@ def test_the_internal_fill_grows_from_the_layer_top_as_the_hex_core_band_does():
     assert cb(3, 1, 0.0, 7.0, 0.0, 1e22) == 10.0                     # past the band: the plan's law
     assert cb(3, 1, 100.0, 0.0, 0.0, 1e22) == 4.0                    # a thick last layer: the wall cell
     assert rec["top_band_rule"] == IM.RULE_TOP_BAND and rec["top_band_finer_share"] == 0.5
+
+
+def test_a_route_that_stages_its_own_cad_gives_the_fluid_staging_its_scale(tmp_path):
+    """A family or study worker has no run geometry: the internal staging reads the CAD's scale from the route's own
+    staged record (19 Dec lab: every pipe level failed with "CAD tessellation needs the OCC-output coordinate state")."""
+    from meshpipeline.engines.bodyfit import internal as I
+    from meshpipeline.engines.bodyfit.staging import CAD_RECORD
+    (tmp_path / CAD_RECORD).write_text(json.dumps({"file": "bodyfit_input.step", "to_metres": 0.0254}))
+    got = I._prepared({}, tmp_path)
+    assert got is not None and got.already_normalised and math.isclose(got.to_metres, 0.0254)
+    assert I._prepared({}, tmp_path / "none") is None

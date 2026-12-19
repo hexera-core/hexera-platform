@@ -366,15 +366,37 @@ def write_aside_record(ws: Path, code: str, words: str, way=None) -> None:
 
 
 def _prepared(state, ws: Path):
-    """The source's coordinate state, as the builder's staging read it (None when it cannot be read)."""
+    """The source's coordinate state, as the builder's staging read it; with no run geometry (a family or study
+    worker's route stages its own part: engineer/routes/hexcore_internal), the one its CAD record gives. None when
+    neither can be read."""
     try:
         from meshpipeline.cad.staging import staged_surface
         from meshpipeline.pipeline.geometry_state import materialized
         geometry = materialized(state)
-        return staged_surface(geometry, ws / "input.stl").consumed if geometry is not None else None
+        if geometry is not None:
+            return staged_surface(geometry, ws / "input.stl").consumed
     except Exception:  # noqa: BLE001 - the surface staging needs none
         logger.debug("bodyfit internal: no coordinate state", exc_info=True)
         return None
+    return recorded_coordinates(ws)
+
+
+def recorded_coordinates(ws: Path):
+    """A route's own staged CAD (bodyfit_cad.json: OpenCASCADE's millimetres to metres, the scale the hex core reads
+    round a body too) as the coordinate state the staging reads. None with no record."""
+    from meshpipeline.engines.bodyfit.staging import read_cad_record
+    try:
+        to_m = float(read_cad_record(ws).get("to_metres") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if not to_m > 0:
+        return None
+    from meshpipeline.contracts.coordinate_state import OCC_OUTPUT_UNIT, from_occ_transfer
+    from meshpipeline.contracts.geometry_units import GeometryInterpretation, ResolutionBasis
+    return from_occ_transfer(GeometryInterpretation(
+        interpretation_id="route-staging", owner_id="", geometry_source_id="", unit=OCC_OUTPUT_UNIT,
+        scale_to_metres=to_m, basis=ResolutionBasis.file_declared, evidence="the route's staged CAD record"),
+        OCC_OUTPUT_UNIT)
 
 
 def stage(ws: Path, state, geometry_path: str) -> dict:
