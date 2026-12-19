@@ -40,6 +40,22 @@ def applies(state: Mapping | None) -> bool:
 OWN_PIPELINE_FORMATS = ("ecxml",)
 
 
+def cad_upload(ref: Any) -> bool:
+    """The uploaded file is CAD (the engineer reads its faces): its suffix hint, else its file name's suffix. A
+    triangle file, or anything unknown, is not - those keep the platform's own route."""
+    if ref is None:
+        return False
+    from pathlib import PurePath
+
+    from meshpipeline.contracts.intake_formats import is_cad
+    suffix = str(getattr(ref, "suffix_hint", "") or "") or PurePath(str(getattr(ref, "original_filename", "")
+                                                                         or "")).suffix
+    try:
+        return bool(suffix) and bool(is_cad(suffix))
+    except Exception:  # noqa: BLE001 - unknown is the platform's route
+        return False
+
+
 def engineer_upload(ref: Any) -> bool:
     """A CFD session's upload the engineer meshes: CAD or a triangle file (STL, OBJ, GLB, 3DM ...), by its suffix hint
     or its file name's suffix - never an ECXML thermal model (its own pipeline), and no upload is not one."""
