@@ -65,7 +65,7 @@ if (typeof window !== "undefined") {
    Every answer that can change it carries it (`card`), and the server's live_card push says to read it again. With it
    goes how the part's reading goes (`part_reading`, GET /chat/card only). Both are drawn in the one slot above the chat
    box (workspace/chat/live_card.js), which hears them as a "live_card" push with the card on it. */
-let _card = null, _reading = null, _readTimer = null, _saving = null;
+let _card = null, _reading = null, _readSid = null, _readTimer = null, _saving = null;
 const READ_POLL_MS = 1500;
 export function noteCard(card) {
   if (card === undefined) return;
@@ -81,13 +81,26 @@ export async function refreshCard(sessionId = getState.sessionId()) {
   try {
     const d = await getCardState(sessionId);
     if (getState.sessionId() === sessionId) {
-      _reading = d.part_reading;
+      const was = _readSid === sessionId ? _reading : null;
+      _reading = d.part_reading; _readSid = sessionId;
       noteCard(d.card);
       // WHILE THE PART IS READ the slot follows the reading, and stops asking once it is read
       if (_reading && _reading.state === "running") _readTimer = setTimeout(() => refreshCard(sessionId), READ_POLL_MS);
+      else wokeOpus(sessionId, was, _reading);
     }
   } catch { /* the next answer carries it */ }
   return _card;
+}
+/* OPUS FROM THE UPLOAD ON (Areen, 18 Dec): the part's reading ending wakes Opus (05's wake_reading) - a turn nobody
+   typed. Its key comes on the reading's end (`reply_key`); a page that saw the reading run waits for that reply as for a
+   sent message: the working mark under the conversation, then Opus's words. A reading the page met already ended (a
+   reload) is left to the history, which keeps the reply. Nothing more is asked of the card for it. */
+function wokeOpus(sessionId, was, now) {
+  if (!was || was.state !== "running" || !now || (now.state !== "done" && now.state !== "failed")) return;
+  const key = now.reply_key ? String(now.reply_key) : "";
+  if (!key || _keysSeen.has(key) || _awaited.has(key)) return;
+  _keysSeen.add(key);
+  engineerLater(sessionId, key, deps.pending());
 }
 /** THE CARD'S REPAIR CHOICE, saved at once ("direct" | "repair"): one save after another, and a press waits for the
  *  last. Resolves to "" when saved, else the one plain line that says why not (the card as it is now is drawn). */
