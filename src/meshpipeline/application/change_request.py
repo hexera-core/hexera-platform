@@ -52,8 +52,10 @@ UPLOAD_GONE = ("The file this run was made from is no longer kept, so I can't st
                "Upload the file again and ask for the change there.")
 
 #: VER-18: an accepted mesh is judged again against the bar the person stated; nothing is rebuilt
-ACCEPT_REPLY = ("I'll check the same mesh again against what you said is good enough for your study, and tell you "
-                "what it finds. Nothing is rebuilt.")
+ACCEPT_REPLY = ("On Proceed I'll check the same mesh again against what you said is good enough for your study, and "
+                "tell you what it finds. Nothing is rebuilt.")
+#: A CHANGE STARTS ONLY BY ITS CARD'S PROCEED (Areen, 18 Dec): how every reply to one ends before that
+ON_THE_CARD = "It's on the card: press Proceed to start it"
 
 #: a face other than the one under the mark is meant only when the whole face is about the mark's size: the
 #: wall of a hole or a fillet inside the circle, never a large face that merely passes under it
@@ -602,13 +604,15 @@ class ChangeFacts:
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "message": {"words": self.words, "faces_picked": [_plain(f) for f in self.faces]},
-            "what_happens": {KIND_CHANGE: "a new run of the same part starts now, with their words as a requirement "
-                                          "on the faces they marked; " + self.rest(),
+            "what_happens": {KIND_CHANGE: "the change is on the card and has not started: only the card's Proceed button "
+                                          "starts it. The press makes a new run of the same part with their words as a "
+                                          "requirement on the faces they marked; " + self.rest(),
                              KIND_ASK: "nothing starts: no mark is on the part, so we ask them to mark the spot on "
                                        "the part again",
                              KIND_CANNOT: "nothing starts: this kind of mesh cannot make what they asked at one spot, "
                                           "so no new run is made and their mesh stays as it is",
-                             KIND_REVIEW: "a second look at the delivered mesh starts now, at the spots they marked; "
+                             KIND_REVIEW: "a second look at the delivered mesh is on the card and has not started: only "
+                                          "the card's Proceed button starts it. It goes to the spots they marked; "
                                           "then it is rebuilt: what the second look finds there is fixed, and if it "
                                           "finds nothing past a limit the mesh is made finer at those spots (about "
                                           "half the size it had there); everything else they asked for is kept"
@@ -757,9 +761,58 @@ def plain_reply(f: ChangeFacts) -> str:
         out.append(f"This kind of mesh can't make {f.cannot_words()} at one spot, so the new run won't do that part.")
     if f.flow_cannot_size_a_face:
         out.append("This flow mesher can't size one face on its own, so the result will say what it did there.")
-    out.append("Starting a new run" + (f"; the last one took {f.last_run_minutes} min." if f.last_run_minutes
-                                       else "."))
+    out.append(ON_THE_CARD + (f"; the last run took {f.last_run_minutes} min." if f.last_run_minutes else "."))
     return " ".join(out)
+
+
+def started_reply(f: ChangeFacts) -> str:
+    """What is said once the change's Proceed was pressed and its run has started."""
+    took = f" The last run took {f.last_run_minutes} min." if f.last_run_minutes else ""
+    if f.kind == KIND_REVIEW:
+        return f"Taking the second look now{f' at {f.where()}' if f.faces else ''}, then rebuilding.{took}"
+    return f"Making the change now{f' on {f.where()}' if f.faces else ''}.{took}"
+
+
+def joined_bodies(held: Mapping, new: Mapping) -> dict:
+    """THE CHANGES WAITING ON ONE CARD, AS ONE REQUEST (DisputeIn's fields): what the card holds (a change sent, or the
+    messages of a run that ended) with what was sent now after it. A mark that leaned on its request's shared words
+    carries them itself, so no request's words reach another's marks; the same thing sent twice is there once."""
+    flags: list[dict] = []
+    words: list[str] = []
+    first = held.get("body") or {"comment": "\n".join(_said_with_its_place(n) for n in held.get("notes") or ())}
+    for b in (first, new):
+        comment = str(b.get("comment") or "").strip()
+        marks = [dict(f) for f in b.get("flags") or ()]
+        shared = any(not f.get("note") and not f.get("ask") for f in marks)
+        for f in marks:
+            if comment and not f.get("note") and not f.get("ask"):
+                f["note"] = comment[:500]
+            if f not in flags:
+                flags.append(f)
+        if comment and (not shared or len(comment) > 500) and comment not in words:
+            words.append(comment)
+    return {"flags": flags, "comment": "\n".join(words)[:2000], "mode": "rebuild"}
+
+
+def _said_with_its_place(note: Mapping) -> str:
+    at = ", ".join(str(p.get("label") or p.get("id") or "") for p in note.get("picks") or () if isinstance(p, Mapping))
+    words = " ".join(str(note.get("words") or "").split())
+    return f"{words} (at {at})" if at else words
+
+
+def card_rows(f: ChangeFacts) -> list[list[str]]:
+    """The change card's rows: what they asked (mark by mark when the marks differ), where, what happens to the rest."""
+    if f.each_mark:
+        rows = [[f"Mark {m['mark']}", m["asked"] + (f" on {m['where']}" if m.get("where") else "")] for m in f.each_mark[:6]]
+    else:
+        rows = [["Change", f.words or ("a second look at the marked spots" if f.kind == KIND_REVIEW else "the marked spots")]]
+        if f.where():
+            rows.append(["Where", f.where()])
+    if f.kind == KIND_REVIEW:
+        rows.append(["Then", "the mesh is rebuilt, finer there if nothing is past a limit"])
+    if f.last_run_minutes:
+        rows.append(["Last run", f"{f.last_run_minutes} min"])
+    return rows
 
 
 def _plain_review(f: ChangeFacts) -> str:
@@ -779,8 +832,7 @@ def _plain_review(f: ChangeFacts) -> str:
         n = len(f.untied)
         out.append(f"{'One mark is' if n == 1 else f'{n} marks are'} not on the part, so nothing will be made finer "
                    f"{'there' if n == 1 else 'at them'}.")
-    if f.last_run_minutes:
-        out.append(f"The last run took {f.last_run_minutes} min.")
+    out.append(ON_THE_CARD + (f"; the last run took {f.last_run_minutes} min." if f.last_run_minutes else "."))
     return " ".join(out)
 
 

@@ -60,7 +60,7 @@ def _said(pairs: list[dict[str, Any]], reworks: list[dict[str, Any]]) -> list[di
     "plan_region_swarm",
     "Several bad regions of ONE built mesh fixed at the same time: each region goes to its own worker Opus, which "
     "tries fixes there (rework_region) on its own copy of the base build, in parallel. Shown as a 'Start a study?' "
-    "card; after the user's Proceed, study_round with no points starts the trials. Then join_reworks applies the kept "
+    "card; its Proceed starts the trials (no words do). You are woken when they are done; then join_reworks applies the kept "
     "reworks together in one build. regions: each with a short name, where (the area, as rework_region takes it), a "
     "note for its worker, and optionally a first tool and args to start from. Code says at once which areas overlap "
     "or lie within one element of each other: those cannot be joined in one build. budget: left out, one build per "
@@ -204,8 +204,8 @@ def join_reworks(session, args: dict[str, Any]) -> dict[str, Any]:
 
 REG.prompt("""THE SWARM INSIDE ONE MESH: several bad regions of one built mesh fixed at the same time.
 Find the bad regions first (look_bad_elements, look_views). plan_region_swarm gives each region to its own worker, which
-tries fixes there on its own copy of the base build, all at once. After the user's Proceed, study_round with no points
-starts the trials. When they are done, take the rework that worked in each region and join_reworks them on the base:
+tries fixes there on its own copy of the base build, all at once. The card's Proceed starts
+the trials. When they are done, take the rework that worked in each region and join_reworks them on the base:
 one build applies them one after another, the safe path. Code first checks that no two areas overlap or lie within one
 element of each other; when some do, merge them into one rework, or join them in separate builds (in_order). Never
 join overlapping areas in one build. The joined mesh is checked whole, as every build is.""")

@@ -6,7 +6,7 @@
 The same path as a requirement's reply at the plan step (NOTE-19): the intake's own model (`plan_reply._ask`,
 `call_intake_model`), the same voice and language blocks, the same guard (`plan_reply.check`: no number the
 facts do not hold, a place named when something is applied, no rule id, no exclamation, at most 300
-characters) - plus what a change request must say: that a new run is starting (or, when nothing could be tied
+characters) - plus what a change request must say: that the change is on the card for its Proceed (or, when nothing could be tied
 to the part, that nothing started and where to mark), the marks that were left out, and never a verdict on the
 old mesh ("meets your brief"). Refused, failed or slower than the plan step's 6 s: the plain sentence.
 """
@@ -32,10 +32,11 @@ _PLAN_BLOCKS = {name: build for name, _purpose, build in PR.PLAN_REPLY_PROMPT_BL
 
 def _block_task() -> str:
     return ("This time the engineer is looking at a FINISHED mesh. They marked spots on it and typed a change, and a "
-            "new run of the same part is starting with that change as a requirement on the faces they marked. The "
+            "change is now on the card: NOTHING HAS STARTED, and only the card's Proceed button starts it. The press makes a new "
+            "run of the same part with that change as a requirement on the faces they marked. The "
             "whole part is meshed again, so the rest of the mesh can move a little: never promise it stays exactly "
             "as it was. Say, in one or two short sentences: what you understood they want, where (the "
-            "faces, in their natural short form), that the rest should stay as it is and the result will say if it moved (rest_of_mesh), and that a new run is starting; if "
+            "faces, in their natural short form), that the rest should stay as it is and the result will say if it moved (rest_of_mesh), and that it starts when they press Proceed on the card; if "
             "last_run_took_minutes is there, add how long the last run took ('the last one took 29 min'). If "
             "size_change_there is there, say it in those few words (for example 'about half the size the last "
             "mesh had there'). Speak of "
@@ -71,16 +72,16 @@ def _block_examples() -> str:
     return ("Examples (the facts differ each time; never copy their numbers):\n"
             "They: 'make the edges around this hole finer, nowhere else' (Face 12 · round Ø15 mm marked; last run "
             "29 min) -> 'Finer mesh on the edges of that hole only (Face 12); the rest should stay as it is, and I'll tell you if it moved. "
-            "Starting a new run; the last one took 29 min.'\n"
+            "It's on the card: press Proceed to start it; the last run took 29 min.'\n"
             "They: '2 mm here' (2 faces marked, one mark off the part) -> '2 mm on Face 4 and Face 9 and "
-            "the rest should stay as it is. One mark wasn't on the part, so I left it out. Starting a new run now.'\n")
+            "the rest should stay as it is. One mark wasn't on the part, so I left it out. Press Proceed on the card to start it.'\n")
 
 
 #: THE CHANGE REPLY'S PROMPT BLOCKS (name, purpose, build), composed in this order - the only system text it gets
 CHANGE_REPLY_PROMPT_BLOCKS: tuple = (
     ("voice", "the plan step's own voice (plan_reply)", _PLAN_BLOCKS["voice"]),
-    ("task", "a finished mesh, a change asked on marked faces: what, where, the rest measured after, a new run "
-             "starting, the last run's time; never a verdict", _block_task),
+    ("task", "a finished mesh, a change asked on marked faces: what, where, the rest measured after, the card's "
+             "Proceed, the last run's time; never a verdict", _block_task),
     ("exceptions", "marks off the part, one place but several spots, a flow mesher that cannot size a face, nothing "
                    "started", _block_exceptions),
     ("examples", "two example exchanges in that voice", _block_examples),
@@ -118,6 +119,16 @@ _NOTHING_STARTED = re.compile(r"\b(?:nothing (?:has )?start|haven'?t started|did
                               re.I)
 
 
+#: A CHANGE STARTS ONLY BY ITS CARD'S PROCEED (Areen, 18 Dec): a reply that speaks of the run names the button
+_BUTTON = re.compile(r"\bproceed\b", re.I)
+
+
+def _says_started(text: str, facts: Mapping) -> bool:
+    """The reply says the change's run starts by itself, while it waits on the card."""
+    return "has not started" in str(facts.get("what_happens") or "") and bool(_NEW_RUN.search(text)) \
+        and not _BUTTON.search(text) and not _NOTHING_STARTED.search(text)
+
+
 def check(reply: str, facts: Mapping) -> str:
     """Why a model-written reply may not be said ("" when it may): the plan step's guard first, then a change
     request's own checks."""
@@ -146,8 +157,8 @@ def _legacy_check(reply: str, facts: Mapping) -> str:
         if _NEW_RUN.search(text) and not _NOTHING_STARTED.search(text):
             return "says a run starts when none does"
         return ""
-    if not _NEW_RUN.search(text):
-        return "no new run said"
+    if not _BUTTON.search(text):
+        return "the card's Proceed not said"
     if not facts.get("local_only") and _REST_KEPT.search(text):
         return "promises the rest stays as it is when the whole part is meshed again"
     if facts.get("second_look") and not _SECOND_LOOK.search(text):
@@ -169,14 +180,16 @@ def own_check(reply: str, facts: Mapping) -> str:
         if _NEW_RUN.search(text) and not _NOTHING_STARTED.search(text):
             return "it says a new run starts, but none does (did_this_turn)"
         return ""
+    if _says_started(text, facts):
+        return "it says the run starts, but only Proceed on the card starts it (did_this_turn)"
     if not facts.get("local_only") and _REST_KEPT.search(text):
         return "it promises the rest of the mesh stays as it is, but the whole part is meshed again"
     return ""
 
 
 def did_of(facts: Mapping) -> list[dict]:
-    """CHAT-llm1: what the system did with a change request, as the reply writer's did-list: a new run started (or
-    nothing started, and why), each ask aimed at its marks for that run, a mark left out. Pure."""
+    """CHAT-llm1: what the system did with a change request, as the reply writer's did-list: the change on the card
+    (or nothing, and why), each ask aimed at its marks for that run, a mark left out. Pure."""
     from meshpipeline.agents.intake import reply_writer as RW
     happens = str(facts.get("what_happens") or "")
     out: list[dict] = []
@@ -184,8 +197,9 @@ def did_of(facts: Mapping) -> list[dict]:
         cannot = isinstance(facts.get("cannot_at_a_spot"), Mapping)
         out.append(RW.item("no new run", RW.NOT_POSSIBLE if cannot else RW.NOT_PLACED, why=happens))
     else:
-        out.append(RW.item("started a new run of the same part" if "new run" in happens
-                           else "started a second look at the marked spots", RW.SET, why=happens))
+        out.append(RW.item("put the change on the card (nothing has started: its Proceed starts it)"
+                           if "new run" in happens else "put a second look at the marked spots on the card (nothing has "
+                           "started: its Proceed starts it)", RW.SET, why=happens))
     for a in facts.get("applied") or ():
         if isinstance(a, Mapping):
             out.append(RW.item(str(a.get("what") or ""), RW.KEPT, where=str(a.get("where") or ""),

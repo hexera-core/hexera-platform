@@ -17,6 +17,8 @@ from meshpipeline.application import engineer_chat as EC  # noqa: E402
 
 from .test_study_lead_proceed_route import SID, _study, route  # noqa: E402,F401
 
+START_GATE = True        # (the real gate: tests/unit/conftest)
+
 RUN = "61ebc2f9-1142-4ad6-91a6-fd96833b7136"
 ASK = "good its fine now, but now i want the holes to be finer, the fillet as well"
 ANSWER = "I'll make the holes and the fillet finer. Here is the plan."

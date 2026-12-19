@@ -31,6 +31,9 @@ export const EVERY_MS = 2600;   // one loop of every drawing (css/chat.css): a d
 
 const mark = (kind) => `<svg class="tk-mark" data-k="${kind}" viewBox="0 0 18 18" aria-hidden="true" focusable="false">${ICONS[kind]}</svg>`;
 
+/** The small working mark alone (the hexagon), for a one-line "working" state such as "Reading your part…". */
+export function workingMark() { return mark("hex"); }
+
 /* the mark and its first word; a screen reader hears one steady label, not every change */
 export function thinkingHtml() {
   const [word, kind] = STEPS[0];

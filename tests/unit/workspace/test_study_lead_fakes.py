@@ -143,6 +143,22 @@ class Lead:
         self.finish(n, status=status, facts=facts, checks=checks)
         return n
 
+    def press(self, study_id: str) -> dict:
+        """The study card's Proceed (application/card_press._start_study): its first round, under the press's grant."""
+        from meshpipeline.application import card_rule as CR
+        from meshpipeline.contracts import start_gate
+        row = CR.front(str(self.sid)) or {}
+        # (a second press of an approved card claims nothing: the study itself refuses to start twice)
+        on_card = str(row.get("ref") or "") == str(study_id) and row.get("state") == CR.WAITING
+        if on_card:
+            assert CR.claim(str(self.sid), row["id"], row["revision"])[0] == CR.OK
+        with start_gate.pressed(start_gate.CARD, session_id=str(self.sid), card_id="c_1", revision=1, kind="study",
+                                ref=str(study_id)):
+            got = self.LEAD.start_first_round(str(self.sid), str(study_id))
+        if on_card:
+            CR.started(str(self.sid), row["id"], {"study_id": str(study_id)})
+        return got
+
     def facts(self, number) -> dict:
         return dict(self.ledger.get_build(self.sid, number).facts)
 

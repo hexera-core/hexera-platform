@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import shutil
-from pathlib import Path
 
 import pytest
 from conftest import REPO, assert_clean
@@ -25,7 +24,7 @@ REGISTRY_NAMES = ["registerWindow", "openWindow", "registerCard", "registerSideP
                   "onChoice", "setContext", "getContext", "onContext", "chat", "registerColourBy", "onViewer", "css",
                   "currentPart"]
 CHAT_NAMES = ["send", "turnRunning", "onTurnState", "stopTurn", "interceptSend", "controlsHost"]
-API_NAMES = ["listBuilds", "getBuild", "buildSurface", "gridSurface", "buildOutputs", "fields", "series", "histogram",
+API_NAMES = ["listBuilds", "getBuild", "buildSurface", "gridSurface", "buildOutputs", "fields", "series", "histogram", "spreads",
              "listStudies", "getStudy", "stopStudy", "listVersions", "getVersion", "versionDiff", "versionBundle",
              "deleteVersion", "sendMessage", "stopTurn", "history"]
 
@@ -217,6 +216,7 @@ def test_every_api_function_answers_from_the_contracts_examples(page, base_url):
         series: keys(await a.series(sid, {kind: 'scatter', x: 'base_size_mm', y: 'worst_shape', colour_by: 'growth',
                                          lines_by: null, builds: [5, 6, 7, 8, 9, 10, 11, 12], checks: true})),
         histogram: keys(await a.histogram(sid, 14, 'scaled_jacobian')),
+        spreads: keys(await a.spreads(sid, 14)),
         studies: keys(await a.listStudies(sid)), study: keys(await a.getStudy(sid, study.id)),
         round: keys(study.rounds[0]), worker: keys(study.rounds[0].workers[0]),
         stop: await a.stopStudy(sid, study.id),
@@ -242,7 +242,7 @@ def test_every_api_function_answers_from_the_contracts_examples(page, base_url):
     assert got["fields"] == sorted(_fixture("field")[0].keys()) or set(got["fields"]) >= {"key", "label", "unit", "kind"}
     assert {f["key"] for f in _fixture("field")} <= set(got["fieldKeys"])
     assert got["series"] == ["limits", "points", "spread"] or got["series"] == ["limits", "points"]
-    assert got["histogram"] == k("histogram")
+    assert got["histogram"] == k("histogram") and got["spreads"] == k("spreads")
     assert got["studies"] == ["studies"] and got["study"] == k("study")
     assert got["round"] == k("round") and got["worker"] == k("worker")
     assert got["stop"] == {"ok": True}
@@ -347,21 +347,20 @@ def test_the_about_chip_goes_with_the_message_as_context(page, base_url):
     sent = page.evaluate("window.__wsMock.sent[0]")
     assert sent["content"] == "Mesh it finer at the flap." and sent["context"] == {"build": 14}
     assert page.evaluate("window.__turns") == ["running", "idle"]
-    # a card's Proceed carries its own ref, not the chip's
+    # a card's Proceed says nothing in the chat: only the live card's approve starts anything (one card, 18 Dec)
     page.evaluate("(async () => { const r = await import('/static/js/workspace/registry.js'); "
                   "await import('/static/js/workspace/plugins.js'); "
                   "r.cardButton('proceed', {kind: 'study', ref: 'st_41...'}); })()")
-    page.wait_for("window.__wsMock.sent.length === 2", what="Proceed to go")
-    assert page.evaluate("window.__wsMock.sent[1]") == {"session_id": "mock-wing", "content": "Proceed",
-                                                        "context": {"study": "st_41..."}}
+    page.settle(0.5)
+    assert page.evaluate("window.__wsMock.sent.length") == 1
     # × clears the chip, and the next message carries no context
     page.evaluate("document.querySelector('.box-about .box-chip-x').click()")
     assert page.evaluate("document.querySelector('.box-about').hidden") is True
     page.evaluate("(async () => { const inp = document.getElementById('chat-input'); await new Promise((r) => "
                   "setTimeout(r, 300)); inp.value = 'Thanks'; inp.dispatchEvent(new Event('input')); "
                   "document.getElementById('send-btn').click(); })()")
-    page.wait_for("window.__wsMock.sent.length === 3", what="the last message")
-    assert "context" not in page.evaluate("window.__wsMock.sent[2]")
+    page.wait_for("window.__wsMock.sent.length === 2", what="the last message")
+    assert "context" not in page.evaluate("window.__wsMock.sent[1]")
     assert_clean(page, "the chat with the About chip")
 
 

@@ -80,15 +80,12 @@ def test_the_route_module_does_not_import_the_persistence_repositories_for_appro
 
 def test_no_deferred_import_hides_the_approval_transaction():
     src = _src(SRC / "api" / "v1" / "chat.py")
-    import inspect
-
-    from meshpipeline.api.v1 import chat
-
-    route = inspect.getsource(chat._confirm_pending_approval)
-    for banned in ("meshpipeline.persistence", "meshpipeline.application"):
-        assert banned not in route, (
-            f"the approval route defers a {banned} import to hide a transaction")
-    assert "get_db" not in route, "the approval route opens its own session again"
+    # only the card's Proceed approves (Areen, 18 Dec): the chat route reaches the authority from nowhere, and the
+    # card's route hands its press to application/card_press
+    assert "confirm_pending_approval" not in src
+    card = _src(SRC / "api" / "v1" / "chat_card.py")
+    assert "CP.press(" in card and "approval" not in {n.module for n in ast.walk(ast.parse(card))
+                                                      if isinstance(n, ast.ImportFrom)}
     assert src.count("get_for_update") == 0
 
 
@@ -170,7 +167,8 @@ def test_the_route_maps_typed_outcomes_and_reinterprets_no_gate_policy():
 
     from meshpipeline.api.v1 import chat
 
-    tree = ast.parse(inspect.getsource(chat.chat_message))
+    # (chat_message is the turn, _chat_turn, and the part's live card read after it)
+    tree = ast.parse(inspect.getsource(chat.chat_message) + "\n" + inspect.getsource(chat._chat_turn))
     called = {n.func.attr for n in ast.walk(tree)
               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
     called |= {n.func.id for n in ast.walk(tree)

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from meshpipeline.engines.layer_census import bl_cells, layer_census, requested_layers
+from meshpipeline.engines.layer_census import bl_cells, census, layer_census, requested_layers
 
 HDR = ('FoamFile\n{{\n    version 2.0;\n    format ascii;\n    class {cls};\n    object {obj};\n}}\n')
 
@@ -108,6 +108,16 @@ def test_a_growing_stack_is_counted_with_its_heights(tmp_path):
     assert abs(out["first_layer_m"] - 0.02) < 1e-9
     assert abs(out["growth"] - 1.2) < 1e-6
     assert abs(out["stack_m"] - 0.148832) < 1e-6
+
+
+def test_each_wall_face_keeps_its_layers_height_and_growth(tmp_path):
+    # the plot view's wall numbers (render/surface_extras)
+    pm = tmp_path / "polyMesh"
+    _write_column_mesh(pm, [0.02, 0.024, 0.0288, 0.03456, 0.041472, 1.0, 1.0])
+    each: dict = {}
+    census(pm, 5, ["wall"], per_face=each)
+    assert each["wall"]["stack"] == pytest.approx(0.148832, abs=1e-6)
+    assert each["wall"]["growth"] == pytest.approx(1.2, abs=1e-6)
 
 
 def test_layers_short_of_the_request_read_as_short(tmp_path):

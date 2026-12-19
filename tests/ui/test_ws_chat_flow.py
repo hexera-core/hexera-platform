@@ -198,16 +198,16 @@ FOLD_WORDS = "compare #6 and #9 at the root\nthen plot worst shape against base 
 
 def test_a_card_that_lands_while_words_sit_in_the_box_is_in_view(page, base_url):
     """pkg 10, round 1: a card that came while text sat in the box stayed below the fold. The reader is at the newest
-    line, types three lines (the box grows), and a build card and a "Start a study?" card land: both are fully in
-    view, Proceed included."""
+    line, types three lines (the box grows), and a build card and an approved "Start a study?" card land: both are
+    fully in view. (A card waiting for Proceed is in the one slot above the chat box, never in the chat.)"""
     _open(page, base_url)
     build = json.loads((FIX / "push_card.json").read_text())
     for w in (1280, 1440):
-        # the card pkg 10 saw hidden: "Start a study?" with its Proceed (08's card push), a study of its own each time
+        # the card pkg 10 saw hidden: "Start a study?" (08's card push), as the chat keeps it once approved
         ask = {"status": "card", "card": {"kind": "study", "ref": f"st_fold_{w}", "title": "Start a study?", "rows": [
             ["Aim", "Worst shape, as high as possible"], ["Limits", "Cells ≤ 20 M · y+ estimate ≤ 1"],
             ["Vary", "Base size 2–8 mm · Growth 1.1–1.3"], ["Budget", "8 builds · about 40 min (8 at once)"]],
-            "more": 0, "buttons": ["proceed"]}}
+            "more": 0, "buttons": [], "state": "approved"}}
         events = [{**build, "card": {**build["card"], "ref": 140 + w}}, ask]
         page._send("Emulation.setDeviceMetricsOverride", {"width": w, "height": 900, "deviceScaleFactor": 1,
                                                           "mobile": False})
@@ -224,13 +224,12 @@ def test_a_card_that_lands_while_words_sit_in_the_box_is_in_view(page, base_url)
           await new Promise((r) => setTimeout(r, 400));
           const view = s.getBoundingClientRect();
           const added = [...document.getElementById('cc').children].slice(before).filter((e) => e.checkVisibility());
-          const go = [...document.querySelectorAll('#cc button')].filter((b) => /Proceed/.test(b.textContent)).at(-1);
-          const gr = go && go.getBoundingClientRect();
-          return {{ added: added.length, words: box.value === {json.dumps(FOLD_WORDS)},
-            proceed: Boolean(gr && gr.height > 0 && gr.bottom <= view.bottom + 1 && gr.top >= view.top - 1),
+          const proceed = [...document.querySelectorAll('#cc button')].filter((b) => /Proceed/.test(b.textContent)
+            && b.getBoundingClientRect().height > 0).length;
+          return {{ added: added.length, words: box.value === {json.dumps(FOLD_WORDS)}, proceed,
             out: added.map((e) => e.getBoundingClientRect()).filter((r) => r.bottom > view.bottom + 1 || r.top < view.top - 1).length }};
         }})()""")
-        assert got["added"] >= 2 and got["words"] and got["proceed"], f"{w} px: {got}"
+        assert got["added"] >= 2 and got["words"] and got["proceed"] == 0, f"{w} px: {got}"
         assert got["out"] == 0, f"{w} px: {got}"
     page._send("Emulation.clearDeviceMetricsOverride", {})
 

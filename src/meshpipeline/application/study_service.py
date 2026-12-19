@@ -366,6 +366,10 @@ def start_round(study_id: str, *, why: str, briefs: list[dict]) -> Any:
         raise StudyError(f"The budget of {st['budget_builds']} builds is used, so no more builds start.")
     if not briefs:
         raise StudyError("A round needs at least one brief.")
+    if st["status"] == "waiting_proceed":
+        # THE FIRST ROUND IS THE CARD'S PROCEED; the later ones are inside the budget it approved (Areen, 18 Dec)
+        from meshpipeline.contracts import start_gate
+        start_gate.require_study(str(st["session_id"]), str(st["id"]))
     take = list(briefs)[:room]
     if len(take) < len(briefs):
         logger.info("study %s: %d of %d briefs started - the budget has %d left", study_id, len(take), len(briefs), room)

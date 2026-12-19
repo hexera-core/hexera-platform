@@ -165,7 +165,7 @@ def _solid_specs(quality: Mapping, order: int) -> list[dict]:
 
 def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Sequence[tuple[str, Sequence]],
                  quality: Mapping | None, patch_names: Sequence[str] | None = None,
-                 keep: dict | None = None) -> dict | None:
+                 keep: dict | None = None, unit_mm: float = 1000.0) -> dict | None:
     """`quality_fields` for an FEA solid: `points` (P, 3), `tets` the tetrahedra (E, 4|10) in solver order
     (or a list of such blocks), `patches` the drawn surface [(name, triangles as point indices)] in drawn
     order. None when there is nothing to colour. `keep`: given, it gets every element's figure of each measure
@@ -211,14 +211,17 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
     from meshpipeline.render.quality_spread import typed_asks
     asks = [a for a in typed_asks(q) if (a["measure"], a["op"]) in FIGURES]
     ask_vals: dict[str, np.ndarray] = {}
+    largest = None                                          # each element's largest angle between faces, for its plot
     if len(T) <= MAX_ELEMENTS_MEASURED:
         ask_vals = {FIGURES[(a["measure"], a["op"])]: np.empty(len(T), dtype=np.float64) for a in asks}
         cand: dict[str, list] = {s["key"]: [] for s in specs}
         whole_vals = {s["key"]: np.empty(len(T), dtype=np.float32) for s in specs}
+        largest = np.empty(len(T), dtype=np.float32)
         for s0 in range(0, len(T), _CHUNK):
             X = P[T[s0:s0 + _CHUNK]]
             mm = element_measures(X)
             cen = X[:, :4].mean(axis=1)
+            largest[s0:s0 + len(X)] = mm["max_dihedral"]
             if ask_vals:
                 af = ask_figures(X)
                 for fig, arr in ask_vals.items():
@@ -278,8 +281,20 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
         at0 += n
     logger.info("FEA viewer quality fields: %d tetrahedra, %d surface triangles, %d hot spot(s)",
                 len(T), len(tris), len(hot))
+    plots: dict = {}
+    if largest is not None and size_all is not None:
+        # THE PLOT VIEW'S SPREADS (render/plot_spreads): every element, the limits the result reads
+        from meshpipeline.engines.fea_quality import limits_for
+        from meshpipeline.render import plot_spreads as PS
+        seen = PS.on_surface(len(T), first, second)
+        for s in specs:
+            PS.add(plots, s["key"], whole_vals[s["key"]], limit=s["limit"], low=s["low"], seen=seen)
+        PS.add(plots, "max_dihedral", largest, seen=seen,
+               limit=next(r[3] for r in limits_for(1) if r[0] == "fea_max_dihedral_deg"))
+        PS.add(plots, "size", size_all, scale=unit_mm, seen=seen)
+        PS.add_step(plots, size_all, [(T[:, :4], _TET_FACES)], seen)
     return {"basis": "element_behind", "noun": "element", "metrics": metrics, "patches": out_patches,
-            "hotspots": hot, **({"asks": typed} if typed else {}),
+            "hotspots": hot, **({"asks": typed} if typed else {}), **plots,
             **({"element_size": {"min": float(size_all.min()), "max": float(size_all.max())}}
                if size_all is not None and len(size_all) else {})}
 
@@ -353,7 +368,7 @@ _SHELL: tuple[tuple[Any, ...], ...] = (
 
 def shell_fields(points, patches: Sequence[tuple[str, Sequence]], quality: Mapping | None,
                  patch_names: Sequence[str] | None = None, shell_quality: Mapping | None = None, *,
-                 skin: bool = False) -> dict | None:
+                 skin: bool = False, unit_mm: float = 1000.0) -> dict | None:
     """`quality_fields` for a delivered shell: `patches` the drawn elements [(name, polygons of 3 or 4 point
     indices)] in drawn order - each polygon one element. `shell_quality`: the measured record the result
     reads (quality.json's `shell_quality` when not given). `skin`: the model has solid elements, so some drawn
@@ -381,6 +396,9 @@ def shell_fields(points, patches: Sequence[tuple[str, Sequence]], quality: Mappi
     n = len(polys)
     metrics: dict[str, dict] = {}
     per_face: dict[str, np.ndarray] = {}
+    plots: dict = {}                                        # the plot view's spreads (render/plot_spreads)
+    from meshpipeline.render import plot_spreads as PS
+    on = {"noun": "surface face", "where": "surface"} if skin else {}
     for key, label, unit, qk, tk, vk, low, best, floor, measure, op in _SHELL:
         asked = asks[key]
         corner = vk in ("min_angle", "max_angle")
@@ -430,15 +448,18 @@ def shell_fields(points, patches: Sequence[tuple[str, Sequence]], quality: Mappi
             if skin:
                 got["measured_on"] = "surface"
             metrics[key]["spread"] = got
+        PS.add(plots, key, vals, limit=limit, low=low, **on)
     if not metrics:
         return None
+    if not skin:
+        PS.add_plates(plots, P, polys, unit_mm=unit_mm)
     out_patches: dict[str, dict] = {}
     at = 0
     for name, ps in drawn:
         k = len(ps)
         out_patches[name] = {**{f"{key}_b64": _b64(v[at:at + k]) for key, v in per_face.items()}, "count": k}
         at += k
-    return {"basis": "element", "noun": "element", "metrics": metrics, "patches": out_patches, "hotspots": []}
+    return {"basis": "element", "noun": "element", "metrics": metrics, "patches": out_patches, "hotspots": [], **plots}
 
 
 
@@ -583,6 +604,9 @@ def model_fields(mesh: Mapping, workspace, quality: Mapping | None, names: Seque
     if not solid_patches:
         return None
     metrics: dict[str, dict] = {}
+    plots: dict = {}                                        # the plot view's spreads (render/plot_spreads)
+    from meshpipeline.render import plot_spreads as PS
+    seen = PS.on_surface(n_el, *behind_of.values())
     per_patch: dict[str, dict] = {name: {"count": len(polys)} for name, polys in drawn}
     hot: list[dict] = []
     has = {key: bool(np.isfinite(v).any()) for key, v in vals.items()}
@@ -606,6 +630,7 @@ def model_fields(mesh: Mapping, workspace, quality: Mapping | None, names: Seque
         got = spread(v, limit, low=low, past=past, centres=lambda ix: cen[ix], noun="element")
         if got:
             metrics[mkey]["spread"] = got
+        PS.add(plots, mkey, v, limit=limit, low=low, past=past, seen=seen)
         hot += _hot(mkey, v, cen, limit, low, best if best is not None else 0.0)
         for name, _polys in solid_patches:
             el = behind_of[name]
@@ -616,6 +641,11 @@ def model_fields(mesh: Mapping, workspace, quality: Mapping | None, names: Seque
             metrics.setdefault(key, md)
         for name, row in ((plates or {}).get("patches") or {}).items():
             per_patch[name].update({k: v for k, v in row.items() if k != "count"})
+    solids = [(c[:, :SS._CORNER_NODES[k]], SS.faces_of(k)) for k, c in ms["blocks"]]
+    sizes = np.concatenate([np.mean([np.linalg.norm(ms["x_mm"][c[:, a]] - ms["x_mm"][c[:, b]], axis=1)
+                                     for a, b in SS._EDGES[k]], axis=0) for k, c in ms["blocks"]])
+    PS.add(plots, "size", sizes, seen=seen)
+    PS.add_step(plots, sizes, solids, seen)
     asks = _asks_of_model(quality, ms, vals, metrics, per_patch, solid_patches, behind_of, cen)
     # every patch carries every measure (NaN where it does not apply: the view leaves it calm)
     for name, polys in drawn:
@@ -638,7 +668,7 @@ def model_fields(mesh: Mapping, workspace, quality: Mapping | None, names: Seque
         logger.warning("model solid places not measured", exc_info=True)
     logger.info("FEA viewer quality fields: a model of %d solid elements, %d drawn patches", n_el, len(drawn))
     out = {"basis": "element_behind", "noun": "element", "metrics": metrics, "patches": per_patch, "hotspots": hot,
-           "elements": int(n_el)}
+           "elements": int(n_el), **plots}
     if places:
         out["row_places"] = places
     if asks:

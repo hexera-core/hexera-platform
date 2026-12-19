@@ -1,7 +1,7 @@
 # Responsibility: Verify the version screens (package 08) in a real browser: the Versions window groups by name and
 # marks the newest Latest, shows a family set as its coarse / medium / fine table, says the diff exactly as the
-# VersionDiff record has it, downloads the bundle, and asks before Delete; the version card's Proceed sends the version
-# as context and folds to "✓ Saved" once the record has it; the family card draws its table.
+# VersionDiff record has it, downloads the bundle, and asks before Delete. (The version and family cards are the
+# chat's live card and its record now: tests/ui/test_ws_chat_live_card.py.)
 # Boundaries: the shipped page and modules; only the registry seam and the workspace API are stood in for (the harness
 # in test_ws_studies_flow). Asserts what the page holds, never pixels.
 from __future__ import annotations
@@ -202,50 +202,3 @@ def test_empty_and_error_states(live):
                   "for (let i = 0; i < 4; i++) await window.__T.settle(); return true; })()")
     err = live.evaluate(f"{WIN}.innerText.replace(/\\s+/g, ' ').trim()")
     assert err == "Versions could not be read just now. Try again", err
-
-
-def test_the_version_card_proceeds_with_the_version_and_folds_once_saved(live):
-    setup(live)
-    got = live.evaluate("""(async () => {
-      const T = window.__T;
-      const card = { kind: 'version', ref: 'v_9c', title: 'Save as version?', buttons: ['proceed'], more: 0, rows: [
-        ['Name', 'Wing'], ['Version', 'v1.2 (follows v1.1)'], ['From', 'Build #8'],
-        ['Note', 'Base 4 mm, growth 1.2; 12 % fewer cells'], ['Bundle', 'Fluent mesh · report · settings · 6 pictures'],
-        ['Key numbers', 'Cells 3.7 M · worst shape 0.20']] };
-      T.drawCard(card); await T.settle();
-      const rows = [...document.querySelectorAll('.ws-version-card .ws-row')].map(r => r.innerText.replace(/\\s+/g, ' ').trim());
-      document.querySelector('.ws-version-card .ws-proceed').click(); await T.settle();
-      const saving = document.querySelector('.ws-version-card .sv-card-state').textContent;
-      T.savedVersions = { v_9c: { id: 'v_9c', name: 'Wing', number: '1.2' } };
-      T.idle(); await T.settle();
-      const state = document.querySelector('.ws-version-card .sv-card-state').innerText.replace(/\\s+/g, ' ').trim();
-      document.querySelector('.ws-version-card .ws-open-versions').click(); await T.settle();
-      return { rows, sent: T.sent, saving, state, opened: T.opened[0],
-               folded: document.querySelector('.ws-version-card').classList.contains('ws-folded') };
-    })()""")
-    assert got["rows"][0] == "Name Wing" and len(got["rows"]) == 6, got
-    assert got["sent"] == [{"text": "Proceed", "context": {"version": "v_9c"}}], got
-    assert got["saving"] == "Saving…", got
-    assert got["state"] == "✓ Saved Wing v1.2 · Open in Versions" and got["folded"] is True, got
-    assert got["opened"] == ["versions", {"version": "v_9c"}], got
-
-
-def test_the_family_card_draws_its_table_and_proceeds_with_the_study(live):
-    setup(live)
-    got = live.evaluate("""(async () => {
-      const T = window.__T;
-      T.drawCard({ kind: 'family', ref: 'st_fam', title: 'Mesh family · Wing', buttons: ['proceed'], more: 0, rows: [
-        ['Mesh', 'Cells', 'h (mm)', 'Worst shape'], ['Coarse', '1.1 M', '6.1', '0.22'], ['Medium', '2.5 M', '4.7', '0.21'],
-        ['Fine', '5.6 M', '3.6', '0.19'], ['Ratio', '1.30 · 1.30', '', '']] });
-      for (let i = 0; i < 3; i++) await T.settle();
-      const table = [...document.querySelectorAll('.ws-family-card tr')].map(r => [...r.children].map(c => c.textContent));
-      document.querySelector('.ws-family-card .ws-proceed').click(); await T.settle();
-      T.push({ status: 'study', study: { id: 'st_fam', kind: 'family', name: 'Wing family', status: 'running', rounds: [] } });
-      await T.settle();
-      return { table, sent: T.sent, state: document.querySelector('.ws-family-card .sv-card-state').innerText.replace(/\\s+/g, ' ').trim() };
-    })()""")
-    assert got["table"][0] == ["Mesh", "Cells", "h (mm)", "Worst shape"] and got["table"][3] == ["Fine", "5.6 M", "3.6", "0.19"], got
-    assert got["sent"] == [{"text": "Proceed", "context": {"study": "st_fam"}}], got
-    assert got["state"] == "✓ Started · Show the study", got
-    for w in (1280, 1440, 1920, 2560):
-        shot(live, "version_family_cards", w)

@@ -936,9 +936,9 @@ async def _rerun_base(db, parent, intake: _ParentIntake, payload: dict, *, owner
 
 
 async def _change_request(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, plan: str, organization_id: str,
-                          operation: str) -> tuple[DisputeOut, str]:
-    """VER-9: a change asked on a finished mesh starts a NEW run of the same part with the change as a requirement
-    on the marked faces; the reviewer reviews that new mesh afterwards, as any mesh. Nothing tied to the part:
+                          operation: str, pressed: bool = False) -> tuple[DisputeOut, str]:
+    """VER-9: a change asked on a finished mesh is a NEW run of the same part with the change as a requirement
+    on the marked faces. It goes on the part's card first; only the card's Proceed (`pressed`) starts it. The reviewer reviews that new mesh afterwards, as any mesh. Nothing tied to the part:
     nothing starts, and the reply asks for the spot again. The reply is the model's, under the plan step's guard
     (VER-12). Returned with the person's side as the conversation keeps it (CR.said_in_chat)."""
     from meshpipeline.agents.intake import change_reply
@@ -974,14 +974,14 @@ async def _change_request(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, 
                               last_run_minutes=facts.last_run_minutes)
 
         said_by_them = CR.said_in_chat(comment, marks=len(flags), where=facts.where())
-        if facts.kind in (CR.KIND_ASK, CR.KIND_CANNOT):
+        if not pressed or facts.kind in (CR.KIND_ASK, CR.KIND_CANNOT):
             new_job = None
         else:
             _replay = await dispute_operation.claim(db, owner_id=owner_id, key=operation)
             if _replay is not None:
                 if _replay.launch_failed:
                     raise HTTPException(500, _DISPATCH_FAILED)
-                return _out(_replay.job_id, CR.plain_reply(facts)), said_by_them
+                return _out(_replay.job_id, CR.started_reply(facts)), said_by_them
             try:
                 _billed_plan = await spend_gate.admit(db, owner_id=owner_id, organization_id=organization_id)
                 await svc.check_quotas(db, owner_id, plan=plan or _billed_plan)
@@ -1011,9 +1011,54 @@ async def _change_request(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, 
                                                                key=operation)
         except Exception as exc:
             raise HTTPException(500, _DISPATCH_FAILED) from exc
+        return _out(new_job.id, CR.started_reply(facts)), said_by_them
+    if facts.kind == CR.KIND_CHANGE:
+        await _on_the_card(_intake.session_id, job_id, body, facts, operation)
     said = await change_reply.written(facts.as_dict(), session_id=_intake.session_id, user_id=owner_id,
                                       job_id=str(job_id))
-    return _out(new_job.id if new_job is not None else None, said["text"]), said_by_them
+    return _out(None, said["text"]), said_by_them
+
+
+async def _on_the_card(session_id: str, job_id: uuid.UUID, body: DisputeIn, facts, operation: str,
+                       about: str = "") -> None:
+    """THE CHANGE IS ON THE PART'S CARD NOW (Areen, 18 Dec): exactly what was sent is kept with it, and only its Proceed
+    starts it (application/card_press)."""
+    from meshpipeline.application import card_rule as CARD
+    from meshpipeline.application import change_request as CR
+    if not session_id:
+        raise HTTPException(409, "This run's chat is no longer kept, so the change can't be started from here. "
+                                 "Upload the part again and say it there.")
+    rows = CR.card_rows(facts) if not about else [["Check", about]]
+    sent = body.model_dump(mode="json", exclude_none=True)
+    prev = await asyncio.to_thread(CARD.front, str(session_id))
+    if prev and prev.get("state") == CARD.WAITING and prev.get("kind") == "change" and not about \
+            and str(prev.get("ref") or "") == str(job_id):
+        # A SECOND CHANGE SENT BEFORE PROCEED JOINS THE FIRST: one card, both on it, none lost
+        sent = CR.joined_bodies(dict(prev.get("data") or {}), sent)
+        seen = [r for r in prev.get("rows") or [] if r[0] != "Last run"]
+        rows = [*seen, *[r for r in rows if r not in seen]]
+        if len(sent["flags"]) > polcfg.DISPUTE_MAX_FLAGS:
+            raise HTTPException(422, f"Too many marked regions on the card (max {polcfg.DISPUTE_MAX_FLAGS}). Press "
+                                     "Proceed on it first, or mark fewer.")
+        operation = CARD.finger(sent)
+    await asyncio.to_thread(CARD.put_up, str(session_id), "change", str(job_id),
+                            CARD.title("change", "the delivered mesh" if facts.kind == CR.KIND_CHANGE else
+                                       "check the same mesh again" if about else "second look"),
+                            rows=rows, what=operation,
+                            data={"of_job": str(job_id), "body": sent})
+
+
+async def _card_of(session_id: str | None, owner_id: str) -> dict | None:
+    """The part's live card for the answer, None when it cannot be read (the page reads it again by itself)."""
+    from meshpipeline.application import card_press as CP
+    from meshpipeline.persistence.repositories.session_repository import SessionRepository
+    try:
+        async with get_db() as db:
+            held = await SessionRepository().get_for_owner(db, uuid.UUID(str(session_id)), owner_id)
+        return await CP.current(held, db_factory=get_db)
+    except Exception:  # noqa: BLE001
+        logger.warning("change request: the card was not read - session=%s", session_id, exc_info=True)
+        return None
 
 
 async def _keep_in_chat(out: DisputeOut, said_by_them: str, *, owner_id: str) -> None:
@@ -1045,10 +1090,12 @@ async def dispute_job(job_id: uuid.UUID, body: DisputeIn, owner_id: str = Depend
 
 
 async def send_change(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, plan: str, organization_id: str,
-                      from_chat: bool = False) -> DisputeOut:
+                      from_chat: bool = False, pressed: bool = False) -> DisputeOut:
     """A change or a second look sent on a finished mesh - from the Changes box (POST .../dispute) or, CHAT-llm13, from
     the chat (`from_chat`: the person's message is kept already by the chat, so only the reply is kept here). One path:
-    the same new run, the same reply, the same conversation either way."""
+    the same card, the same reply, the same conversation either way. SENDING STARTS NOTHING (Areen, 18 Dec): the change
+    goes on the part's card; `pressed` is that card's Proceed (application/card_press, under its grant), which starts
+    exactly what was sent."""
     from meshpipeline.application import change_request, dispute_operation
 
     if not body.flags and not (body.comment or "").strip():
@@ -1076,7 +1123,10 @@ async def send_change(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, plan
             **({"size_mm": f.size_mm} if f.size_mm else {}),
         } for f in body.flags],
     }
-    _operation = dispute_operation.operation_key(owner_id, job_id, user_dispute)
+    # (a press is identified by its card as well: the same words sent again later are a new card, and a new run)
+    from meshpipeline.contracts import start_gate
+    _card = start_gate.card_pressed() if pressed else ""
+    _operation = dispute_operation.operation_key(owner_id, job_id, {**user_dispute, **({"card": _card} if _card else {})})
 
     # VER-mark2: a mark's own ask (its button or its words) is a change at that mark. Marks that only ask for a look
     # ("this looks wrong", a bare mark) keep the second look (VER-11), which now carries each mark's ask so the
@@ -1087,13 +1137,18 @@ async def send_change(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, plan
     if _mode == "rebuild" and change_request.asks_change(user_dispute["flags"], body.comment):
         # VER-9: words that ask for a change are a requirement of a NEW run - never a review of the old mesh
         out, said_by_them = await _change_request(job_id, body, owner_id=owner_id, plan=plan,
-                                                  organization_id=organization_id, operation=_operation)
-        await _keep_in_chat(out, "" if from_chat else said_by_them, owner_id=owner_id)
-        return out
+                                                  organization_id=organization_id, operation=_operation,
+                                                  pressed=pressed)
+        return await _answered(out, "" if from_chat else "Proceed" if pressed else said_by_them, owner_id=owner_id)
 
     out, said_by_them = await _second_look(job_id, body, user_dispute, mode=_mode, owner_id=owner_id, plan=plan,
-                                           organization_id=organization_id, operation=_operation)
-    await _keep_in_chat(out, "" if from_chat else said_by_them, owner_id=owner_id)
+                                           organization_id=organization_id, operation=_operation, pressed=pressed)
+    return await _answered(out, "" if from_chat else "Proceed" if pressed else said_by_them, owner_id=owner_id)
+
+
+async def _answered(out: DisputeOut, said_by_them: str, *, owner_id: str) -> DisputeOut:
+    await _keep_in_chat(out, said_by_them, owner_id=owner_id)
+    out.card = await _card_of(out.session_id, owner_id) if out.session_id else None
     return out
 
 
@@ -1182,11 +1237,12 @@ async def finished_face_at(job_id: uuid.UUID, body: dict, owner_id: str = Depend
 
 
 async def _second_look(job_id: uuid.UUID, body: DisputeIn, user_dispute: dict, *, mode: str, owner_id: str, plan: str,
-                       organization_id: str, operation: str) -> tuple[DisputeOut, str]:
+                       organization_id: str, operation: str, pressed: bool = False) -> tuple[DisputeOut, str]:
     """VER-11 / VER-18: a second look at the delivered mesh at the marks, then the rebuild. The new run is the finished
     run's own payload (every setting, typed note and picked face it was asked) with the dispute added and each mark's
     faces in it, so the rebuild keeps all of it and makes the mesh finer at the marks when the second look finds
-    nothing past a limit there. The reply is the model's under the change reply's guard, the code sentence its
+    nothing past a limit there. Like a change, it goes on the part's card and only its Proceed (`pressed`) starts it.
+    The reply is the model's under the change reply's guard, the code sentence its
     fallback (VER-12), never empty."""
     from meshpipeline.agents.intake import change_reply
     from meshpipeline.application import change_request as CR
@@ -1217,6 +1273,16 @@ async def _second_look(job_id: uuid.UUID, body: DisputeIn, user_dispute: dict, *
                               marks_not_on_the_part=facts.untied, session_id=_intake.session_id or None,
                               last_run_minutes=facts.last_run_minutes)
 
+        if not pressed:
+            accept = mode == "accept"
+            await _on_the_card(_intake.session_id, job_id, body, facts, operation,
+                               about="the same mesh again, against what you said is good enough" if accept else "")
+            if accept:
+                return _out(None, f"{CR.ACCEPT_REPLY} {CR.ON_THE_CARD}."), said_by_them
+            said = await change_reply.written(facts.as_dict(), session_id=_intake.session_id, user_id=owner_id,
+                                              job_id=str(job_id))
+            return _out(None, said["text"]), said_by_them
+
         # IS THIS OPERATION ALREADY DONE? Asked before the quota check on purpose: a repeat creates
         # nothing, so it must not be refused for capacity, and it must not consume any. A child that
         # exists but failed to launch is not "on its way", so its repeat gets the same sanitized
@@ -1231,7 +1297,7 @@ async def _second_look(job_id: uuid.UUID, body: DisputeIn, user_dispute: dict, *
         if _replay is not None:
             if _replay.launch_failed:
                 raise HTTPException(500, _DISPATCH_FAILED)
-            return _out(_replay.job_id, CR.plain_reply(facts)), said_by_them
+            return _out(_replay.job_id, CR.started_reply(facts)), said_by_them
 
         try:
             # A DISPUTE IS A NEW RUN and is charged like one, so it passes the same credit gate as
@@ -1276,11 +1342,8 @@ async def _second_look(job_id: uuid.UUID, body: DisputeIn, user_dispute: dict, *
         raise HTTPException(500, _DISPATCH_FAILED) from exc
 
     if mode == "accept":
-        # the same mesh judged again against the bar they stated: nothing is rebuilt, so nothing of a rebuild is said
-        return _out(new_job.id, CR.ACCEPT_REPLY), said_by_them
-    said = await change_reply.written(facts.as_dict(), session_id=_intake.session_id, user_id=owner_id,
-                                      job_id=str(job_id))
-    return _out(new_job.id, said["text"]), said_by_them
+        return _out(new_job.id, "Checking the same mesh again now. Nothing is rebuilt."), said_by_them
+    return _out(new_job.id, CR.started_reply(facts)), said_by_them
 
 
 @router.post("/{job_id}/cancel", response_model=CancelOut)

@@ -20,17 +20,20 @@ export function setCrumbFile(host, file) {
   f.hidden = sep.hidden = !name;
 }
 
-export function mountCrumbs(host, { part, projectsHref = "", onAsk, onNewPart } = {}) {
+/** `menu`: false for a page with no part yet - its name is plain words, with nothing to press. */
+export function mountCrumbs(host, { part, projectsHref = "", onAsk, onNewPart, menu: withMenu = true } = {}) {
   const name = part || "This part";
   host.innerHTML = `<nav class="ws-crumbs" aria-label="Where you are">`
     + (projectsHref ? `<a class="ws-cr" href="${esc(projectsHref)}">Projects</a>` : `<span class="ws-cr">Projects</span>`)
     + `<span class="ws-cr-sep" aria-hidden="true">/</span>`
-    + `<button type="button" class="ws-cr ws-cr-part" aria-haspopup="menu" aria-expanded="false">${esc(name)}</button>`
+    + (!withMenu ? `<span class="ws-cr ws-cr-part is-plain">${esc(name)}</span>` :
+      `<button type="button" class="ws-cr ws-cr-part" aria-haspopup="menu" aria-expanded="false">${esc(name)}</button>`
     + `<div class="ws-cr-menu" role="menu" hidden>`
     + `<button type="button" role="menuitem" data-a="rename">Rename</button>`
     + `<button type="button" role="menuitem" data-a="revisions">CAD revisions</button>`
-    + `<button type="button" role="menuitem" data-a="new">New part</button></div>`
+    + `<button type="button" role="menuitem" data-a="new">New part</button></div>`)
     + `<span class="ws-cr-sep ws-cr-file-sep" aria-hidden="true" hidden>/</span><span class="ws-cr ws-cr-file" hidden></span></nav>`;
+  if (!withMenu) return;
   const btn = host.querySelector(".ws-cr-part"), menu = host.querySelector(".ws-cr-menu");
   const close = () => { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); };
   btn.addEventListener("click", (e) => {
