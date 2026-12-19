@@ -831,6 +831,55 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     return {"status": row["status"]}
 
 
+#: what a command sets, as a card row's label when it applies to no place
+_OP_WORDS = {"count_target": "Cell limit", "quality_limits": "Quality limits", "growth": "Growth", "elements": "Elements",
+             "exports": "Export", "joints": "Joints", "flow": "Flow", "domain": "Domain", "engine": "Mesher",
+             "layers": "Layers", "auto_refinement": "Refinement", "optimise": "Shape pass", "ground": "Ground"}
+
+
+def _user_quotes(command: dict) -> list[str]:
+    """The user's own words a command's numbers came from (its sources that quote the user)."""
+    src = command.get("sources")
+    found = [src] if isinstance(src, dict) and "from" in src else list((src or {}).values()) if isinstance(src, dict) \
+        else []
+    return list(dict.fromkeys(str(s.get("quote")).strip() for s in found
+                              if isinstance(s, dict) and s.get("from") == "user" and str(s.get("quote") or "").strip()))
+
+
+def _place(where: Any, names: dict[str, str]) -> str:
+    """Where a command applies, in the user's terms: a named group, the whole part, or what it was called."""
+    items = where if isinstance(where, (list, tuple)) else [where] if where else []
+    said = []
+    for w in items:
+        w = w.get("name") or w.get("label") or "" if isinstance(w, dict) else str(w)
+        word = "the whole part" if w == "all" else names.get(w, w)
+        if word and word not in said:
+            said.append(word)
+    text = ", ".join(said)
+    return text[:1].upper() + text[1:]
+
+
+def requirement_rows(controls: list[dict] | None) -> list[list[str]]:
+    """EVERY REQUIREMENT THE USER GAVE, A ROW EACH IN THEIR OWN WORDS (18 Dec: the card is the only place the list
+    shows): each command whose numbers came from the user's words, labelled by the place it applies to (a named group,
+    the whole part) or by what it sets ("Cell limit"). A later command on the same place and kind replaces the earlier."""
+    controls = [c for c in controls or [] if isinstance(c, dict)]
+    names: dict[str, str] = {}
+    for c in controls:
+        if c.get("op") == "group" and c.get("name"):
+            for f in [*(c.get("faces") or []), *(c.get("parts") or [])]:
+                names[str(f)] = str(c["name"])
+    rows: dict[str, list[str]] = {}
+    for c in controls:
+        quotes = _user_quotes(c)
+        if c.get("op") == "group" or not quotes:
+            continue
+        where = c.get("where") or c.get("faces") or c.get("parts")
+        label = _place(where, names) or _OP_WORDS.get(str(c.get("op")), str(c.get("op") or "").replace("_", " ").capitalize())
+        rows[json.dumps([c.get("op"), where], sort_keys=True, default=str)] = [label, "; ".join(quotes)[:200]]
+    return list(rows.values())
+
+
 def _plan_card(session_id: str, session, began: float) -> None:
     """OPUS'S PLAN IS THE CARD (Areen, 18 Dec: one live card, started only by its Proceed): what the record would build
     now - the plan told, the commands set, the mesher - changes the card in front in place; the same again leaves it as
@@ -856,6 +905,7 @@ def _plan_card(session_id: str, session, began: float) -> None:
                 return
         expect = s.get("expect_elements") or ()
         rows = [["Plan", without_tool_names(plan or str(session.t.get("reply") or "") or "The changes set in this chat")]]
+        rows += requirement_rows(s.get("controls"))
         if len(expect) == 2:
             rows.append(["Expected cells", f"about {int(expect[0]):,} to {int(expect[1]):,}"])
         # (with a mesh delivered, Opus's next plan is a change to it: the card says so)
@@ -926,4 +976,4 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
 
 __all__ = ["EARLY_CFD", "EARLY_FEA", "EARLY_UNSAID", "FIRST_ASK", "NO_ANSWER", "OWED", "PART_READ_KIND",
            "TALK_LIMIT_S", "UNSAID_LINE", "applies", "ask", "collect", "early_route", "keep_unasked", "mark_early", "owed",
-           "plan_of", "purpose_unsaid", "run_talk", "solid_path", "wake_reading"]
+           "plan_of", "purpose_unsaid", "requirement_rows", "run_talk", "solid_path", "wake_reading"]

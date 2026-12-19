@@ -236,7 +236,45 @@ async def current(session: Any, *, db_factory: Callable[[], Any]) -> dict[str, A
         return None
     row = await _row(session)
     hint = await asyncio.to_thread(repair_hint, str(session.id)) if row is not None else (False, "")
+    if row is not None and row.get("kind") == "plan":
+        row = {**row, "rows": [*(row.get("rows") or []), *await asyncio.to_thread(said_rows, session, row.get("rows"))]}
     return CR.shown(row, missing=await missing(session, row, db_factory=db_factory), suggest=hint)
+
+
+#: the part's unit, in words
+_UNIT_WORDS = {"mm": "millimetres", "cm": "centimetres", "m": "metres", "in": "inches"}
+
+
+def _norm(text: Any) -> str:
+    return " ".join(str(text or "").lower().split())
+
+
+def said_rows(session: Any, rows: list) -> list[list[str]]:
+    """WHAT THE USER GAVE THAT THE PLAN CARD SHOWS AS WELL (18 Dec: the card is the only place the list shows): each note
+    they typed, under the faces it was picked with, and the part's unit - the rows the card does not have already (a
+    row of Opus's that quotes a note's words is that note). Never raises."""
+    out: list[list[str]] = []
+    try:
+        from meshpipeline.contracts import user_notes as un
+        have = [_norm(v) for _k, v in rows or [] if v]
+        for n in un.clean(getattr(session, "user_notes", None) or []):
+            text = str(n.get("text") or "").strip()
+            if not text or n.get("source") not in (un.SOURCE_CHAT, un.SOURCE_CONSOLE) or un.system_written(text):
+                continue
+            if any(h and (h in _norm(text) or _norm(text) in h) for h in have):
+                continue
+            faces = [str(f.get("label") or f.get("name") or "") for f in n.get("faces") or [] if isinstance(f, dict)]
+            label = ", ".join(dict.fromkeys(f for f in faces if f)) or "Your note"
+            out.append([label[:1].upper() + label[1:], text[:200]])
+        from meshpipeline.application.engineer_part import bound_unit
+        unit = (bound_unit(str(session.id)) or {}).get("unit") if getattr(session, "geometry_interpretation_id", None) \
+            else None
+        if unit and not any(str(k).lower() == "unit" for k, _v in rows or []):
+            out.append(["Unit", _UNIT_WORDS.get(str(unit), str(unit))])
+    except Exception:  # noqa: BLE001 - the card's own rows stand
+        logger.info("card press: the user's notes were not read for the card - session=%s", getattr(session, "id", ""),
+                    exc_info=True)
+    return out
 
 
 async def choose_repair(session_id: uuid.UUID, owner_id: str, card_id: str, revision: int, choice: str, *,
@@ -454,4 +492,4 @@ _STARTS: dict[str, Callable[[_Ask, Any, dict[str, Any]], Awaitable[dict[str, Any
     "change": _start_change}
 
 __all__ = ["NO_CARD", "OLD_CARD", "READING_FIRST", "Pressed", "REPAIR_FIXED", "Refused", "choose_repair", "current", "missing", "press",
-           "part_reading", "repair_hint", "sync_plan"]
+           "part_reading", "repair_hint", "said_rows", "sync_plan"]
