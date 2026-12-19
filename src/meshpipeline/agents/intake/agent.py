@@ -399,7 +399,7 @@ INTAKE_TOOLS: list[dict] = [
                             "not to invent acceptance thresholds the builder never agreed to. "
                             "If the user leaves a parameter unspecified but gave OTHER values that "
                             "bound or imply it, say so explicitly instead of inventing a number "
-                            "(e.g. 'first-layer thickness unspecified - size it for y+ ~50 at the "
+                            "(e.g. 'first-layer thickness unspecified - size it for a y+ estimate of about 50 at the "
                             "stated 70 m/s and sea-level air') - the builder then computes it."
                         ),
                     },

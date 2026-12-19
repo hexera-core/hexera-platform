@@ -44,7 +44,7 @@ def test_the_wall_treatment_and_its_y_plus_are_one_ask_met_together(notes, yp, e
                                                                     "conditions": RESOLVED})
     assert _told(sec) == [] and _others(sec) == 0
     assert [r["field"] for r in sec["requirements"]["rows"]] == ["layers:y_plus"]
-    assert CR.summary({"rows": [{"met": True, "asked": "y+ of about 1 at the walls"}]}, not_applied=_others(sec)) == \
+    assert CR.summary({"rows": [{"met": True, "asked": "y+ estimate of about 1 at the walls"}]}, not_applied=_others(sec)) == \
         "Of the 1 thing you asked for: 1 met."
 
 
@@ -56,7 +56,7 @@ def test_resolve_the_wall_alone_is_the_resolved_wall_ask():
     assert _told(sec) == []
     assert sec["requirements"]["layers"]["y_plus"] == 1.0
     assert sec["requirements"]["physics"]["velocity_ms"] == 1.0 and sec["requirements"]["physics"]["fluid"] == "water"
-    assert "From your notes: y+ of about 1 at the walls (a resolved wall)." in MR.words(sec)
+    assert "From your notes: y+ estimate of about 1 at the walls (a resolved wall)." in MR.words(sec)
 
 
 def test_a_y_plus_of_1_alone_is_as_before():

@@ -639,6 +639,19 @@ def _cusps(gmsh, loaded: dict[str, Any], merges: dict[str, Any]) -> list[dict[st
     return CUSP.plan(gmsh, skip_faces=[t for d, t in own if d == 2], skip_curves=[t for d, t in own if d == 1])
 
 
+#: why a size can miss by more than 5% with these meshers (measured 19 Dec, gfea_modes sweep): hexahedra made by
+#: splitting tetrahedra came out 0.80-1.06 times the size; frontal Delaunay does not settle on thick parts (1.09-1.15)
+SPLIT_WHY = "hexahedra made by splitting tetrahedra land only within about 20% of the size asked"
+FRONTAL_WHY = "the frontal volume mesher lands only within about 15% of the size asked on thick parts"
+
+
+def _off_why(gmsh) -> str:
+    """The mesher's own spread around the size asked, said on a size row that misses it."""
+    if int(gmsh.option.getNumber("Mesh.SubdivisionAlgorithm")) == 2:
+        return SPLIT_WHY
+    return FRONTAL_WHY if int(gmsh.option.getNumber("Mesh.Algorithm3D")) == 4 else ""
+
+
 def _landing(gmsh) -> tuple[float, float]:
     """(whole-mesh factor, volume factor) that make the sizes asked land (TET_EDGE_PER_FIELD, SPLIT_EDGE_PER_FIELD);
     a structured (transfinite) volume takes its counts from its edges and is not changed by either."""
@@ -971,7 +984,8 @@ def _build(job: dict[str, Any]) -> None:
         facts["order"] = order
         from meshpipeline.engineer.size_rows import solid_rows
         solid_rows(controls, result["applied"], facts, arrays["C"], arrays["H"], arrays["O"],
-                   scale=float(result.get("size_factor") or 1.0), automatic=bool(getattr(sizer, "auto_rows", None)))
+                   scale=float(result.get("size_factor") or 1.0), automatic=bool(getattr(sizer, "auto_rows", None)),
+                   why_off=_off_why(gmsh))
         walls = GF.through_wall(scene, facts.get("faces") or {})
         if walls:
             facts["through_wall"] = walls

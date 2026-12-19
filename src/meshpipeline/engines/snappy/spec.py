@@ -188,7 +188,7 @@ SPEC = EngineSpec(
             "Prism boundary layers are inflated AFTER surface snapping, so they cannot grow "
             "where the base cells are compressed, two walls sit close together, or the "
             "surface is highly curved - at concave junctions (a wing-body corner) and thin "
-            "trailing edges layers locally collapse, so a wall-resolved y+~1 case can fall "
+            "trailing edges layers locally collapse, so a wall-resolved case (a y+ estimate of about 1) can fall "
             "short of full coverage and may need a relaxed coverage target.",
             "Hex cells snap toward the surface, so sharp edges and fine features come out "
             "faceted or rounded unless captured with explicit feature refinement; imperfect "

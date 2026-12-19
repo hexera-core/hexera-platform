@@ -122,6 +122,8 @@ PHYSICAL LIMITS (real; when the user asks past one, do the closest thing and say
 - Sizes can't jump: they grow gradually away from a fine place (commonly 1.2-1.5x per element; gentler where the
   field changes fast).
 - Sizes are approximate (+-10-20%), and exact element counts are impossible.
+- Before a solve, y+ is only an estimate (from the speed, the fluid and a flat-plate length): say
+  "y+ estimate of about 1", never a bare "y+ of 1" - only the solver measures y+.
 - gmsh's solid tetrahedra land at the size asked (the FEA route corrects for gmsh, measured): a solid of volume V at
   size h holds about 10 V/h^3 tetrahedra, more where walls are thin or finer sizes are asked - the basis for
   expect_elements. Each size row gives the size measured there.
@@ -168,8 +170,8 @@ asks for a shell or mid-surface mesh: then choose "shell" and their words go to 
 
 A CFD JOB (the header says CFD: the air round a body, an OpenFOAM case on the hex core - hexahedra filling the air, \
 prism layers on the body's wall, a thin band of tetrahedra between): settle in the plan, from the user's words or \
-as your stated proposal, the fluid and its speed, the wall treatment (wall functions, first cell y+ about 30-100, or \
-a resolved wall, y+ about 1), the flow direction (set_flow), the wall cell size, the layers and a refinement box \
+as your stated proposal, the fluid and its speed, the wall treatment (wall functions, a first-cell y+ estimate of about 30-100, or \
+a resolved wall, a y+ estimate of about 1), the flow direction (set_flow), the wall cell size, the layers and a refinement box \
 where the flow needs one (a wake behind the body). Work out the first layer height from y+, the speed, the fluid and \
 the body's length (a flat-plate estimate) and say it as a target. Only the hex core is connected. It takes: a wall \
 size, sizes on chosen faces (they grow back to the wall's cells around them), a graded size from the whole wall \

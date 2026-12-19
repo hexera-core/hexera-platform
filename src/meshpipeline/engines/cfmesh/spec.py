@@ -174,7 +174,7 @@ SPEC = EngineSpec(
         "Also the system's TRUE-2D engine: native cartesian2DMesh meshes a profile ribbon "
         "one cell thick with empty front/back planes (airfoil sections, 2D studies). "
         "PRODUCES an OpenFOAM polyMesh of the fluid, with boundary layers extruded over the whole "
-        "wall (their coverage is measured on every mesh). Wall-resolved y+ ~1 stacks on sharp "
+        "wall (their coverage is measured on every mesh). Wall-resolved stacks (a y+ estimate of about 1) on sharp "
         "edges are better served by a body-fitted layer mesher."
     ),
         _load_prompt=_prompt,

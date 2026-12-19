@@ -665,7 +665,7 @@ def wall_switch_words(ask, lay: dict) -> str:
     first = float(lay.get("first_m") or 0.0)
     visc = float((getattr(ask, "how", None) or {}).get("visc_m") or 0.0)
     top = first / visc if visc > 0 and first > 0 else 0.0
-    yp = f", y+ about {round(top):g}" if top >= 0.75 else (f", y+ about {top:.1f}" if top > 0 else "")
+    yp = f", y+ estimate of about {round(top):g}" if top >= 0.75 else (f", y+ estimate of about {top:.1f}" if top > 0 else "")
     return ("The passage is too narrow for wall-function cells; the wall is resolved instead (first layer "
             f"{first * 1e3:.3g} mm high{yp}): use a low-Re wall treatment in your solver.")
 
@@ -685,14 +685,14 @@ def thin_first_words(ask, lay: dict, wall_m: float) -> str:
     visc = float((getattr(ask, "how", None) or {}).get("visc_m") or 0.0)
     y = built / (2.0 * visc) if visc > 0 else 0.0
     under = " - under 30, where wall functions do not model the wall" if 0 < y < 30 else ""
-    yp = f" (y+ about {round(y):g}{under})" if y > 0 else ""
+    yp = f" (y+ estimate of about {round(y):g}{under})" if y > 0 else ""
     return (f"the {wall_m * 1e3:.3g} mm wall cells hold a first layer of only about {built * 1e3:.3g} mm, so that is "
             f"the first cell built{yp}; {THIN_FIRST_WAY_OUT}")
 
 
 #: CFDREQ-915: the way out the plan's words end with - and all the result's y+ row adds to its measured first layer
 #: (the plan's own estimate of the first cell is not said again beside the one measured)
-THIN_FIRST_WAY_OUT = "say 'resolved wall' to have y+ about 1 instead"
+THIN_FIRST_WAY_OUT = "say 'resolved wall' to have a y+ estimate of about 1 instead"
 
 
 def plan_words(plan: dict) -> str:

@@ -30,14 +30,16 @@ def label(ref: Any) -> str:
     return f"the {k} region" if k else ("every part" if str(ref) == "all" else str(ref))
 
 
-def words(name: str, got: float, asked: float, why_finer: str = "") -> tuple[str, bool]:
+def words(name: str, got: float, asked: float, why_finer: str = "", why_off: str = "") -> tuple[str, bool]:
     """(words, done): the measured size against the asked one - "measured X against Y" only within LAND_TOL, else
-    how much coarser or finer, with the number. Done is False only past NOT_DONE_TOL coarser (finer still carries the
-    command out)."""
+    how much coarser or finer, with the number and why (`why_off`: the mesher's own spread, either way; `why_finer`:
+    what else sized the place finer). Done is False only past NOT_DONE_TOL coarser (finer still carries the command
+    out)."""
     off = got / asked - 1.0
     if abs(off) <= LAND_TOL:
         return f"{name} measured {got:.3g} mm against the {asked:g} mm asked ({MEASURE})", True
-    tail = f"; {why_finer}" if off < 0 and why_finer else ""
+    why = [w for w in (why_off, why_finer if off < 0 else "") if w]
+    tail = "".join(f"; {w}" for w in why)
     return (f"{name} measured {got:.3g} mm, {abs(off) * 100:.0f}% {'coarser' if off > 0 else 'finer'} than the "
             f"{asked:g} mm asked ({MEASURE}{tail})"), off <= NOT_DONE_TOL
 
@@ -89,11 +91,12 @@ def region_rows(regions: list[tuple[Any, dict[str, Any], float]], applied: list[
 
 
 def solid_rows(controls: list[dict[str, Any]], applied: list[dict[str, Any]], facts: dict[str, Any], C, H, O,
-               scale: float = 1.0, automatic: bool = False) -> None:
+               scale: float = 1.0, automatic: bool = False, why_off: str = "") -> None:
     """Every place of every size command on a solid mesh, measured. A part's or the whole model's size is measured
     on its own elements outside every region asked finer and outside every part with a size of its own (those are
     other commands' places); a face or an edge on its own surface or line elements. With every size scaled for an
-    element count asked, each is held to the scaled size and says so."""
+    element count asked, each is held to the scaled size and says so. `why_off`: why this mesher lands only near the
+    size (said on a place that misses it)."""
     C, H, O = np.asarray(C), np.asarray(H), np.asarray(O)
     sizes = [c for c in controls if c.get("op") == "size" and isinstance(c.get("size_mm"), int | float)]
     own_parts = {str(r): float(c["size_mm"]) for c in sizes for r in c.get("where") or [] if str(r) in facts.get("parts", {})}
@@ -134,6 +137,6 @@ def solid_rows(controls: list[dict[str, Any]], applied: list[dict[str, Any]], fa
                 if got is None:
                     continue
                 why = ""
-            w, landed = words(label(r), float(got), asked, why)
+            w, landed = words(label(r), float(got), asked, why, why_off)
             said.append((c.get("id"), r, size, w + scaled, landed or bool(scaled)))
     rewrite(applied, said)
