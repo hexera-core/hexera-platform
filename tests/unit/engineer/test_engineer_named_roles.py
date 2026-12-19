@@ -33,6 +33,13 @@ def test_the_named_faces_are_read_said_and_checked():
     assert [m["what"] for m in misses] == ['the group the user named "tip load" is not in the solver files (set_group)']
     controls[1]["faces"] = ["F2"]
     assert FE.named_misses(named, controls) == []
+    # on the shell route a group sits on hole rims or edges too (live pedal, 19 Dec: both groups were in the deck and
+    # the check said they were not); when the build says which groups it made, one it could not make is missed
+    shell = [{"op": "group", "name": "fixed_end", "holes": ["H2"]}, {"op": "group", "name": "tip load", "edges": ["E9"]}]
+    assert FE.named_misses(named, shell) == []
+    applied = [{"op": "group", "name": "fixed_end", "done": True}, {"op": "group", "name": "tip load", "done": False}]
+    assert [m["what"] for m in FE.named_misses(named, shell, applied)] == [
+        'the group the user named "tip load" is not in the solver files (set_group)']
 
 
 def test_a_named_support_or_load_takes_the_engineer_route(monkeypatch):

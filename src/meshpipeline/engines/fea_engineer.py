@@ -554,11 +554,19 @@ def named_said(named: list[Mapping]) -> str:
             "tell. Loads and supports are applied by the user in their own solver: never make up a value for one.]")
 
 
-def named_misses(named: list[Mapping], controls: list[Mapping]) -> list[dict]:
-    """The final check's rows for a build that lacks a group the user named: one per name with no set_group of faces or
-    parts under it. [] when every one is there."""
+#: the places a group can sit on (faces, parts; on the shell route also CAD edges and hole rims)
+GROUP_PLACES = ("faces", "parts", "edges", "holes")
+
+
+def named_misses(named: list[Mapping], controls: list[Mapping], applied: list[Mapping] | None = None) -> list[dict]:
+    """The final check's rows for a build that lacks a group the user named: one per name with no set_group on a place
+    (faces, parts, edges, holes) under it - and, when the build says which groups it made (its applied rows), none of
+    them made. [] when every one is there."""
     have = {deck_name(c.get("name")) for c in controls or []
-            if isinstance(c, Mapping) and c.get("op") == "group" and (c.get("faces") or c.get("parts"))}
+            if isinstance(c, Mapping) and c.get("op") == "group" and any(c.get(k) for k in GROUP_PLACES)}
+    rows = [r for r in applied or [] if isinstance(r, Mapping) and r.get("op") == "group" and r.get("name")]
+    if rows:
+        have &= {deck_name(r.get("name")) for r in rows if r.get("done")}
     return [{"what": f'the group the user named "{n["name"]}" is not in the solver files (set_group)',
              "measured": 0, "floor": 1, "op": ">="}
             for n in named if deck_name(n["name"]) not in have]
@@ -920,7 +928,8 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
     kind.named = named
 
     def checked(rec: Mapping, facts: Mapping) -> list[dict]:
-        return [*kind.final_check(rec, facts), *named_misses(named, list(rec.get("controls") or []))]
+        return [*kind.final_check(rec, facts), *named_misses(named, list(rec.get("controls") or []),
+                                                               list(rec.get("applied") or []))]
     session = EngineerSession(here, purpose=kind.purpose, routes={kind.route_name: route},
                               engineer=router_engineer(job_id, user), checker=router_checker(job_id, user),
                               final_check=checked if named else kind.final_check, session_id=sid)
