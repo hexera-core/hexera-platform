@@ -72,6 +72,16 @@ def test_the_users_wall_size_wins():
     s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=3e-5, wall_area_m2=6e-3,
                       layers=5, cell_limit=50_000_000, wall_m=0.004)
     assert np.allclose(s["sizes"], 0.004)
+    # 19 Dec lab: the mesher clamps to the plan's ceiling, which held a 4 mm wall to 2.5 mm (an eighth of the 20 mm
+    # opening): every pipe family level built the same mesh. The typed size lifts it, and that is said
+    assert s["ceiling_m"] == pytest.approx(0.004) and s["floor_m"] <= 0.004
+    assert any("4 mm as set" in n and "2.5 mm" in n for n in s["notes"])
+    held = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=3e-5, wall_area_m2=6e-3,
+                         layers=5, cell_limit=50_000_000, wall_m=0.004, max_m=0.003)
+    assert held["ceiling_m"] == pytest.approx(0.003)            # a largest cell typed still clamps
+    fine = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=3e-5, wall_area_m2=6e-3,
+                         layers=5, cell_limit=50_000_000, wall_m=0.002)
+    assert fine["ceiling_m"] == pytest.approx(0.02 / IP.CEILING_DIVISIONS) and not any("as set" in n for n in fine["notes"])
 
 
 def test_size_file_round_trip(tmp_path):
