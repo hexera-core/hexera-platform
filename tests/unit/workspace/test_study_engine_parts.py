@@ -172,13 +172,19 @@ def test_report_to_lead_is_a_worker_tool_and_keeps_the_report(registry, monkeypa
     assert "STUDY WORKER" in R.prompt_text("worker") and "STUDY WORKER" not in R.prompt_text("lead")
     from meshpipeline.application import study_service as SS
     kept = []
-    monkeypatch.setattr(SS, "worker_report", lambda *a: kept.append(a))
+    monkeypatch.setattr(SS, "worker_report", lambda *a, **k: kept.append((a, k)))
+    # EVERYTHING FOR THE LEAD (18 Dec): no cap on the pictures; what it found, fixed and left kept as it wrote them
     got = W.report_to_lead(_Sess(brief={"study_id": "st_1", "build": 3}),
                            {"summary": "Built at 4 mm.\nWorst shape 0.23.",
-                            "pictures": [{"look": "L4", "caption": "flap root"}, "L5", {"look": "L6"}]})
-    assert got["kept"] and got["pictures"] == 2
-    assert kept == [("st_1", 3, "Built at 4 mm. Worst shape 0.23.",
-                     [{"look": "L4", "caption": "flap root"}, {"look": "L5", "caption": ""}])]
+                            "found": ["slivers at the flap root F12: worst shape 0.05", "  "],
+                            "fixed": "F12: improve_quality, 0.05 -> 0.23", "left": [],
+                            "pictures": [{"look": "L4", "caption": "flap root"}, "L5", {"look": "L6"}, "L7_2"]})
+    assert got["kept"] and got["pictures"] == 4 and got["found"] == 1 and got["fixed"] == 1 and got["left"] == 0
+    assert kept == [(("st_1", 3, "Built at 4 mm. Worst shape 0.23.",
+                      [{"look": "L4", "caption": "flap root"}, {"look": "L5", "caption": ""},
+                       {"look": "L6", "caption": ""}, {"look": "L7_2", "caption": ""}]),
+                     {"found": ["slivers at the flap root F12: worst shape 0.05"],
+                      "fixed": ["F12: improve_quality, 0.05 -> 0.23"], "left": []})]
     assert "refused" in W.report_to_lead(_Sess(role="lead"), {"summary": "x"})
     assert "refused" in W.report_to_lead(_Sess(brief={"study_id": "st_1", "build": 3}), {"summary": " "})
 

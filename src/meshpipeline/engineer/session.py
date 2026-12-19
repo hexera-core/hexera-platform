@@ -1020,6 +1020,9 @@ class EngineerSession:
         except Exception as exc:      # noqa: BLE001 - a tool error goes back to the model, never ends the run
             logger.warning("engineer: the workspace tool %s failed", entry.name, exc_info=True)
             return {"error": f"{type(exc).__name__}: {exc}"}, [], False
+        if isinstance(got, tuple) and len(got) == 2 and isinstance(got[0], dict):
+            # (a workspace tool that shows pictures: its result and the pictures as data URLs, as a look tool's)
+            return got[0], [str(u) for u in got[1] or [] if str(u).startswith("data:image/")], False
         return (got if isinstance(got, dict) else {"result": got}), [], False
 
     async def _after_build(self, bid: str) -> None:
@@ -1162,6 +1165,18 @@ class EngineerSession:
             shown.append({"picture": k + 1, "spot": k + 1, **info})
         return {"look": lid, "build": bid, "floor": bad.get("floor"), "under_floor": bad.get("under_floor"),
                 "elements": rows, "spots": spots, "closeups": shown}, pics, False
+
+    def bad_spots(self, bid: str) -> dict[str, Any]:
+        """EVERY BAD SPOT ONE BUILD'S MEASURES FOUND, for the record a study worker hands its lead: the spot list the
+        engineer's views are drawn from (S1, S2 ...) and every bad element measured, in clusters with what each
+        touches; with the floor and how many are under it. {} when the build has no mesh."""
+        _b, mesh = self._mesh(bid)
+        if mesh is None:
+            return {}
+        bad = mesh.facts.get("bad_elements") or {}
+        return {"spots": self._candidates(bid, mesh),
+                "clusters": self._spots([self._placed(r) for r in list(bad.get("worst") or [])]),
+                "floor": bad.get("floor"), "under_floor": bad.get("under_floor")}
 
     @staticmethod
     def _spots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

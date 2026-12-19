@@ -79,7 +79,7 @@ def test_nothing_runs_before_the_press_and_the_budget_is_never_passed(lead):
     assert T.study_round(s, {"why": "search", "points": _points(2)})["round"] == 2
 
 
-def test_the_lead_wakes_once_per_round_with_the_results_and_pictures(lead):
+def test_the_lead_wakes_once_per_round_with_the_results_and_where_to_see_everything(lead):
     from meshpipeline.application import study_lead as LEAD
     s = lead.s
     study = _propose(s, n=3)["study"]
@@ -95,7 +95,10 @@ def test_the_lead_wakes_once_per_round_with_the_results_and_pictures(lead):
     assert len(lead.woken) == 1 and "round 1" in lead.woken[0][1]
     ctx = LEAD.turn_context(says(s, lead.woken[0][1]))
     assert f"#{a} Passed · cells 3.4 M · worst shape 0.23 · passes every check" in ctx
-    assert "Flap root, coloured by shape (u/1.png)" in ctx and "Trailing edge" in ctx and "third" not in ctx
+    # no cap on what the lead may see (18 Dec): a build with no kept record says how many pictures it has and how
+    # to open them all (a kept record is listed whole: test_worker_records, test_study_lead_real_engine)
+    assert f"no full record was kept for #{a}; its 3 picture(s) open with look_worker(build={a})" in ctx
+    assert f"no full record was kept for #{b}" in ctx
     assert f"#{c} Not delivered" in ctx and "Layers collapsed" in ctx
     assert f"Best so far by worst shape, among builds that pass every check: #{a} 0.23, #{b} 0.19." in ctx
     assert "Budget: 3 of 12 builds used." in ctx
