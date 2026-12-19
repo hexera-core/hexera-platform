@@ -20,8 +20,10 @@ join corner - edge middle - face centre - centre): an edge middle between the tw
 the mean of the edge middles it joins, a centre at the mean of the face centres; a corner refine() moved goes back to
 where it was on the tetrahedra. Rounds go on while a hexahedron is
 under the floor: no node moves past straight, and a hexahedron with every node straight is valid, so they end with
-every element valid. The mesh is a little less true to the curve just there, and the build says by how much. A local
-fix, never fatal."""
+every element valid. Then each moved node on a curve or face goes back onto the CAD (its nearest point) as far as its
+hexahedra allow - the largest of a full, three-quarter, half or quarter step that keeps them valid and at the floor
+- so the mesh leaves the curve only where it must, and the build says by how much. Inside-out hexahedra are
+renumbered by our own code (any gmsh). A local fix, never fatal."""
 from __future__ import annotations
 
 from typing import Any
@@ -36,6 +38,18 @@ STEPS = 4
 #: each corner of gmsh's hexahedron and its three neighbours, in the order that gives a positive Jacobian
 HEX_CORNER = ((0, 1, 3, 4), (1, 2, 0, 5), (2, 3, 1, 6), (3, 0, 2, 7), (4, 7, 5, 0), (5, 4, 6, 1), (6, 5, 7, 2),
               (7, 6, 4, 3))
+#: gmsh's hexahedra: linear, 20-node, 27-node
+HEX_TYPES = (5, 17, 12)
+#: a hexahedron's corners numbered the other way round (the same shape, every corner turned over)
+HEX_MIRROR = (0, 3, 2, 1, 4, 7, 6, 5)
+#: the corners each edge node (8-19) and face node (20-25) of gmsh's 20/27-node hexahedron sits between; 26 is the centre
+HEX_EDGE_NODES = ((0, 1), (0, 3), (0, 4), (1, 2), (1, 5), (2, 3), (2, 6), (3, 7), (4, 5), (4, 7), (5, 6), (6, 7))
+HEX_FACE_NODES = ((0, 1, 2, 3), (0, 1, 5, 4), (0, 3, 7, 4), (1, 2, 6, 5), (2, 3, 7, 6), (4, 5, 6, 7))
+#: fractions of the way back onto the CAD tried for a moved boundary node, largest first: the largest its hexahedra take
+ONTO_CAD = (1.0, 0.75, 0.5, 0.25)
+#: sweeps of putting moved boundary nodes back onto the CAD: a node held off by a neighbour can go once the neighbour
+#: has moved; they stop early when a sweep moves nothing
+SWEEPS = 3
 #: the twelve edges of gmsh's hexahedron (its node order)
 HEX_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
 
@@ -59,6 +73,42 @@ def corner_jacobians(xyz: np.ndarray) -> np.ndarray:
     return out
 
 
+def mirror_order(nodes: int) -> list[int]:
+    """The node order that numbers a gmsh hexahedron of `nodes` nodes (8, 20 or 27) the other way round."""
+    out = list(HEX_MIRROR)
+    if nodes >= 20:
+        index = {frozenset(e): 8 + k for k, e in enumerate(HEX_EDGE_NODES)}
+        out += [index[frozenset((HEX_MIRROR[a], HEX_MIRROR[b]))] for a, b in HEX_EDGE_NODES]
+    if nodes == 27:
+        index = {frozenset(f): 20 + k for k, f in enumerate(HEX_FACE_NODES)}
+        out += [index[frozenset(HEX_MIRROR[i] for i in f)] for f in HEX_FACE_NODES] + [26]
+    return out
+
+
+def renumber(gmsh, flip: set[int]) -> int:
+    """Number the hexahedra `flip` (element tags) the other way round, any gmsh: each volume holding one is cleared and
+    its nodes and elements put back, those hexahedra in mirror order. Returns how many were renumbered."""
+    done = 0
+    for _d, ent in gmsh.model.getEntities(3):
+        types, etags, enodes = gmsh.model.mesh.getElements(3, ent)
+        hit = [np.isin(np.asarray(et, dtype=np.int64), np.fromiter(flip, dtype=np.int64)) for et in etags]
+        if not any(h.any() for h in hit):
+            continue
+        out = []
+        for ty, h, en in zip(types, hit, enodes):
+            n = int(gmsh.model.mesh.getElementProperties(int(ty))[3])
+            en = np.asarray(en, dtype=np.int64).reshape(-1, n)
+            if int(ty) in HEX_TYPES and h.any():
+                en[h] = en[h][:, mirror_order(n)]
+                done += int(h.sum())
+            out.append(en.ravel().tolist())
+        ntags, ncoord, npar = gmsh.model.mesh.getNodes(3, ent, includeBoundary=False)
+        gmsh.model.mesh.clear([(3, ent)])
+        gmsh.model.mesh.addNodes(3, ent, list(ntags), list(ncoord), list(npar))
+        gmsh.model.mesh.addElements(3, ent, list(types), [list(et) for et in etags], out)
+    return done
+
+
 def _turn_inside_out(gmsh, tags: np.ndarray, conn: np.ndarray, flat: dict[int, np.ndarray],
                      pos: dict[int, np.ndarray]) -> int:
     """Renumber the hexahedra gmsh's split numbered inside out (19 Dec, the flange: the exact split of a valid
@@ -67,9 +117,65 @@ def _turn_inside_out(gmsh, tags: np.ndarray, conn: np.ndarray, flat: dict[int, n
     the shape. Returns how many were renumbered."""
     X = np.array([[flat.get(int(n), pos[int(n)]) for n in row] for row in conn])
     flip = np.nonzero((corner_jacobians(X) < 0).all(axis=1))[0] if len(X) else np.zeros(0, dtype=np.int64)
-    if len(flip):
-        gmsh.model.mesh.reverseElements(tags[flip].tolist())
-    return int(len(flip))
+    return renumber(gmsh, {int(t) for t in tags[flip]}) if len(flip) else 0
+
+
+def _onto_cad(gmsh, nodes: list[int], cur: dict[int, np.ndarray], etags: np.ndarray, conn: np.ndarray,
+              floor: float) -> dict[str, Any]:
+    """Put the moved nodes on curves and faces back onto the CAD as far as their hexahedra allow: to the CAD point
+    nearest each, the largest of ONTO_CAD's steps that keeps every hexahedron round it valid and at or above the
+    floor (or no worse than it was, where it was under). Returns the most any of them is off the CAD before and after
+    (mm) and how many went fully back."""
+    at: dict[int, list[int]] = {}
+    for k, row in enumerate(conn.tolist()):
+        for n in row:
+            at.setdefault(n, []).append(k)
+    where: dict[int, tuple[int, int]] = {}
+    for n in nodes:
+        _c, _p, dim, ent = gmsh.model.mesh.getNode(n)
+        if dim in (1, 2):
+            where[n] = (int(dim), int(ent))
+
+    def gap(n: int) -> tuple[float, np.ndarray, list[float]]:
+        on, par = gmsh.model.getClosestPoint(*where[n], cur[n].tolist())
+        on = np.asarray(on, float)
+        return float(np.linalg.norm(on - cur[n])), on, list(par)
+
+    def shape(ks: list[int]) -> float:
+        """The worst shape of hexahedra `ks`: the lower of gmsh's minSJ and the scaled Jacobian at their corners
+        (what the delivered mesh's measure reads), so no step puts one under the floor by either."""
+        if not ks:
+            return 1.0
+        rows = conn[ks]
+        X = np.array([[gmsh.model.mesh.getNode(int(n))[0] for n in row] for row in rows], float)
+        return min(float(min(gmsh.model.mesh.getElementQualities(etags[ks].tolist(), "minSJ"))),
+                   float(corner_jacobians(X).min()))
+
+    first = {n: gap(n)[0] for n in where}
+    for _s in range(SWEEPS):
+        moved = 0
+        for n in where:
+            d, on, par = gap(n)
+            if d <= 1e-9 * (1.0 + float(np.abs(on).max())):
+                continue
+            hexes = at.get(n, [])
+            bar = min(floor, shape(hexes))
+            p0 = cur[n]
+            for f in ONTO_CAD:
+                p = p0 + f * (on - p0)
+                gmsh.model.mesh.setNode(n, p.tolist(), par if f == 1.0 else [])
+                if shape(hexes) >= max(bar, 1e-9):
+                    cur[n] = p
+                    moved += 1
+                    break
+            else:
+                gmsh.model.mesh.setNode(n, p0.tolist(), [])
+        if not moved:
+            break
+    last = {n: gap(n)[0] for n in where}
+    return {"off_cad_mm_before": round(max(first.values(), default=0.0), 4),
+            "off_cad_mm": round(max(last.values(), default=0.0), 4),
+            "back_on_cad": sum(1 for n in where if last[n] <= 1e-6 < first[n])}
 
 
 def _corners(tags: np.ndarray, xyz: np.ndarray, before: np.ndarray) -> dict[int, np.ndarray]:
@@ -133,7 +239,7 @@ def split(gmsh, floor: float) -> dict[str, Any]:
     turned = 0
     new = len(tags) - len(old)          # the corners refine() moved count among the nodes moved, if they move
     step: dict[int, int] = {}
-    off = 0.0
+    cad: dict[str, Any] = {}
     if len(q) and (q < floor).any():
         # only hexahedra of the split's own pattern (one corner each) are read; a node of any other stays put
         one = np.isin(conn, np.fromiter(old, dtype=np.int64)).sum(axis=1) == 1
@@ -151,16 +257,22 @@ def split(gmsh, floor: float) -> dict[str, Any]:
                 step[n] = step.get(n, 0) + 1
                 gmsh.model.mesh.setNode(n, (pos[n] + step[n] / STEPS * (flat[n] - pos[n])).tolist(), [])
             _t, conn, q = _hex_quality(gmsh)
-        off = max((step[n] / STEPS * float(np.linalg.norm(flat[n] - pos[n])) for n in step), default=0.0)
-    return {"as_gmsh_placed": new - sum(n not in old for n in step), "renumbered": turned, "moved": len(step), "moved_mm": round(off, 4),
-            "inverted": int((q <= 0).sum()), "under_floor": int((q < floor).sum()),
-            "worst": round(float(q.min()), 4) if len(q) else None}
+        if step:
+            cur = {n: pos[n] + step[n] / STEPS * (flat[n] - pos[n]) for n in step}
+            etags, conn, q = _hex_quality(gmsh)
+            cad = _onto_cad(gmsh, sorted(step), cur, etags, conn, floor)
+            etags, conn, q = _hex_quality(gmsh)
+    return {"as_gmsh_placed": new - sum(n not in old for n in step), "renumbered": turned, "moved": len(step),
+            "off_cad_mm_before": cad.get("off_cad_mm_before", 0.0), "off_cad_mm": cad.get("off_cad_mm", 0.0),
+            "back_on_cad": cad.get("back_on_cad", 0), "inverted": int((q <= 0).sum()),
+            "under_floor": int((q < floor).sum()), "worst": round(float(q.min()), 4) if len(q) else None}
 
 
 def words(rec: dict[str, Any]) -> str:
     """The build's note on the split, "" when every new node stayed where gmsh put it."""
     if not rec.get("moved"):
         return ""
-    return (f"{rec['moved']:,} new node(s) of the split were moved toward straight, up to {rec.get('moved_mm', 0):.2g} "
-            "mm, where placing them on the curved CAD folded or spoiled their hexahedra (the mesh is that much less "
-            "true to those curves there)")
+    off = float(rec.get("off_cad_mm") or 0.0)
+    return (f"{rec['moved']:,} node(s) of the split were moved toward straight where placing them on the curved CAD "
+            "folded or spoiled their hexahedra, then put back onto the CAD as far as the hexahedra allow"
+            + (f": the boundary is up to {off:.2g} mm off the CAD there" if off > 0 else ": all of them are on it"))
