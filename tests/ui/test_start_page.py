@@ -95,7 +95,20 @@ def part_in(page, sid=SID):
 
 BOXES = """(() => { const b = (q) => { const e = document.querySelector(q); if (!e) return null; const r = e.getBoundingClientRect();
     return [r.left, r.top, r.right, r.bottom].map(Math.round); };
-  return {stage: b('#stage'), box: b('#input-inner'), top: b('#workbench > .ws-top'), fold: b('#wb-toggle'), crumb: b('.ws-crumbs')}; })()"""
+  const slot = document.querySelector('#live-card');
+  return {stage: b('#stage'), box: b('#input-inner'), top: b('#workbench > .ws-top'), fold: b('#wb-toggle'), crumb: b('.ws-crumbs'),
+          slot: slot && slot.getBoundingClientRect().height > 0 ? b('#live-card') : null}; })()"""
+
+
+def _same_view(was: dict, now: dict) -> None:
+    """The box, the top row and the fold never move. The conversation keeps its place, and gives way at its foot only
+    to the one slot above the chat box ("Reading your part…" from the upload on): it ends above the slot."""
+    assert {k: now[k] for k in ("box", "top", "fold")} == {k: was[k] for k in ("box", "top", "fold")}, (was, now)
+    assert now["stage"][:3] == was["stage"][:3], (was, now)
+    if now["slot"]:
+        assert now["stage"][3] <= now["slot"][1] and now["slot"][3] <= now["box"][1], (was, now)
+    else:
+        assert now["stage"][3] == was["stage"][3], (was, now)
 
 
 @pytest.mark.parametrize("w,h,width", [(1440, 900, None), (1440, 900, 320), (1440, 900, 780), (1920, 1080, None)])
@@ -127,12 +140,12 @@ def test_a_new_part_is_the_workspace_and_the_part_lands_in_the_same_view(page, b
         drop(page, ["bracket_v2.step"])
         page.wait_for("document.querySelector('.stv-now').textContent === 'Uploading…'", what="the upload said in the view")
         going = page.evaluate(BOXES)
-        assert {k: going[k] for k in ("stage", "box", "top", "fold")} == {k: was[k] for k in ("stage", "box", "top", "fold")}, (was, going)
+        _same_view(was, going)
         assert page.evaluate("document.querySelector('.ws-cr-part').textContent") == "Bracket v2"
         part_in(page)
         page.wait_for("document.querySelectorAll('.ws-win').length > 0", what="the part's own top row")
         now = page.evaluate(BOXES)
-        assert {k: now[k] for k in ("stage", "box", "top", "fold")} == {k: was[k] for k in ("stage", "box", "top", "fold")}, (was, now)
+        _same_view(was, now)
         assert now["crumb"][:2] == was["crumb"][:2], (was, now)
         assert page.evaluate("!document.querySelector('.start-view') && !!document.querySelector('#workbench > .viewer canvas')")
         assert page.evaluate("[...document.querySelectorAll('#cc .im .txt')].map((e) => e.textContent.trim())[0]") == "Got your part. Say what you need."
