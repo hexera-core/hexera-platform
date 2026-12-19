@@ -164,3 +164,21 @@ def test_a_build_without_a_named_group_is_caught_and_never_ends_the_run(tmp_path
     ctx = GateCtx(workspace=ws, engine="gmsh", domain="structural", intake_patches=NAMED, engine_params={})
     ctx.manifest = {"patch_types": {"free": "free", "fixed_end": "fixed"}, "patches": {"free": [], "fixed_end": []}}
     assert _gate_gmsh_region_contract(ctx) == (True, "")
+
+
+@gmsh_needed
+def test_opus_asking_before_it_builds_says_its_question_not_a_cad_defect(tmp_path, monkeypatch):
+    # a mark Opus could not place (it fell in a bore): it asks, builds nothing, and the run says the question - never
+    # "gmsh could not mesh this part ... the CAD has a defect" over a part nobody tried to mesh
+    from tests.unit.engineer.test_engineer_live import _Run
+
+    from meshpipeline.contracts.user_notes import read_remarks
+    from meshpipeline.engineer.ports import reply
+    ask = reply(("ask_user", {"question": "Did you mean the bore wall or the flat face around it?",
+                              "readings": ["The bore wall, finer than now", "The flat face around the bore"]}))
+    ws, eng = _env(tmp_path, monkeypatch, [ask])
+    ok, marker, _o = asyncio.run(FE.drive(ws, _state(), job_id="jobN", publish=None, run=_Run()))
+    assert not ok
+    said = [str(r.get("text") or "") for r in read_remarks(ws, raw=True) if r.get("by") == "mesh_engineer"]
+    assert said and "Did you mean the bore wall" in said[-1] and "- The flat face around the bore" in said[-1]
+    assert "Answer here" in said[-1] and "defect" not in said[-1]

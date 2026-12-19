@@ -781,6 +781,18 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
                             kind=EngineerJob())
 
 
+def asked_words(session) -> str:
+    """What a run says when Opus asked the user instead of building: its question, the readings it offered, whether
+    the last mesh is kept, and that an answer here builds it."""
+    t = getattr(session, "t", None) or {}
+    q = str(t.get("question") or "").strip() or "Could you say a little more about what you want from the mesh?"
+    readings = [str(r).strip() for r in t.get("readings") or [] if str(r).strip()]
+    lines = [q, *(f"- {r}" for r in readings)]
+    kept = (session.s.get("builds") or {}).get(str(session.s.get("delivered") or ""))
+    lines.append(("Your last mesh is unchanged. " if kept else "") + "Answer here and I will build it.")
+    return "\n".join(lines)
+
+
 def salvage_turn(session) -> TurnOutcome | None:
     """THE BEST VALID BUILD OF A TURN THAT FAILED (NODE-2): when the engineer's turn raised after a build came out
     valid, that build is delivered as the turn's outcome, with the fault said - never "nothing was delivered" over a
@@ -1023,6 +1035,10 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         return await FD.drive(workspace, {**s, "fea_mesh_as": "shell"}, job_id=job_id, publish=publish, run=run,
                               source_path=source_path)
     if not out.mesh_path or not Path(out.mesh_path).exists():
+        if out.asked:
+            # OPUS ASKED BEFORE IT BUILT (a mark it could not place, words it could not read): its question is what
+            # the run says - never "the CAD has a defect" over a part nobody tried to mesh - and the last mesh stays
+            return await _stop(asked_words(session), "the engineer asked the user")
         return await _stop(kind.no_mesh, "the engineer delivered no mesh")
     build = session.s["builds"].get(str(out.delivered), {})
     report = "\n".join(out.messages[1:]) if len(out.messages) > 1 else (out.messages[0] if out.messages else "")
