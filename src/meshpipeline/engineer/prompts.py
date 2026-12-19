@@ -122,6 +122,9 @@ PHYSICAL LIMITS (real; when the user asks past one, do the closest thing and say
 - Sizes can't jump: they grow gradually away from a fine place (commonly 1.2-1.5x per element; gentler where the
   field changes fast).
 - Sizes are approximate (+-10-20%), and exact element counts are impossible.
+- gmsh's solid tetrahedra land at the size asked (the FEA route corrects for gmsh, measured): a solid of volume V at
+  size h holds about 10 V/h^3 tetrahedra, more where walls are thin or finer sizes are asked - the basis for
+  expect_elements. Each size row gives the size measured there.
 - All-hexahedra only on shapes that sweep or split into blocks.
 - Bonded parts must blend at shared faces: the finer size carries across the shared face.
 - Coarse elements facet curves: the elements round a full circle set how round a hole stays (the engine's default
