@@ -315,6 +315,7 @@ class Sizer:
                 if spec:
                     self.ramps.append(spec)
         face_auto = dict.fromkeys(self.face, True)
+        level_scale = 1.0
         for c in controls:
             op = c.get("op")
             if op == "size":
@@ -326,9 +327,11 @@ class Sizer:
             elif op == "auto_refinement":
                 on = bool(c.get("on"))
                 if c.get("points_per_circle"):
-                    self.ppc = int(c["points_per_circle"])
+                    self.ppc = float(c["points_per_circle"])
                 if c.get("elements_through_thickness"):
-                    self.through = int(c["elements_through_thickness"])
+                    self.through = float(c["elements_through_thickness"])
+                if c.get("level_scale"):
+                    level_scale = float(c["level_scale"])
                 touched = 0
                 for r in c.get("where") or ["all"]:
                     kind, v = _ref_kind(r)
@@ -343,6 +346,11 @@ class Sizer:
                             self.auto_said_on.discard(s)
                 self._done(c, touched > 0, f"automatic refinement {'on' if on else 'off'} on {touched} face(s)"
                            if touched else "names no face or part of this model")
+        if level_scale > 0 and abs(level_scale - 1.0) > 1e-9:
+            # A MESH FAMILY'S LEVEL (application/version_service, 19 Dec lab plate: the coarse level took 2.5 mm on its
+            # 5 mm faces from "half the wall" while the medium took none, and came out with more cells than the
+            # medium): the automatic sizes step with the level, as every size the family sets does
+            self.ppc, self.through = self.ppc / level_scale, self.through / level_scale
         auto_fields = self._automatic(face_auto)
         return self._combine(auto_fields)
 

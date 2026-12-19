@@ -530,7 +530,13 @@ def brief(point: dict[str, Any], study: dict[str, Any]) -> dict[str, Any]:
     commands = point.get("commands")
     if not isinstance(commands, list):
         raise Refused("each point needs `commands`: the full engineer commands its worker starts from")
-    out = {"commands": [dict(c) for c in commands if isinstance(c, dict)], "mode": mode,
+    from meshpipeline.application import build_commands as BC
+    # (a command written as a tool call is read as the command that tool adds; one that can't be read is refused,
+    # never built at the engine's defaults - lab study run 19 Dec, "not carried out (op None)")
+    commands, bad = BC.as_commands(commands)
+    if bad:
+        raise Refused(BC.not_read(bad))
+    out = {"commands": commands, "mode": mode,
            "report": list(point.get("report") or study.get("card_numbers") or []),
            "parent": _int(point.get("parent")), "rework_of": _int(point.get("rework_of")),
            "note": str(point.get("note") or "")}

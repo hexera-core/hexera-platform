@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -281,12 +282,14 @@ async def test_a_family_the_user_asked_to_be_untouched_says_its_bad_spots_stay(e
         await VS.propose_family(SID, ratio=1.4, commands=PLAN, cells=1_000_000, mode="free")
 
 
-async def test_commands_written_as_tool_calls_are_refused_with_the_shape_to_use(env):
+async def test_a_familys_commands_written_as_tool_calls_are_read_and_an_unreadable_one_is_refused(env):
     """Lab run 19 Dec: Opus wrote the family's commands as tool calls twice and was told only "give the commands"."""
-    for wrong in ([{"tool": "set_size", "args": {"where": ["all"], "size_mm": 2.5}}],
-                  [{"cmd": "set_size", "where": ["all"], "size_mm": 2.5}]):
-        with pytest.raises(VS.VersionError, match='never as a tool call'):
-            await VS.propose_family(SID, ratio=1.3, commands=wrong, cells=50_000)
+    for written in ([{"tool": "set_size", "args": {"where": ["all"], "size_mm": 2.5}}],
+                    [{"cmd": "set_size", "where": ["all"], "size_mm": 2.5}]):
+        got = await VS.propose_family(SID, ratio=1.3, commands=written, cells=50_000)
+        assert dict(got["card"]["rows"])["Medium"].startswith("2.5 mm")
+    with pytest.raises(VS.VersionError, match="never as a tool call"):
+        await VS.propose_family(SID, ratio=1.3, commands=[{"where": ["all"], "size_mm": 2.5}], cells=50_000)
 
 
 async def test_a_delivered_base_level_is_rebuilt_only_to_take_the_shared_fix(env):
@@ -340,3 +343,85 @@ def test_the_cards_same_fix_row_is_plain_words_and_opus_gets_the_places():
     said = VS.fix_words(fix)
     assert "F9, F10" in said and "optimise netgen" in said and "size 0.039 mm at within 0.2 mm of (0.07, 1.5, 7.9)" in said
     assert "size size" not in said
+
+
+@pytest.mark.parametrize("written", [
+    {"tool": "set_size", "where": ["all"], "size_mm": 2.0},
+    {"tool": "set_size", "args": {"where": ["all"], "size_mm": 2.0}},
+    {"cmd": "size", "where": ["all"], "size_mm": 2.0},
+    {"function": {"name": "set_size", "arguments": "{\"where\": [\"all\"], \"size_mm\": 2.0}"}},
+    {"op": "size", "where": ["all"], "size_mm": 2.0},
+])
+def test_a_study_points_commands_reach_the_worker_as_the_engineers_commands(written):
+    """Lab study run 19 Dec: {"tool": "set_size", ...} reached the worker as a command with no op ("not carried out
+    (op None)"), so every build was made at the engine's defaults."""
+    got = LEAD.brief({"commands": [written, {"tool": "set_growth", "rate": 1.37},
+                                   {"tool": "set_automatic_refinement", "on": True}]}, {"worker_mode": "fix"})
+    assert got["commands"] == [{"op": "size", "where": ["all"], "size_mm": 2.0}, {"op": "growth", "rate": 1.37},
+                               {"op": "auto_refinement", "on": True}]
+
+
+def test_a_point_command_that_cant_be_read_is_refused_never_built_at_the_defaults():
+    with pytest.raises(LEAD.Refused, match="could not be read"):
+        LEAD.brief({"commands": [{"where": ["all"], "size_mm": 2.0}]}, {"worker_mode": "fix"})
+    with pytest.raises(LEAD.Refused, match="could not be read"):
+        LEAD.brief({"commands": [{"tool": "make_it_nice"}]}, {"worker_mode": "fix"})
+    # a group's own "name" is never read as a tool's
+    from meshpipeline.application import build_commands as BC
+    assert BC.as_command({"name": "inlet", "faces": ["F3"]}) is None
+
+
+def test_the_point_tools_say_the_command_shape():
+    from meshpipeline.engineer import ws_registry as WS
+    WS.load_all()
+    for name in ("propose_study", "study_round", "propose_family"):
+        spec = next(t for t in WS.tools("lead") if t["function"]["name"] == name)
+        text = json.dumps(spec)
+        assert '"required": ["op"]' in text, name
+
+
+def test_a_family_level_scales_the_meshers_automatic_sizes_too():
+    """Lab plate 19 Dec: automatic refinement sized the 5 mm faces at 2.5 mm on the coarse level (base 2.99 mm) and not
+    on the medium (base 2.3 mm), so the coarse came out with more cells than the medium."""
+    cmds = [{"op": "size", "where": ["all"], "size_mm": 2.3}]
+    coarse = VS.level_scaled(VS.scaled_commands(cmds, 1.3, "x"), 1.3, "x")
+    assert coarse[0]["op"] == "auto_refinement" and coarse[0]["level_scale"] == 1.3 and coarse[0]["on"] is True
+    assert VS.level_scaled(cmds, 1.0, "x") == cmds                       # the reference level is as it is
+    assert VS.level_scaled(cmds, 1.3, "x", engine="hexcore") == cmds     # another engine reads its own way
+    assert VS.level_scaled(cmds, 1.3, "x", dims=2) == cmds               # a shell takes no set_* commands
+    # a level's own fix never counts the family's own level scale
+    got = VS.level_fix(VS.scaled_commands(cmds, 1.3, ""), coarse, 1.3)
+    assert not [c for c in got["fix"] if c.get("level_scale")]
+
+
+def test_the_gmsh_sizer_divides_its_automatic_counts_by_the_level_scale():
+    from meshpipeline.engineer import gmsh_sizes as GS
+    src = open(GS.__file__, encoding="utf-8").read()
+    assert "self.ppc, self.through = self.ppc / level_scale, self.through / level_scale" in src
+
+
+def test_a_familys_cell_ceiling_follows_the_count_its_ratio_asks(env):
+    """Lab block 19 Dec: the fine level resized to keep 1.3 needed about 10,300 cells, the study still held builds to
+    the card's 7,690, so its clean fix was not kept and the step stayed at 1.20."""
+    def make(**kw):
+        st = SS.create_study(SID, kind="family", name="Block family v1", aim=None, limits=[], vary=[],
+                             worker_mode="fix", plan="", budget_builds=6, card_numbers=["cells"], **kw)
+        return str(st["id"] if isinstance(st, dict) else st.id)
+    sid = make(user_cells=7_690)
+    SS.raise_cell_ceiling(sid, 12_900)
+    assert SS.study_record(sid)["user_cells"] == 12_900
+    SS.raise_cell_ceiling(sid, 9_000)
+    assert SS.study_record(sid)["user_cells"] == 12_900, "never lowered"
+    pid = make()
+    SS.raise_cell_ceiling(pid, 12_900)
+    assert SS.study_record(pid)["user_cells"] is None, "no count of its own: the policy ceiling stands"
+    assert VS.FAMILY_CELL_ROOM > 1
+
+
+def test_a_fix_read_back_at_another_level_is_the_same_fix_whatever_its_number_type():
+    """Lab block 19 Dec: every level carried the shared fix, but the medium's face size 3 and the coarse's 3.0 (read back
+    through its scale) were two fixes, so Opus told the user two levels lacked it and offered two more builds."""
+    med = {"op": "size", "where": ["F2", "F4"], "size_mm": 3}
+    coarse = {"op": "size", "where": ["F2", "F4"], "size_mm": 3.89019 / 1.29673}
+    assert VS._rounded(med) == VS._rounded(coarse)
+    assert VS._rounded({"op": "small_features", "merge": True}) != VS._rounded({"op": "small_features", "merge": 1})

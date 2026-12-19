@@ -200,6 +200,8 @@ class Checker:
                         add(f"{key} must be 1 or more")
                     else:
                         add(self.source(c, key))
+            if c.get("level_scale") is not None and not ((_num(c.get("level_scale")) or 0) > 0):
+                add("level_scale: a mesh family level's size scale, above 0")
         elif op == "layers":
             add(self.places(c.get("where"), "where"))
             n = _num(c.get("count"))

@@ -964,6 +964,8 @@ SIZE_KEYS = {"size": ("size_mm",), "graded_size": ("near_mm", "far_mm"), "domain
 #: and the same fix goes on every level) - to give a level the family's shared fix, or to put a step right when the
 #: real counts miss the ratio, or both in one build
 FAMILY_FIXES = 3
+#: how far past a level's planned count ("about N cells") a family's build may go once it resizes a level
+FAMILY_CELL_ROOM = 1.25
 #: what a family's workers do: look and fix (the default), or build once untouched when the user's own words ask
 FAMILY_MODES = ("fix", "as_set")
 #: the ops a worker's fix is made of that never go on another level: its own count, its engine, a rework of its own mesh
@@ -1045,12 +1047,10 @@ async def propose_family(session_id: str, *, base_build: int | None = None, rati
     if mode not in FAMILY_MODES:
         raise VersionError("a family's mode is fix (the default) or as_set (only when the user asked for untouched "
                            "meshes)")
-    given = [c for c in commands or [] if isinstance(c, Mapping)]
-    commands = [dict(c) for c in given if c.get("op")]
-    if given and not commands:
-        raise VersionError("write each command as the plan writes it, with an op: {\"op\": \"size\", \"where\": "
-                           "[\"all\"], \"size_mm\": 2.5}, {\"op\": \"growth\", \"rate\": 1.3}; never as a tool call "
-                           "(\"tool\", \"cmd\" or \"args\")")
+    from meshpipeline.application import build_commands as BC
+    commands, bad = BC.as_commands(commands or [])
+    if bad:
+        raise VersionError(BC.not_read(bad))
     if not commands:
         raise VersionError("give the commands the family is built from: on a fresh part your plan's own, with a size; "
                            "with a base build, that build's (look_build shows them)")
@@ -1178,6 +1178,19 @@ def family_card_proposed(study_id: str, pay: Mapping) -> dict:
             "buttons": ["proceed"]}
 
 
+def level_scaled(commands: list[dict], scale: float, how: str, *, dims: int = 3, engine: str | None = None) -> list[dict]:
+    """A level's commands with its scale for the mesher's automatic sizes too (19 Dec lab plate: the gmsh route sizes a
+    face from its own wall and curvature, the same mm on every level, so the coarse level - whose base size was above
+    them - was refined where the medium was not and came out with more cells). One automatic-refinement command, on
+    everywhere as it is by default, carries the scale; the gmsh FEA sizer divides its counts by it. Not for a shell (its
+    route takes no set_* commands) nor for another engine (it reads the command its own way)."""
+    if abs(float(scale) - 1.0) <= 1e-9 or dims != 3 or (engine or "gmsh") != "gmsh" \
+            or any(c.get("level_scale") for c in commands):
+        return commands
+    return [{"op": "auto_refinement", "on": True, "where": ["all"], "level_scale": round(float(scale), 6),
+             "sources": {"level_scale": {"from": "derived", "how": how}}}, *commands]
+
+
 def _family_brief(pay: Mapping, m: Mapping, scale: float, cells: int, why: str = "") -> dict:
     """One member's brief: the same settings as every member, the family's shared fix (when there is one) on top, with
     its own size scale and nothing else changed."""
@@ -1202,6 +1215,7 @@ def _family_brief(pay: Mapping, m: Mapping, scale: float, cells: int, why: str =
         how = f"mesh family, {m['role']}: the {pay['base_as']} mesh's size x {scale:.4f}"
         commands = scaled_commands(with_fix(pay["commands"], fix), scale, how, dims=int(pay.get("dims") or 3),
                                    engine=pay.get("engine"))
+    commands = level_scaled(commands, scale, how, dims=int(pay.get("dims") or 3), engine=pay.get("engine"))
     return {"commands": commands, "mode": "as_set" if as_set else "fix", "report": pay["card_numbers"],
             "parent": pay.get("base_build"), "rework_of": None, "note": note}
 
@@ -1225,9 +1239,11 @@ def _key(c: Mapping) -> str:
 
 
 def _rounded(c: Mapping) -> str:
+    # (a number is a number: 3 and 3.0 are the same size - 19 Dec lab block, the medium's face size 3 and the coarse's
+    # 3.89019 / 1.29673 = 3.0 read as two fixes, so every level carried the shared fix and two were said to lack it)
     def r(v: Any) -> Any:
-        if isinstance(v, float):
-            return float(f"{v:.4g}")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(f"{float(v):.4g}")
         if isinstance(v, Mapping):
             return {k: r(x) for k, x in v.items()}
         if isinstance(v, list):
@@ -1257,7 +1273,7 @@ def level_fix(brief_commands: Iterable[Any], delivered: Iterable[Any], scale: fl
         if c.get("op") == "rework":
             rework = True
             continue
-        if c.get("op") in _NOT_SHARED or given.get(k) == _rounded(c):
+        if c.get("op") in _NOT_SHARED or given.get(k) == _rounded(c) or c.get("level_scale"):
             continue
         if abs(float(scale) - 1.0) > 1e-9:
             c = scaled_commands([c], 1.0 / float(scale), "")[0]
@@ -1548,7 +1564,7 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
     ref = fixed[0] if fixed else next((x for x in ("medium", "coarse", "fine") if real.get(x)), None)
     if ref is None:
         raise VersionError("no mesh of this family is built yet, so there is nothing to scale to")
-    briefs = []
+    briefs, top = [], 0
     for role in want:
         m = next(x for x in pay["plan"] if x["role"] == role)
         if m.get("kept"):
@@ -1561,10 +1577,18 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
         now_scale = float(m.get("scale_now") or m["scale"])
         scale = now_scale * (real[role] / cells) ** (1.0 / dims) if real.get(role) and role != ref else now_scale
         m["next_scale"] = scale
+        top = max(top, cells)
         briefs.append(_family_brief(pay, m, scale, cells,
                                     why=(f"its size scaled again so it has ratio {r:.2f} to the {ref} mesh"
                                          if role != ref else "the same size again") +
                                         (", with the family's shared fix" if pay.get("shared_fix") else "")))
+    if top:
+        # THE CEILING FOLLOWS THE RATIO (19 Dec lab block: the fine level resized from real counts to keep 1.3 needed
+        # ~10,300 cells, the study still held builds to the card's 7,690, so its clean fix was not kept and the step
+        # stayed at 1.20): the count the approved ratio asks, with room for "about"
+        raise_to = getattr(_studies(), "raise_cell_ceiling", None)
+        if raise_to is not None:
+            await asyncio.to_thread(raise_to, str(study_id), int(round(top * FAMILY_CELL_ROOM)))
     await store().update_proposal(p["id"], payload=pay, updated_at=_now())
     return briefs, want
 
@@ -1899,6 +1923,6 @@ __all__ = ["FIELDS", "LINK_LIFE", "PROPOSALS", "ROLES", "VERSIONS", "Item", "Mem
            "VersionError", "available_items", "bundle_link", "bundle_prefix", "count_words", "delete", "diff",
            "family_budget_words", "family_facts", "family_fix_briefs", "family_fix_started", "family_members",
            "family_table", "family_targets", "finish_family", "fix_card_words", "fix_words", "flush_offers",
-           "get_record", "get_version", "level_fix", "list_versions", "make", "next_minor", "parse_number", "propose",
-           "propose_family", "shape", "shared_fix", "start_family", "store", "study_ended", "value_words",
-           "version_card", "with_fix"]
+           "get_record", "get_version", "level_fix", "level_scaled", "list_versions", "make", "next_minor",
+           "parse_number", "propose", "propose_family", "shape", "shared_fix", "start_family", "store", "study_ended",
+           "value_words", "version_card", "with_fix"]
