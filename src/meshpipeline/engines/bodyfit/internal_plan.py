@@ -433,11 +433,11 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     floor = min(floor, 2.0 * r_gate / float(cells_across))
     notes: list[str] = []
     if wall_m is not None and float(wall_m) > ceiling:
-        # THE USER'S SIZES WIN (19 Dec lab, pipe and duct families): a wall size typed coarser than an eighth of the
-        # widest opening was held to that eighth, so every family level and every coarser fix built the same mesh
+        # THE USER'S SIZES WIN (19 Dec lab, pipe and duct families): a wall size typed coarser than the widest
+        # opening over CEILING_DIVISIONS was held to it, so every family level and every coarser fix built one mesh
         notes.append(f"the wall cells are {float(wall_m) * 1e3:.3g} mm as set, coarser than the "
-                     f"{ceiling * 1e3:.3g} mm (an eighth of the widest opening) the plan uses on its own: fewer than "
-                     f"{CEILING_DIVISIONS:g} cells cross that opening")
+                     f"{ceiling * 1e3:.3g} mm (the widest opening over {CEILING_DIVISIONS:g}) the plan uses on its "
+                     f"own: fewer than {CEILING_DIVISIONS:g} cells cross that opening")
         ceiling = float(wall_m)
     if max_m is not None:
         ceiling = min(ceiling, float(max_m))

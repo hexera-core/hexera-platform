@@ -111,6 +111,91 @@ def pieces(xyz: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.n
     return comp, vol, depth
 
 
+#: A TRIANGLE FILE WOUND THE WRONG WAY IS TURNED, NEVER REFUSED (19 Dec lab, a box duct drawn with its inner faces
+#: pointing into the metal: the fluid's point read as inside the metal and the run stepped aside "seed in metal").
+#: Each closed piece is wound one way across its shared edges, then outward: a positive volume on an outer skin, a
+#: negative one on a cavity's wall (pieces' nesting depth). A piece that is open, over-used or cannot be wound one way
+#: stays as drawn.
+RULE_OUTWARD = "INT-tmp48"
+
+
+def outward(tris: np.ndarray) -> tuple[np.ndarray, dict]:
+    """The triangles (n, 3, 3) wound outward, piece by piece (RULE_OUTWARD), and what was turned:
+    {"turned": triangles turned, "pieces": closed pieces wound outward, "left": pieces left as drawn}."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import breadth_first_order, connected_components
+
+    T = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
+    facts = {"rule": RULE_OUTWARD, "turned": 0, "pieces": 0, "left": 0}
+    if not len(T):
+        return T, facts
+    pts = T.reshape(-1, 3)
+    span = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0))) or 1.0
+    _u, inverse = np.unique(np.round(pts / (WELD_SHARE * span)).astype(np.int64), axis=0, return_inverse=True)
+    f = np.asarray(inverse, dtype=np.int64).reshape(-1, 3)
+    ok = (f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 0] != f[:, 2])
+    idx = np.flatnonzero(ok)
+    g = f[ok]
+    m = len(g)
+    if not m:
+        return T, facts
+    directed = np.concatenate([g[:, [0, 1]], g[:, [1, 2]], g[:, [2, 0]]])
+    tri = np.tile(np.arange(m), 3)
+    key = np.sort(directed, axis=1)
+    fwd = directed[:, 0] < directed[:, 1]
+    _k, eid, counts = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    eid = np.asarray(eid).reshape(-1)
+    order = np.argsort(eid, kind="stable")
+    e_s, t_s, f_s = eid[order], tri[order], fwd[order]
+    pair = (counts[e_s[:-1]] == 2) & (e_s[1:] == e_s[:-1])
+    a, b = t_s[:-1][pair], t_s[1:][pair]
+    flip_rel = (f_s[:-1][pair] == f_s[1:][pair]).astype(np.int8)   # same direction on a shared edge: one must turn
+    graph = coo_matrix((np.ones(len(a)), (a, b)), shape=(m, m)).tocsr()
+    n_comp, comp = connected_components(graph, directed=False)
+    rel = {}
+    for x, y, r in zip(a.tolist(), b.tolist(), flip_rel.tolist()):
+        rel[(x, y)] = r
+        rel[(y, x)] = r
+    flip = np.zeros(m, dtype=np.int8)
+    bad = np.zeros(n_comp, dtype=bool)
+    over = np.zeros(n_comp, dtype=bool)
+    edge_comp = comp[tri]
+    np.logical_or.at(over, edge_comp, counts[eid] != 2)
+    for c in range(n_comp):
+        members = np.flatnonzero(comp == c)
+        seq, pred = breadth_first_order(graph, int(members[0]), directed=False, return_predecessors=True)
+        for v in seq[1:]:
+            flip[v] = flip[pred[v]] ^ rel[(int(pred[v]), int(v))]
+    # every shared edge must agree once turned; a piece where one does not cannot be wound one way
+    disagree = (flip[a] ^ flip[b]) != flip_rel
+    np.logical_or.at(bad, comp[a], disagree)
+    keep = over | bad
+    g2 = g.copy()
+    turn_now = (flip == 1) & ~keep[comp]
+    g2[turn_now] = g2[turn_now][:, [0, 2, 1]]
+    first = np.zeros(int(inverse.max()) + 1, dtype=np.int64)
+    first[np.asarray(inverse).reshape(-1)[::-1]] = np.arange(len(pts))[::-1]
+    xyz = pts[first]
+    closed = np.flatnonzero(~keep)
+    if len(closed):
+        sel = ~keep[comp]
+        sub_comp = np.searchsorted(closed, comp[sel])
+        a3, b3, c3 = (xyz[g2[sel][:, i]] for i in range(3))
+        vol = np.bincount(sub_comp, weights=np.einsum("ij,ij->i", a3, np.cross(b3, c3)) / 6.0,
+                          minlength=len(closed))
+        from meshpipeline.cad import fea_features as ff
+        depth = ff.nesting_depth(xyz, g2[sel], sub_comp)
+        wrong = np.where(depth % 2 == 0, vol < 0.0, vol > 0.0)
+        whole = np.zeros(n_comp, dtype=bool)
+        whole[closed[wrong]] = True
+        g2[whole[comp]] = g2[whole[comp]][:, [0, 2, 1]]
+    turned = np.any(g2 != g, axis=1)
+    out = T.copy()
+    out[idx[turned]] = out[idx[turned]][:, [0, 2, 1]]
+    facts.update(turned=int(np.count_nonzero(turned)), pieces=int(len(closed)), left=int(np.count_nonzero(keep)))
+    return out, facts
+
+
 def enclosed_volume(xyz: np.ndarray, f: np.ndarray) -> tuple[float, int, int]:
     """The volume the closed surface encloses (cavities taken out), its bodies and its cavities."""
     _comp, vol, depth = pieces(xyz, f)

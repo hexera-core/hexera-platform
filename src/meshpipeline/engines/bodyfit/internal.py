@@ -108,7 +108,8 @@ def seed_in_metal(ws: Path, rec: dict, state) -> list[float] | None:
             return None
         from meshpipeline.cad.alpha_wrap.inside import material_test
         from meshpipeline.cad.stl_io import read_stl_triangles
-        T = np.asarray(read_stl_triangles(skin), float).reshape(-1, 3, 3)
+        from meshpipeline.cad.triangle_solid import outward
+        T, _turned = outward(np.asarray(read_stl_triangles(skin), float).reshape(-1, 3, 3))
         if bool(material_test(T)(pt[None])[0]):
             return [round(float(v) * 1000.0, 3) for v in pt]
     except Exception:  # noqa: BLE001 - not judged: the run goes on as before

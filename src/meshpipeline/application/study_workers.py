@@ -283,14 +283,51 @@ def _fea_surface(ws: Path, mesh: Path, rec: Mapping[str, Any], bid: str, route: 
     job.named = list(named or [])
     job.deliver(ws, mesh, build=rec, report="", floor={}, delivered=bid)
     _stage_brep(ws, route)
+    _stage_reference(ws, route)
     finalize_like_a_job(ws, FEA_VIEWER, route)
     hook = get_spec(FEA_VIEWER).viewer_surface
     return hook(ws, roles={}, units=COMPLETED_MESH_UNIT.value) if hook is not None else None
 
 
+def _reference_names() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(files, folders) of the route's own staging a job's distance to the input is measured against
+    (engines/cad_fidelity: inside a part the staged fluid boundary, else the uploaded surface in metres), as the
+    staging names them."""
+    from meshpipeline.cad.triangle_solid import SURFACE_FILE
+    from meshpipeline.engines.bodyfit.internal import FLUID_BOUNDARY, STAGED_DIR
+    return (SURFACE_FILE, FLUID_BOUNDARY), (STAGED_DIR,)
+
+
+def _stage_reference(ws: Path, route: Any) -> None:
+    """THE SURFACE THE DISTANCE TO THE INPUT IS MEASURED AGAINST, AS A JOB'S WORKSPACE HAS IT (19 Dec: a study build
+    from a triangle file read "not measured"): the route's own staging (route.base: the uploaded surface in metres and,
+    inside a part, the staged fluid boundary), else a part read from triangles (an STL in the route's units) written
+    as input.stl in metres. A CAD part's B-rep is _stage_brep's. LOCAL FIX, NEVER FATAL: what cannot be laid reads
+    not measured."""
+    try:
+        files, folders = _reference_names()
+        surface = files[0]
+        base = Path(str(getattr(route, "base", "") or ""))
+        if str(getattr(route, "base", "") or "") and base.is_dir():
+            for name in files:
+                if (base / name).is_file() and not (ws / name).exists():
+                    shutil.copy2(base / name, ws / name)
+            for name in folders:
+                if (base / name).is_dir() and not (ws / name).exists():
+                    shutil.copytree(base / name, ws / name)
+        cad = Path(str(getattr(route, "cad", "") or ""))
+        if not (ws / surface).exists() and cad.is_file() and cad.suffix.lower() == ".stl":
+            from meshpipeline.cad.stl_io import write_stl_binary
+            from meshpipeline.engineer.gmsh_facts import surface_triangles
+            k = float(getattr(route, "k", 1.0) or 1.0) * 1e-3
+            write_stl_binary(ws / surface, surface_triangles(cad) * k)
+    except Exception:  # noqa: BLE001 - the build stands; its distance to the input reads not measured
+        logger.warning("study worker: the input surface was not laid beside the build", exc_info=True)
+
+
 def _stage_brep(ws: Path, route: Any) -> None:
-    """The part's CAD as geometry.brep in metres, as a job stages it. Left out (the distance to the CAD then reads not
-    measured) when the part was read from triangles or cannot be read again."""
+    """The part's CAD as geometry.brep in metres, as a job stages it. Left out when the part was read from triangles
+    (_stage_reference lays its surface instead) or cannot be read again."""
     cad = Path(str(getattr(route, "cad", "") or ""))
     if not cad.is_file() or cad.suffix.lower() not in (".step", ".stp", ".iges", ".igs", ".brep", ".brp"):
         return
@@ -326,6 +363,7 @@ def _cfd_surface(ws: Path, polymesh: Path, rec: Mapping[str, Any], bid: str, rou
     from meshpipeline.engines.registry import get_spec
     from meshpipeline.engines.workspace_facts import read_flow_topology
     CfdJob().deliver(ws, polymesh, build=rec, report="", floor={}, delivered=bid)
+    _stage_reference(ws, route)
     state = _route_state(route)
     if finalize_like_a_job(ws, CFD_VIEWER, route) and (ws / "mesh_manifest.json").exists():
         manifest = json.loads((ws / "mesh_manifest.json").read_text(encoding="utf-8"))

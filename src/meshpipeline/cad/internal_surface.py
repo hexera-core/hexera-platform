@@ -302,6 +302,7 @@ def _stage_internal_surface(surface_path, out_dir, *, intake_patches: list | Non
         from meshpipeline.engines.workspace_facts import read_leak_closing
         close_leaks = read_leak_closing(Path(surface_path).parent) or None
     tris = read_triangles(Path(surface_path))
+    surface_path, tris = _outward_surface(Path(surface_path), tris)
     if str(input_kind or "").strip() != "fluid-domain" and intake_patches:
         # INS-23: A PERFORATED PLATE OR A GRILLE whose declared ports sit at its sleeve's ends (the user said the
         # flow goes through the holes) is staged with the sleeve fused on, as a CAD part is (cad/perforated)
@@ -328,6 +329,36 @@ def _stage_internal_surface(surface_path, out_dir, *, intake_patches: list | Non
     staged = stage_triangles(tris, intake_patches=intake_patches, input_kind=input_kind,
                              surface_path=Path(surface_path), close_leaks=close_leaks or None)
     return _wrapped_if_asked(write_staged(staged, Path(out_dir)), Path(out_dir))
+
+
+#: the turned copy of a wrongly wound triangle file, beside it (cad/triangle_solid.outward)
+OUTWARD_SUFFIX = "_outward.stl"
+
+
+def _outward_surface(path: Path, tris):
+    """(path, triangles) wound outward (cad/triangle_solid.RULE_OUTWARD). When any triangle is turned the copy is written
+    beside the file and every later reader of the path reads it; where it cannot be written the turned triangles are
+    still the ones staged."""
+    from meshpipeline.cad.triangle_solid import outward
+    try:
+        turned, facts = outward(tris)
+    except Exception:  # noqa: BLE001 - the file as drawn
+        logger.warning("internal staging: the winding was not read", exc_info=True)
+        return path, tris
+    if not facts["turned"]:
+        return path, tris
+    logger.info("internal staging (%s): %d triangles turned outward on %d closed pieces", facts["rule"],
+                facts["turned"], facts["pieces"])
+    if path.name.endswith(OUTWARD_SUFFIX):
+        return path, turned
+    dest = path.with_name(path.stem + OUTWARD_SUFFIX)
+    try:
+        from meshpipeline.cad.stl_io import write_stl_binary
+        write_stl_binary(dest, turned)
+        return dest, turned
+    except Exception:  # noqa: BLE001 - staged from memory
+        logger.warning("internal staging: the turned copy was not written", exc_info=True)
+        return path, turned
 
 
 def _wrapped_if_asked(record: dict, out_dir: Path) -> dict:

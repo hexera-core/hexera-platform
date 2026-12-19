@@ -192,11 +192,11 @@ def internal_defaults() -> dict[str, Any]:
         "layer_routes": "the layer builders inside a part run in their own order (cell by cell, then grown on the "
                         "wall); the best mesh is kept",
         "shape_mend": "a few badly shaped cells are mended in place after the fill (always on)",
-        "curved_faces": {"cells_a_turn": IM_CURVATURE,
-                         "rule": f"a curved wall gets at least {IM_CURVATURE} cells round a full turn whatever size is "
-                                 "set, so a size coarser than that on a curved wall is not reached there (a 20 mm bore "
-                                 "stays near 3.9 mm); auto_refinement off with what curvature makes the set size the "
-                                 "wall's, points_per_circle changes the count"},
+        "curved_faces": {"cells_a_turn": _curvature_points(),
+                         "rule": f"a curved wall gets at least {_curvature_points()} cells round a full turn whatever "
+                                 "size is set, so no wall cell there is coarser than the turn's length over that "
+                                 "count; auto_refinement off with what curvature makes the set size the wall's, "
+                                 "points_per_circle changes the count"},
         "not_inside_a_part": "a far-field box, a ground, a flow axis, layers on chosen faces only (layers grow on the "
                              "whole wetted wall: count 0 for none), formula sizes",
     }
@@ -259,8 +259,10 @@ def region_points(r: dict[str, Any], size_m: float):
     return P, 0.87 * step
 
 
-#: the cells a full turn of a curved wall gets when nothing is set (engines/bodyfit/internal_mesh.CURVATURE_POINTS)
-IM_CURVATURE = 16
+def _curvature_points() -> int:
+    """The cells a full turn of a curved wall gets when nothing is set: the internal mesher's own."""
+    from meshpipeline.engines.bodyfit.internal_mesh import CURVATURE_POINTS
+    return int(CURVATURE_POINTS)
 
 
 def commands(controls: list[dict[str, Any]], scene: dict[str, Any], scene_npz: Path,
@@ -393,7 +395,7 @@ def commands(controls: list[dict[str, Any]], scene: dict[str, Any], scene_npz: P
                 if ppc:
                     cmd["curvature_points"] = max(int(ppc), 0)
                 done(f"curved faces get {int(ppc)} cells round a full circle" if ppc else
-                     f"the hex core refines curved faces ({IM_CURVATURE} cells a turn), sharp edges and narrow "
+                     f"the hex core refines curved faces ({_curvature_points()} cells a turn), sharp edges and narrow "
                      "passages on its own inside a part")
         elif op == "elements":
             kind = str(c.get("kind") or "")
