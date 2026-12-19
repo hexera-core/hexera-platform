@@ -20,7 +20,7 @@ from fastapi import HTTPException  # noqa: E402
 from meshpipeline.agents.intake import approval as ap  # noqa: E402
 from meshpipeline.agents.intake import engine_selection as es  # noqa: E402
 from meshpipeline.agents.intake import message as msg  # noqa: E402
-from meshpipeline.application import engineer_chat as EC  # noqa: E402
+from meshpipeline.application import started_claims as SC  # noqa: E402
 
 from .test_study_lead_proceed_route import JOB, SID, plan_up, route  # noqa: E402,F401
 
@@ -87,8 +87,8 @@ async def test_proceed_on_a_change_to_a_delivered_mesh_starts_it_however_long_ag
     "On it. I'll start the mesh with the finer ring.",
 ])
 def test_a_reply_that_says_a_run_started_is_held_to_the_card(reply):
-    out = EC.held_to_the_card(reply)
-    assert "start" not in out.lower().replace("nothing has started", "") and out.endswith(EC.PRESS_LINE), out
+    out = SC.held_to_the_card(reply)
+    assert "start" not in out.lower().replace("nothing has started", "") and out.endswith(SC.PRESS_LINE), out
 
 
 @pytest.mark.parametrize("reply", [
@@ -97,4 +97,4 @@ def test_a_reply_that_says_a_run_started_is_held_to_the_card(reply):
     "I'll build it as soon as you press Proceed.",
 ])
 def test_a_reply_that_claims_nothing_is_kept_as_it_is(reply):
-    assert EC.held_to_the_card(reply) == reply
+    assert SC.held_to_the_card(reply) == reply
