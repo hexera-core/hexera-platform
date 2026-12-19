@@ -204,10 +204,44 @@ def _reading_marker(session_id: str) -> dict[str, Any] | None:
     return got if isinstance(got, dict) else None
 
 
+#: how long after the reading ended the page waits for the turn it woke before it is told there is none
+WAKE_WAIT_S = 30.0
+
+
+def _store_json(key: str) -> dict[str, Any] | None:
+    import json
+
+    from meshpipeline.contracts.object_storage import get_object_store
+    store = get_object_store()
+    if not store.exists(object_key=key):
+        return None
+    got = json.loads(store.get_bytes(object_key=key))
+    return got if isinstance(got, dict) else None
+
+
+def _woken(session_id: str, m: dict[str, Any], now: float) -> tuple[bool, str | None]:
+    """THE TURN THE READING'S END WOKE (engineer_part._wake_if_asked -> engineer_chat.wake_reading): (known, its key).
+    Not known yet while the part was asked about during this reading and no turn is kept since it ended - for at most
+    WAKE_WAIT_S; known with None when nobody asked or none came."""
+    from meshpipeline.application import engineer_chat as EC
+    from meshpipeline.artifact_keys import engineer_chat_key
+    since = float(m.get("since") or 0.0)
+    wake = _store_json(engineer_chat_key(session_id, EC.WAKE)) or {}
+    if wake and float(wake.get("at") or 0.0) >= since:
+        return True, (str(wake["key"]) if wake.get("key") else None)
+    asked = _store_json(engineer_chat_key(session_id, "preread-asked.json")) or {}
+    if not asked or asked.get("sha") != m.get("sha"):
+        return True, None
+    ended = since + float(m.get("seconds") or 0.0)
+    return now - ended > WAKE_WAIT_S, None
+
+
 def part_reading(session_id: str, *, now: float | None = None) -> dict[str, Any] | None:
     """WHERE THE PART'S READING STANDS, for the page (GET /chat/card): {"state": "running" | "done" | "failed", "why",
-    "seconds"} - seconds since it began while it runs, how long it took once done. None when no reading was begun (no
-    upload yet, or nobody else can read it). Never raises."""
+    "seconds", "reply_key"} - seconds since it began while it runs, how long it took once done; reply_key: the
+    engineer_reply key of the turn its end woke, given in the same answer that first says done or failed and kept
+    after (it stays "running" the moment until that turn is known), None with no such turn. None when no reading was
+    begun (no upload yet, or nobody else can read it). Never raises."""
     try:
         m = _reading_marker(str(session_id))
     except Exception:  # noqa: BLE001 - not known now; the page asks again
@@ -217,11 +251,22 @@ def part_reading(session_id: str, *, now: float | None = None) -> dict[str, Any]
     if state is None:
         return None
     since = float(m.get("since") or 0.0)
+    now = now if now is not None else time.time()
+    key = None
+    if state != "running":
+        try:
+            known, key = _woken(str(session_id), m, now)
+        except Exception:  # noqa: BLE001 - the reply shows after a reload
+            logger.info("card press: the wake turn was not looked up - session=%s", session_id, exc_info=True)
+            known, key = True, None
+        if not known:
+            state = "running"
     if state == "running":
-        seconds = round(max(0.0, (now if now is not None else time.time()) - since), 1) if since else None
+        seconds = round(max(0.0, now - since), 1) if since else None
     else:
         seconds = round(float(m["seconds"]), 1) if isinstance(m.get("seconds"), (int, float)) else None
-    return {"state": state, "why": str(m.get("why") or "") if state == "failed" else "", "seconds": seconds}
+    return {"state": state, "why": str(m.get("why") or "") if state == "failed" else "", "seconds": seconds,
+            "reply_key": key}
 
 
 async def _row(session: Any) -> dict[str, Any] | None:

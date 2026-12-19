@@ -463,6 +463,29 @@ def _ask_unasked(session, *, owner_id: str, text: str, kind: str, key: str, ctx:
     return key if ok else ""
 
 
+#: the turn the part's reading woke, beside the record: {"key": the engineer_reply key or None, "at"} (card_press.part_reading
+#: gives the page the key with the reading's end, GET /chat/card part_reading.reply_key)
+WAKE = "wake.json"
+
+
+def keep_wake(session_id: str, key: str) -> None:
+    """The wake turn's key (None when none was started), kept for the page, and the page told. Never raises."""
+    try:
+        import tempfile as _tf
+
+        from meshpipeline.application import card_rule as CR
+        from meshpipeline.artifact_keys import engineer_chat_key
+        from meshpipeline.contracts.object_storage import get_object_store
+        with _tf.TemporaryDirectory() as tmp:
+            p = Path(tmp) / WAKE
+            p.write_text(json.dumps({"key": key or None, "at": time.time()}), encoding="utf-8")
+            get_object_store().upload_file(local_path=p, object_key=engineer_chat_key(str(session_id), WAKE),
+                                           content_type="application/json")
+        CR.push_changed(str(session_id))
+    except Exception:  # noqa: BLE001 - the page shows the reply after a reload
+        logger.warning("engineer chat: the wake turn's key was not kept - session=%s", session_id, exc_info=True)
+
+
 def wake_reading(session_id: str, state: str) -> bool:
     """One turn nobody typed, now the part's reading has ended (application/engineer_part._wake_if_asked): Opus makes or
     updates the plan, or says the part could not be read. Not while a run is going (the run owns the record, and read
@@ -477,12 +500,16 @@ def wake_reading(session_id: str, state: str) -> bool:
             row = await SessionRepository().get_internal(db, uuid.UUID(str(session_id)))
             job = await _job(db, str(row.job_id)) if row is not None and getattr(row, "job_id", None) else None
             return row, job is not None and job.status not in TERMINAL_STATES
-    row, going = _in_own_loop(load)
-    # (before the plan step too: Opus answers from the upload on, and the part read is its to tell - 18 Dec)
-    if row is None or going or not (applies(row) or early_route(row) is not None):
-        return False
-    return bool(ask(row, owner_id=str(row.owner_id), kind=PART_READ_KIND,
-                    text=PART_READ_TEXT if state == "done" else PART_NOT_READ_TEXT))
+    key = ""
+    try:
+        row, going = _in_own_loop(load)
+        # (before the plan step too: Opus answers from the upload on, and the part read is its to tell - 18 Dec)
+        if row is not None and not going and (applies(row) or early_route(row) is not None):
+            key = str(ask(row, owner_id=str(row.owner_id), kind=PART_READ_KIND,
+                          text=PART_READ_TEXT if state == "done" else PART_NOT_READ_TEXT) or "")
+    finally:
+        keep_wake(session_id, key)          # (with no turn too: the page stops waiting for one)
+    return bool(key)
 
 
 async def keep_unasked(session_id, *, session_repo, db_factory, messages=None) -> int:
@@ -975,5 +1002,5 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
 
 
 __all__ = ["EARLY_CFD", "EARLY_FEA", "EARLY_UNSAID", "FIRST_ASK", "NO_ANSWER", "OWED", "PART_READ_KIND",
-           "TALK_LIMIT_S", "UNSAID_LINE", "applies", "ask", "collect", "early_route", "keep_unasked", "mark_early", "owed",
+           "TALK_LIMIT_S", "UNSAID_LINE", "WAKE", "applies", "ask", "collect", "early_route", "keep_unasked", "mark_early", "owed",
            "plan_of", "purpose_unsaid", "requirement_rows", "run_talk", "solid_path", "wake_reading"]

@@ -22,6 +22,8 @@ class PartReading(BaseModel):
     state: Literal["running", "done", "failed"]
     why: str = ""
     seconds: float | None = None   # since it began while it runs; how long it took once done
+    # the engineer_reply key of Opus's turn the reading's end woke: given with the first done/failed, kept after
+    reply_key: str | None = None
 
 
 class CardOut(BaseModel):
