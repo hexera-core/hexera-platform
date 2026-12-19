@@ -52,11 +52,11 @@ def _run(tmp_path, monkeypatch, info, record=None):
         def save(self):
             seen["told"] = self.s.get("named_told")
 
-    monkeypatch.setattr(W, "_session_info", lambda sid: (*info, {})[:4])
+    monkeypatch.setattr(W, "_session_info", lambda sid: tuple(info) + ([], {})[len(info) - 2:])
     monkeypatch.setattr(W, "worker_dir", lambda *a: here)
     monkeypatch.setattr(REC, "restore", restore)
     monkeypatch.setattr(REC, "save", lambda *a: None)
-    monkeypatch.setattr(EP, "talk_part", lambda *a: types.SimpleNamespace(name="gmsh", route=None, check=None))
+    monkeypatch.setattr(EP, "talk_part", lambda *a, **k: types.SimpleNamespace(name="gmsh", route=None, check=None))
     monkeypatch.setattr(P, "router_engineer", lambda *a: None)
     monkeypatch.setattr(P, "router_checker", lambda *a: None)
     monkeypatch.setattr(ES, "EngineerSession", Session)
