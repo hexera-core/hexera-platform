@@ -252,8 +252,10 @@ def ask_study_build_view(*, study_id: str, build: int) -> None:
 def _install_study_starter() -> None:
     # (the queue's own adapter fills the study engine's port, as the composition root does for the launcher: the
     # application never imports this module)
-    from meshpipeline.application import study_service
+    from meshpipeline.application import family_probe, study_service, version_service
     study_service.configure(starter=start_study_worker)
+    # (a family's count test meshes the part where the lead's turn runs: the chat's worker has the meshers)
+    version_service.use_count_probe(family_probe.probe)
 
 
 _install_study_starter()
