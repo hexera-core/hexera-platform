@@ -272,7 +272,10 @@ def test_the_worst_element_says_what_it_touches(tmp_path):
 def test_the_prompt_asks_for_the_judgement_live_run_1_missed():
     from meshpipeline.engineer import prompts as P
     text = " ".join(P.ENGINEER.split())
-    assert "A MISSED LINE WITH REBUILDS LEFT IS FIXED, NOT DELIVERED" in text            # (a)
+    assert "A MISSED LINE WITH REBUILDS LEFT IS WORTH FIXING" in text                   # (a)
+    # what the code does (session._t_deliver): one review send-back, then the next deliver goes out, never refused
+    assert "comes back to you ONCE" in text and "Code never refuses a delivery" in text
+    assert "refuses to deliver" not in text
     assert "LOOK AT THE MESH LIKE AN ENGINEER" in text and "measure growth" in text     # (b)
     assert "touches_what" in text and "never a feature named from a picture" in text    # (c)
     assert "COUNTS OF FEATURES" in text and "list exactly that many" in text            # (d)

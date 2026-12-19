@@ -167,6 +167,10 @@ def deliver_case(ws: Path, case: Path, *, build: Mapping, report: str, floor: Ma
     q = json.loads(qp.read_text()) if qp.exists() else {}
     q[MARK_KEY] = {"made_by": "engineer", "build": delivered, "controls": list(build.get("controls") or []),
                    "report": report, "floor": dict(floor or {}), "numbers": dict(build.get("numbers") or {})}
+    gap = (build.get("numbers") or {}).get("gap_to_cad")
+    if gap:
+        # how far the wall sits from the CAD, mm (engineer/cad_gap), beside the checkMesh figures
+        q["gap_to_cad"] = dict(gap)
     qp.write_text(json.dumps(q, indent=1, default=str))
     native = case.parent / "native.json"
     pick = ((json.loads(native.read_text()) if native.exists() else {}).get("bodyfit") or {}).get("pick")

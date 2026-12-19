@@ -21,6 +21,7 @@ from typing import Any
 
 from meshpipeline.contracts.model_inference import ModelRoundResult, assistant_turn, effort_mark, tool_result_turn
 from meshpipeline.engineer import acceptance as ACC
+from meshpipeline.engineer import cad_gap as GAP
 from meshpipeline.engineer import catalog as CAT
 from meshpipeline.engineer import checker as CHK
 from meshpipeline.engineer import controls as CTL
@@ -1383,6 +1384,25 @@ class EngineerSession:
             v.update(cad_mm3=round(cad, 4), off_pct=round(100.0 * (float(v["mesh_mm3"]) - cad) / cad, 2),
                      meaning="the mesh's volume against the CAD part's (+ more, - less)")
 
+    def _gap_vs_cad(self, mesh: MeshFacts) -> None:
+        """How far the mesh's boundary sits from the CAD surface, in mm (engineer/cad_gap), put on the mesh's facts and
+        kept in its facts file: the volume says only how much more or less the mesh holds, never where or by how much
+        at one place (integration, 19 Dec: Opus never got the gap to the CAD)."""
+        try:
+            # the user's tolerance on the gap (a checklist line) is the bar; else a share of the element there
+            lines = (getattr(self, "t", None) or {}).get("lines") or []
+            gap = GAP.measure(self._ensure_scene(), mesh, ACC.gap_tolerance(lines))
+        except Exception:  # noqa: BLE001 - a number less; the build's other numbers stand
+            logger.info("engineer: no gap to the CAD measured", exc_info=True)
+            return
+        if not gap:
+            return
+        mesh.facts["gap_to_cad"] = gap
+        try:
+            GAP.keep(mesh.path, gap)
+        except OSError:
+            logger.info("engineer: the gap was not kept in the facts file", exc_info=True)
+
     def _numbers(self, mesh: MeshFacts) -> dict[str, Any]:
         """A built mesh's measured numbers as the record keeps them: count, kinds, order, sizes, quality, the worst
         elements with where they are, growth."""
@@ -1393,6 +1413,8 @@ class EngineerSession:
                 "parts": {k: {x: v.get(x) for x in ("median", "min", "max", "count")} for k, v in
                           (f.get("parts") or {}).items()},
                 "quality": f.get("quality"), "growth": f.get("growth"), "volume": f.get("volume"),
+                # how far the boundary sits from the CAD, mm: largest, 95th percentile, where (engineer/cad_gap)
+                **({"gap_to_cad": GAP.brief(f["gap_to_cad"])} if f.get("gap_to_cad") else {}),
                 "under_floor": bad.get("under_floor"), "floor": bad.get("floor"),
                 "worst_elements": [self._placed(r) for r in list(bad.get("worst") or [])[:5]],
                 **({"layer_groups": f["layer_groups"]} if f.get("layer_groups") else {}),
@@ -2121,6 +2143,7 @@ class EngineerSession:
         if res.ok and res.facts_path:
             mesh = MeshFacts(res.facts_path, res.arrays_path)
             self._volume_vs_cad(mesh.facts)
+            self._gap_vs_cad(mesh)
             measured = {ln["id"]: ACC.measure(ln, mesh, self.s["engine"]) for ln in self.t["lines"]}
             _pid, prev = self._mesh("delivered")
             if prev is not None:
@@ -2153,7 +2176,18 @@ class EngineerSession:
         numbers = rec.get("numbers") or {}
         worst = (numbers.get("worst_elements") or [None])[0]
         stuck = [k for k, v in self.t["stuck"].items() if v]
-        spots = PS.brief(self._candidates(bid)) if res.ok else []
+        candidates = self._candidates(bid) if res.ok else []
+        spots = PS.brief(candidates)
+        # A GAP TO THE CAD PAST ITS BAR is shown, not only listed: its worst spot's close-up comes with the build
+        pics: list[str] = []
+        gap_seen: dict[str, Any] = {}
+        gap_spot = next((c for c in candidates if c.get("kind") == PS.GAP_KIND), None)
+        if gap_spot is not None:
+            try:
+                pics, gap_seen = self._draw_views(bid, [gap_spot["id"]], f"{bid}_gap")
+            except Exception:  # noqa: BLE001 - the spot is listed; the engineer can ask for it
+                logger.info("engineer: the gap close-up was not drawn", exc_info=True)
+                pics, gap_seen = [], {}
         under = numbers.get("under_floor")
         local = {}
         if res.ok and spots and isinstance(under, int) and under > 0:
@@ -2165,7 +2199,10 @@ class EngineerSession:
                 "elements": res.elements, "not_carried_out": [x for x in res.applied if not x.get("done")],
                 "carried_out": [x.get("note") for x in res.applied if x.get("done")], "notes": res.notes,
                 "lines": lines, "under_floor": numbers.get("under_floor"), "worst_element": worst,
-                "growth": numbers.get("growth"), "volume": numbers.get("volume"), "product_check": final or "passes",
+                "growth": numbers.get("growth"), "volume": numbers.get("volume"),
+                **({"gap_to_cad": numbers["gap_to_cad"]} if numbers.get("gap_to_cad") else {}),
+                **({"gap_closeup": {"spot": gap_spot["id"], **gap_seen}} if pics and gap_spot else {}),
+                "product_check": final or "passes",
                 **({"joints": numbers["joints"]} if numbers.get("joints") else {}),
                 **({"not_kept": f"this rebuild is worse than {rec['not_kept']['kept']} on the mesh's own health ("
                                 + "; ".join(rec["not_kept"]["worse_on"]) + f"), so {rec['not_kept']['kept']} stays the "
@@ -2182,7 +2219,7 @@ class EngineerSession:
                 "next": "LOOK at it before deciding: look_views with the spots you want to see (ids above), the "
                         "places the user named, the places this part needs (holes, fillets, sharp edges, tips, "
                         "trailing edges, gaps) and a whole view or two; judge by eye - even rows, smooth grading, no "
-                        "long thin elements beside small ones"}, [], False
+                        "long thin elements beside small ones"}, pics, False
 
     def _nearer_plan(self, scores: dict[str, float], measured: dict[str, Any]) -> bool:
         """A rebuild that meets every line the best one meets (no worse anywhere) and comes nearer the user's asked
@@ -2721,6 +2758,7 @@ class EngineerSession:
         if res.ok and res.facts_path:
             mesh = MeshFacts(res.facts_path, res.arrays_path)
             self._volume_vs_cad(mesh.facts)
+            self._gap_vs_cad(mesh)
             rec["measured"] = {ln["id"]: ACC.measure(ln, mesh, route.name) for ln in self.t.get("lines") or []}
             rec["numbers"] = self._numbers(mesh)
             rec["final_check"] = self._final_misses(rec, mesh)

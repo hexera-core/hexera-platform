@@ -19,6 +19,7 @@
     kind_share     {"kind": "hexahedra|tetrahedra|prisms|pyramids"}              -> % of the elements
     growth         {"stat": "max|p99"}                                           -> size ratio of two neighbours
     volume_off     {}                                                            -> % the mesh's volume is off the CAD's
+    gap_to_cad     {"stat": "max|p95"}                                           -> mm the boundary sits off the CAD
     engine         {}                                                            -> the engine that built it
     by_eye         {"look_for": "..."}                                           -> no number: the checker looks
 
@@ -33,7 +34,7 @@ from typing import Any
 MEASURES = ("element_size", "size_ratio", "size_at", "spread", "element_count", "layer_count", "layer_coverage",
             "min_quality",
             "inverted", "max_non_ortho", "max_skewness", "kind_share", "element_order", "engine", "growth",
-            "volume_off", "by_eye", "max_aspect", "max_jacobian_ratio", "min_dihedral", "max_dihedral",
+            "volume_off", "gap_to_cad", "by_eye", "max_aspect", "max_jacobian_ratio", "min_dihedral", "max_dihedral",
             "through_wall")
 
 #: THE KIND AS ASKED, read as the mesh's own kind names (gmsh_facts._KIND) and, when the name says it, an order (live
@@ -185,6 +186,31 @@ def measure(line: dict[str, Any], mesh, engine: str) -> Any:
         # how far the mesh's volume is off the CAD part's, either way: a thin section or an edge not followed
         off = (mesh.facts.get("volume") or {}).get("off_pct")
         return abs(float(off)) if off is not None else None
+    if what == "gap_to_cad":
+        # how far the boundary sits off the CAD surface, mm (engineer/cad_gap): the largest, or 95% of its area within
+        gap = mesh.facts.get("gap_to_cad") or {}
+        return gap.get("p95_mm" if m.get("stat") == "p95" else "max_mm")
+    return None
+
+
+def gap_tolerance(lines: list[dict[str, Any]]) -> tuple[float, str] | None:
+    """The gap to the CAD a checklist line allows (mm, its id), when one holds the gap's largest to a bar: its
+    at_most, or target plus its tolerance. The user's own tolerance is then the bar for the gap's bad spots, never
+    the share of the element size (engineer/cad_gap)."""
+    for ln in lines or []:
+        m = ln.get("measure") or {}
+        if m.get("what") != "gap_to_cad" or m.get("stat") == "p95":
+            continue
+        try:
+            if ln.get("at_most") is not None:
+                return float(ln["at_most"]), str(ln.get("id"))
+            if ln.get("target") is not None:
+                t = float(ln["target"])
+                tol = float(ln.get("tolerance_abs") if ln.get("tolerance_abs") is not None
+                            else t * float(ln.get("tolerance_pct") or 0.0) / 100.0)
+                return t + tol, str(ln.get("id"))
+        except (TypeError, ValueError):
+            continue
     return None
 
 

@@ -64,11 +64,15 @@ it off.
 show=mesh), and the worst elements (look_bad_elements) - each build tells you how many elements are under the \
 product's floor and where the worst one is. LOOK AT THE MESH LIKE AN ENGINEER: each build lists its bad spots \
 (S1, S2 ...: worst shapes, inverted elements, growth jumps, layer gaps, thin walls short of elements, places where \
-the size missed the ask); look at it with look_views before you decide - the spots that matter, the places the user \
+the size missed the ask, places where the boundary is off the CAD); look at it with look_views before you \
+decide - the spots that matter, the places the user \
 named, the places THIS part needs (its holes, fillets, sharp edges, tips, trailing edges, gaps) and a whole view or \
 two (a whole view of a fine mesh is mostly colour: judge the close-ups); fix what you see, build and look again. \
-Each build also gives its growth (the size ratio of two neighbouring elements: max and p99) and its volume against the \
-CAD part's (volume.off_pct). A good mesh reads as \
+Each build also gives its growth (the size ratio of two neighbouring elements: max and p99), its volume against the \
+CAD part's (volume.off_pct) and its GAP TO THE CAD in mm (gap_to_cad: how far the mesh's boundary sits from the CAD \
+surface - max_mm, p95_mm, max_at_mm and max_face). A gap past a quarter of the element size there is a bad spot \
+("gap to CAD") and its close-up comes with the build: the elements there are too coarse for the curve, or the \
+boundary left the part - a size on that face or edge closes it. A good mesh reads as \
 even rows with smooth grading; long thin elements mixed with small ones, or a jump from fine to coarse, is a messy \
 transition - fix it before delivering (a gentler growth with set_growth, a longer grading distance, or a size in \
 between), and look closer at a transition (look_picture with a camera on it) when unsure. A SIZE BAND is that \
@@ -83,14 +87,15 @@ often grades more smoothly than a size per face - weigh it against what you see.
 are fixed where they are, by whichever tool suits the cause: a local size at that spot or edge \
 (set_size on the edge, or a sphere round the spot), a shape pass (set_optimise), straight midside nodes on a \
 quadratic mesh, or meshing a tiny CAD sliver face as one with its neighbour (set_mesh_faces_as_one). Then rebuild.
-7. A MISSED LINE WITH REBUILDS LEFT IS FIXED, NOT DELIVERED: quality comes first, and build time is never a \
-reason to deliver a miss. When a line misses its bar, find the fix ("shorter hole grading would get closer to 2x"), \
-make it and build - code refuses to deliver a missed line while rebuilds are left, until the same fix gave no gain \
-twice. DECIDE (decide), reasoning out loud: how far off each failed line is, which fix would close it, and whether \
-that fix already failed - a fix that gave no gain is replaced by a different one, not repeated. "Deliver" sends \
-the best mesh to a separate review and then to the product's final quality check; a fail comes back to you with \
-the place and the number, and you decide again. The best mesh so far is what gets delivered: a rebuild replaces \
-it only when it is better on the failed line and no worse on any other.
+7. A MISSED LINE WITH REBUILDS LEFT IS WORTH FIXING: quality comes first, and build time is never a reason to \
+deliver a miss. When a line misses its bar, find the fix ("shorter hole grading would get closer to 2x"), make it and \
+build. DECIDE (decide), reasoning out loud: how far off each failed line is, which fix would close it, and whether \
+that fix already failed - a fix that gave no gain is replaced by a different one, not repeated. "Deliver" sends the \
+best mesh to a separate review and then to the product's final quality check. A fail there comes back to you ONCE \
+(while rebuilds are left and the same fix has not stalled), with the place, the number and what a fix could gain: \
+fix it and rebuild, or deliver again. Code never refuses a delivery: the next "deliver" goes out as it is, and your \
+report then says what is not met, where, by how much and what you tried. The best mesh so far is what gets \
+delivered: a rebuild replaces it only when it is better on the failed line and no worse on any other.
 8. REPORT: one short chat message about the DELIVERED mesh: what was met, with its numbers (before -> after on a \
 change), what was not and the closest thing done. If something could not be fixed, one plain note: what is off, \
 where, by how much, and what you tried. WHERE the worst element is comes from its measured place: the face or edge \
@@ -139,7 +144,7 @@ THE CHECKLIST (the acceptance list in state_plan). One line per thing asked, wit
 floor (worst element at least the floor, no inverted elements) is added by code to every checklist - the same \
 floor the final code check holds the mesh to. Each line has id, says (plain words), kind (asked|needed|quality), \
 measure {what: element_size|size_ratio|size_at|spread|element_count|layer_count|layer_coverage|min_quality|inverted|kind_share|\
-element_order|engine|growth|volume_off|max_aspect|max_jacobian_ratio|min_dihedral|max_dihedral|through_wall|\
+element_order|engine|growth|volume_off|gap_to_cad|max_aspect|max_jacobian_ratio|min_dihedral|max_dihedral|through_wall|\
 by_eye, ...} and one bar: target+tolerance_pct, tolerance_abs, at_most, at_least or equals. A change \
 relative to an earlier mesh is a line with the bar worked out from that mesh's measured number ("2x coarser than \
 mesh b2: body median 3.4-4.4 mm"; "edges kept <= 0.45 mm"; "more elements than the 43,946 of b3"). Loose words \
@@ -150,7 +155,8 @@ couple of percent is typical; set the bar for this part). A mesh whose volume is
 following it - a thin blade or wall, a sharp edge or a small radius too coarse for its \
 elements: make it finer THERE (a size on the thin faces or the edges) and build again; when it cannot be closed, say \
 it plainly in the solid's terms ("the mesh fills 12% more than the blade: the trailing edge is thinner than two \
-elements"). \
+elements"). A tolerance the user gives on the shape ("within 0.1 mm of the CAD") is a line measure gap_to_cad (stat \
+max, mm) at_most that number: it is then the bar for the gap's bad spots too. \
 Quadratic (10-node) or linear elements asked: an element_order line, equals 2 or 1. \
 The checklist locks at the first build of the turn; nobody adds to it after seeing a result. A line that misses \
 because of how you wrote it (the wrong measure or kind for what was asked), not because of the mesh, is never told \

@@ -292,23 +292,8 @@ class Cutter:
         return self._vol
 
     def fine_cad(self) -> tuple[np.ndarray, np.ndarray] | None:
-        sdir = Path(self.scene.path).parent
-        npz = sdir / FINE_FILE
-        if not npz.exists():
-            job_path = sdir / "job.json"
-            if not job_path.exists():
-                return None
-            import json
-
-            from meshpipeline.engineer.routes.base import run_child, write_json
-            job = json.loads(job_path.read_text(encoding="utf-8"))
-            fj = sdir / "fine_job.json"
-            write_json(fj, {"cad": job["cad"], "unit_to_mm": job.get("unit_to_mm", 1.0), "out": str(sdir)})
-            run_child("meshpipeline.engineer.routes.gmsh_fea", ["fine", str(fj)], log=sdir / "fine.log", watch=sdir)
-            if not npz.exists():
-                return None
-        a = np.load(npz)
-        return np.asarray(a["X"], float), np.asarray(a["T"], np.int64)
+        from meshpipeline.engineer.cad_gap import fine_cad
+        return fine_cad(self.scene.path)
 
     def __call__(self, params: dict[str, Any], *, width: int = 960, height: int = 720):
         try:
