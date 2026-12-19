@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from meshpipeline.contracts.decision_record import OUTCOME_CLEAN, OUTCOME_CONCERNS, verdict
+from meshpipeline.contracts.decision_record import OUTCOME_CLEAN, OUTCOME_CONCERNS, OUTCOME_FAIL, verdict
 from meshpipeline.engines import verdict_limits as VL
 
 FLOW = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit", "snapgrid", "gmsh")
@@ -28,7 +28,8 @@ def test_a_cad_fitted_mesh_past_85_is_not_a_pass_and_says_why():
     assert row["measured"] == 86.6 and row["limit"] == 70.0
     assert row["said"].startswith("Worst face non-orthogonality: measured 86.6, limit at most 70 (462 faces past it)")
     assert "past 85 degrees" in row["said"]
-    assert verdict(got)[0] == OUTCOME_CONCERNS
+    # LAD-cfd-11 (amended 19 Dec): past 85 a flow mesh is solver-unsafe - the verdict fails it, never "concerns"
+    assert verdict(got)[0] == OUTCOME_FAIL
 
 
 def test_the_row_words_follow_the_number():
