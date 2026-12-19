@@ -39,7 +39,7 @@ def _render(live, text: str) -> dict:
 def test_an_fea_assembly_confirmation_is_a_short_card(live):
     out = _render(live, _declaration())
     assert out["bold"] == "✓ Confirmed: Helmet Model for FEA Simulation"
-    assert out["items"][:4] == ["FEA · solid mesh", "235 × 329 × 252 mm", "3 parts · bonded · 2 joints", "✓ Geometry clean"]
+    assert out["items"][:4] == ["FEA · solid mesh", "235 × 329 × 252 mm", "3 parts · bonded where they touch · 2 joints", "✓ Geometry clean"]
     assert "input_kind" not in out["text"] and "(Unsaved)" not in out["text"] and len(out["text"]) < 260
     assert_clean(live, "an FEA confirmation card")
 

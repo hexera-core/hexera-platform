@@ -267,6 +267,14 @@ def _replay(live, route, part):
                          timeout=60)
 
 
+def _said(text: str) -> str:
+    """The card's words with each engine's own name (what it builds, as the run box says it) taken out."""
+    from meshpipeline.contracts.display_names import MESH_ENGINE_BUILDS
+    for name in MESH_ENGINE_BUILDS.values():
+        text = text.replace(name, "")
+    return text
+
+
 def _in_order(steps):
     idx = [STEPS.index(s) if s in STEPS else -1 for s in steps]
     return -1 not in idx and idx == sorted(idx)
@@ -286,21 +294,25 @@ def test_a_route_runs_in_the_one_format(live, route):
     if ROUTES[route].get("attempt"):
         assert mid["heads"] and re.match(r"^Attempt \d of \d$", mid["heads"][-1]), (route, mid["heads"])
         assert mid["why"] and "·" in mid["why"][-1], (route, mid["why"])
-    # never a mesher's own words or an internal name on the card (the events carry the engines' ids)
-    assert not re.search(r"snappy|cfMesh|fTetWild|bodyfit|hex core|rung|LAD-|\.json|Traceback", mid["text"], re.I)
+    # never a mesher's own words or an internal name on the card (the events carry the engines' ids); the engine's own
+    # name as the run box says it (display_names.MESH_ENGINE_BUILDS, "Hex core (wall layers + cube core)") is the
+    # user's word for it, so it is taken out before the card is read for the rest
+    assert not re.search(r"snappy|cfMesh|fTetWild|bodyfit|hex core|rung|LAD-|\.json|Traceback", _said(mid["text"]), re.I)
 
     end = _replay(live, route, "end")
     _shot(live, f"{route}_done")
     assert end["sections"] == SECTIONS
     assert not re.search(r"snappy|cfMesh|fTetWild|bodyfit|gmsh|snapgrid|hex core|rung|LAD-|SICN|\.json|Traceback",
-                         end["text"], re.I), route
+                         _said(end["text"]), re.I), route
     assert end["bars"] == 0 and not end["captions"], (route, end["captions"])
     assert end["steps"] and _in_order(end["steps"]), (route, end["steps"])
     has_layers = "Boundary layers" in end["steps"]
     assert has_layers == ROUTES[route]["layers"] or (not ROUTES[route]["layers"] and route == "ecxml_thermal"
                                                       and has_layers), (route, end["steps"])
     # the same kinds of facts in every finished section
-    assert 2 <= len(end["engine"]) <= 4 and end["engine"][0].startswith(("CAD-fitted", "Cube mesh", "Tetrahedral")), end
+    # the engine row names it by what it builds (display_names.MESH_ENGINE_BUILDS: "CAD-fitted" is only an alias since 9 Dec)
+    from meshpipeline.contracts.display_names import MESH_ENGINE_BUILDS
+    assert 2 <= len(end["engine"]) <= 4 and end["engine"][0].startswith(tuple(MESH_ENGINE_BUILDS.values())), end
     assert end["engine"][1].startswith("Why: ") and not any("CAD check" in t for t in end["engine"]), end["engine"]
     assert end["cad"], route        # the CAD check's result, in its own row
     assert 2 <= len(end["design"]) <= 4, (route, end["design"])

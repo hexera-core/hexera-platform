@@ -246,7 +246,7 @@ def test_a_users_copy_gets_the_viewports_gradient_behind_it_and_an_older_picture
       return {{shot, big, old}};
     }})()""", timeout=60)
     copy_img, old_img = out["shot"]
-    assert copy_img["look"] and copy_img["src"] == "data:image/webp", out
+    assert copy_img["look"] and copy_img["src"] == "data:image/webp;", out
     assert "linear-gradient" in copy_img["bg"], out
     assert not old_img["look"] and old_img["bg"] == "none", out
     # enlarged, the same: the copy on the gradient, the older picture on nothing
