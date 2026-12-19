@@ -1715,6 +1715,14 @@ async def arm_for_press(session_id, owner_id: str, *, organization_id: str = "",
         await keep_asks_since_run(inbound, db, locked=locked, messages=messages, session_repo=session_repo, logger=log)
         users = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user")
         gate["approval"] = ap.rearm(approval, user_msg_count=users - 1)
+        # THE PRESS IS THE USER'S CONFIRMATION (18 Dec, Areen on dev): the engine confirmed for this plan stays confirmed
+        # for its press however long the first mesh and the talk about it took - a confirmed selection lapses an hour
+        # after it was confirmed, and Proceed on a change to mesh #1 was refused "no longer confirmed"
+        from meshpipeline.agents.intake import engine_selection as es
+        sel = gate.get("selection")
+        if isinstance(sel, dict) and sel.get("id") and sel.get("id") == approval.get("selection_id") \
+                and sel.get("state") == es.CONFIRMED:
+            gate["selection"] = {**sel, "expires_at": time.time() + es.CONFIRMED_TTL_S}
         await session_repo.set_intake_gate(db, session_id, gate)
         await db.commit()
     async with db_factory() as db:
