@@ -288,9 +288,8 @@ TIME_LAYERS = [False]
 
 
 def counts_only() -> bool:
-    """WALL-tmp35: whether the wrapped attempt is planned by counts alone (the progress watch, the old switch off)."""
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    return bool(WR.WATCHED[0]) and not TIME_LAYERS[0]
+    """WALL-tmp35: whether the wrapped attempt is planned by counts alone (the old switch off)."""
+    return not TIME_LAYERS[0]
 
 
 def layers_by_counts(wall_triangles: int, layers: int, *, ceiling: int, typed: bool = False,
@@ -529,15 +528,9 @@ def stage_kill_seconds(stop_s: float, run_left_s: float) -> float:
     """WALL-tmp21: when the wrap stage is killed - its stop plus what it still owes past it (the coarsest wrap's
     LAST_WRAP_S, a remesh and a gate at their floors) plus STAGE_KILL_GRACE_S, never past the run's own end
     (`run_left_s`, less STAGE_KILL_GRACE_S), never under the stop plus STAGE_KILL_GRACE_S."""
-    from meshpipeline.cad.alpha_wrap import stage as ST
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    if WR.WATCHED[0]:
-        # WATCH-1 (the owner, 5 Dec): no clock of the wrap's own ends the stage while it works - only the run's own
-        # end; a stuck stage is stopped by its output watch (runner._stage's stall guard)
-        return round(max(float(stop_s) + STAGE_KILL_GRACE_S, float(run_left_s)), 1)
-    owed = WR.LAST_WRAP_S + ST.REMESH_MIN_S + ST.GATE_MIN_S + STAGE_KILL_GRACE_S
-    floor = float(stop_s) + STAGE_KILL_GRACE_S
-    return round(max(floor, min(float(stop_s) + owed, float(run_left_s) - STAGE_KILL_GRACE_S)), 1)
+    # WATCH-1 (the owner, 5 Dec): no clock of the wrap's own ends the stage while it works - only the run's own
+    # end; a stuck stage is stopped by its output watch (runner._stage's stall guard)
+    return round(max(float(stop_s) + STAGE_KILL_GRACE_S, float(run_left_s)), 1)
 
 
 def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
@@ -613,15 +606,13 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     # the time left, so the same job gives the same plan on any load (joined tree 2, 5 Dec: 673.65 s and 677.7 s read
     # off the clock, two first wrap sizes, two walls); what this run really has is its safety stop only
     # WALL-tmp31: under the progress watch the wall's plan is the fixed one (WALL_PLAN_JOB_S), never this job's minutes
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    plan_b = WALL_PLAN_JOB_S if WR.WATCHED[0] else budget
+    plan_b = WALL_PLAN_JOB_S
     info["seconds"] = wall_plan_seconds(plan_b)
     info["stop_seconds"] = round(max(60.0, min(info["seconds"], attempt_end - time.monotonic())), 1)
     # for the check after mmgs's first pass and the wall's aim, inside the wrap stage (early_check, fit_triangles)
     wall_att, wall_cap = attempt_minutes(plan_b, info)
     info["attempt_min"], info["cap_min"] = round(wall_att, 3), wall_cap
-    if WR.WATCHED[0]:
-        info["plan_rule"], info["plan_job_s"] = RULE_WALL_PLAN, WALL_PLAN_JOB_S
+    info["plan_rule"], info["plan_job_s"] = RULE_WALL_PLAN, WALL_PLAN_JOB_S
     spec["wrap"] = info
     P.write_spec(ws, spec)
     import subprocess

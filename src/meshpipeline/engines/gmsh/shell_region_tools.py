@@ -5039,12 +5039,6 @@ def _limits_of(mesh: ShellMesh, which: np.ndarray) -> int:
     return out
 
 
-def _not_built(what: str):
-    def f(mesh, cad, args) -> ToolResult:
-        return ToolResult(False, mesh, note=f"{what} is not built yet; nothing changed")
-    return f
-
-
 _REGION = {"type": "Region | list[int]", "about": "the elements to redo (ids of the mesh passed in)"}
 REGION_TOOLS: dict[str, dict] = {
     "remesh_rows": {

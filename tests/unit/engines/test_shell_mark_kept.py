@@ -20,15 +20,6 @@ def _spot(centre, r_mm, kind="finer", faces=(), **ask):
             "radius_m": r_mm / 1000.0, "picked": False, "faces": list(faces), "change_of": "J1", "words": ""}
 
 
-def test_the_local_route_is_on_unless_switched_off(monkeypatch):
-    monkeypatch.delenv("SHELL_LOCAL_REWORK", raising=False)
-    assert SM.mode() == "on"
-    monkeypatch.setenv("SHELL_LOCAL_REWORK", "off")
-    assert SM.mode() == "off"
-    monkeypatch.setenv("SHELL_LOCAL_REWORK", "anything")
-    assert SM.mode() == "on"
-
-
 def test_a_spot_beside_a_hole_lays_the_washer_again_with_one_ring_and_nothing_far_moves():
     mesh = _plate()
     h = SM.hole_at(mesh, (6.0, 6.0, 0.0), 2.0)

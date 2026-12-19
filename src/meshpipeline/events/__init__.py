@@ -31,7 +31,6 @@ MESHED:     Final = "meshed"      # the mesher finished, with the cell count
 PLAN:       Final = "plan"        # the mesh the run will build: cells, wall layers, refinement
 MESH_STAGE: Final = "mesh_stage"  # what the running mesher is doing now, as it reports it
 NARRATE:    Final = "narrate"     # a step row or a commentary line, in plain words (contracts/narration)
-MESH_PARTIAL: Final = "mesh_partial"  # a boundary surface of the mesh-so-far exists: where it is, and of which phase
 REPAIR_PROGRESS: Final = "repair_progress"  # where the CAD repair is, in plain words (pipeline/repair_progress)
 RECEIPT:   Final = "receipt"     # what a stage did, as rows of measured fact - including what it refused
 VERDICT:    Final = "verdict"     # the reviewer's decision
@@ -41,7 +40,7 @@ EVENT_TYPES: Final[frozenset[str]] = frozenset({
     STAGE, ATTEMPT, NOTE, CHECK, ACTION, SEARCH, FILE,
     SCREENSHOT, MESHING, MESHED, VERDICT, CLOSING,
     REASONING, RATIONALE, TOOL_CALL, TOOL_RESULT, PLAN, MESH_STAGE, NARRATE, RECEIPT,
-    MESH_PARTIAL, REPAIR_PROGRESS,
+    REPAIR_PROGRESS,
 })
 
 #: Where a repair is, as `repair_progress` says it (CRS v5 beta spec "Contract").
@@ -270,23 +269,6 @@ def mesh_stage(stage_: str, key: str, label: str) -> UiEvent:
     from meshpipeline.trace.sanitizer import scrub_text
     return UiEvent(MESH_STAGE, stage_, {"key": scrub_text(str(key), limit=40),
                                         "label": scrub_text(str(label), limit=120)})
-
-
-def mesh_partial(stage_: str, phase: str, object_key: str) -> UiEvent:
-    """A boundary surface of the mesh-so-far has been stored: which phase it is a frame of, and
-    the object it is stored as.
-
-    A POINTER, never the payload. A decimated boundary of a 2M-cell mesh is megabytes; the durable
-    log is a replayed Redis list, and this codebase already refuses to put an image over 4 MB on
-    the stream at all (trace/policy). The browser asks the API for the bytes, which is also what
-    keeps a bucket URL - and therefore a bucket CORS rule - out of the page.
-
-    `object_key` is scrubbed and length-bounded like every other string, and the route that serves
-    it does not trust it: it matches it against what this job itself published.
-    """
-    from meshpipeline.trace.sanitizer import scrub_text
-    return UiEvent(MESH_PARTIAL, stage_, {"phase": scrub_text(str(phase), limit=40),
-                                          "object_key": scrub_text(str(object_key), limit=200)})
 
 
 def narrate(stage_: str, kind: str, text: str, n: int | None = None, of: int | None = None,

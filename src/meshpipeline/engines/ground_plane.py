@@ -36,19 +36,6 @@ def up_word(floor: tuple[int, str]) -> str:
     return ("+" if floor[1] == "min" else "-") + "xyz"[int(floor[0])]
 
 
-def manifest_floor(manifest: dict | None) -> tuple[int, str]:
-    """The floor face a built mesh's manifest records (the snappy renderer writes it); a manifest
-    from before the floor followed the up axis is +z up."""
-    rec = (manifest or {}).get("ground_floor") or {}
-    try:
-        ax, side = int(rec["axis"]), str(rec["side"])
-        if ax in (0, 1, 2) and side in ("min", "max"):
-            return ax, side
-    except (KeyError, TypeError, ValueError):
-        pass
-    return DEFAULT_FLOOR
-
-
 def to_up_frame(points, floor: tuple[int, str]):
     """Points (..., 3) in a frame whose +z is up for this floor: the up axis moved to z and, for a
     floor on the max side, turned over - so code that measures a body on a z-min floor measures
@@ -137,5 +124,5 @@ def manifest_is_grounded(manifest: dict | None) -> bool:
     return any(is_ground(n, r) for n, r in (m.get("patch_types") or {}).items())
 
 
-__all__ = ["DEFAULT_FLOOR", "FLOOR_RULE", "GROUND_PATCH", "GROUND_ROLE", "VERTICAL_AXIS", "body_walls", "floor_of", "from_up_frame", "ground_patch_name", "manifest_floor", "to_up_frame", "up_word",
+__all__ = ["DEFAULT_FLOOR", "FLOOR_RULE", "GROUND_PATCH", "GROUND_ROLE", "VERTICAL_AXIS", "body_walls", "floor_of", "from_up_frame", "ground_patch_name", "to_up_frame", "up_word",
            "ground_rule", "is_ground", "is_ground_word", "manifest_is_grounded"]

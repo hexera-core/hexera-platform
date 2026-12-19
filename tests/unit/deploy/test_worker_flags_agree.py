@@ -92,7 +92,7 @@ def test_an_app_deploy_without_fleet_fails_naming_each_differing_flag(tmp_path):
     assert out.returncode == 1
     assert "::error::SHELL_AI_FIX: this deploy states 'on', but the workers" in out.stdout
     assert "::error::PUBLIC_TRACE_MODE:" in out.stdout and "run 'raw'" in out.stdout
-    assert "FEA_LOCAL_REWORK" not in out.stdout
+    assert "CAD_REPAIR_ENABLED" not in out.stdout
     assert "Tick fleet to roll the workers onto these values." in out.stdout
 
 

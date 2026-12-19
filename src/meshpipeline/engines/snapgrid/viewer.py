@@ -138,19 +138,6 @@ def draw_origin(points: np.ndarray) -> np.ndarray:
     return (np.min(points, axis=0) + np.max(points, axis=0)) / 2.0
 
 
-def stored_origin(workspace) -> np.ndarray:
-    """The origin the viewer file was drawn relative to (zeros for a file written before it
-    was)."""
-    path = Path(workspace) / VIEWER_NAME
-    try:
-        with np.load(path, allow_pickle=False) as z:
-            if "origin" in z.files:
-                return np.asarray(z["origin"], dtype=np.float64).reshape(3)
-    except (OSError, ValueError):
-        pass
-    return np.zeros(3)
-
-
 def _quality_json(points, off, flat, owner, neighbour, surfaces) -> str:
     """The heatmap fields of the drawn surfaces as render/face_quality packs them for every
     engine (the same metrics, bars and hotspots), or "" when they cannot be measured - the

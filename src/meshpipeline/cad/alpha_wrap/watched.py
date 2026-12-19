@@ -69,12 +69,6 @@ def _newest_line(path: Path, start: int) -> tuple[str, int]:
     return (lines[-1].decode("utf-8", "replace").strip() if lines else ""), start + end + 1
 
 
-def on() -> bool:
-    """Whether the wall stage runs under the progress watch (wrap.WATCHED, False only for legacy clock tests)."""
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    return bool(WR.WATCHED[0])
-
-
 def _note(kind: str, quiet_s: float) -> None:
     if quiet_s > QUIET.get(kind, 0.0):
         QUIET[kind] = round(float(quiet_s), 1)
@@ -177,7 +171,7 @@ class Loop:
                  every: int = 1) -> None:
         from meshpipeline.engines import progress_watch as PW
         self.kind = kind
-        self.w = PW.Watch(kind, total=total, watched=what, plain=plain) if on() else None
+        self.w = PW.Watch(kind, total=total, watched=what, plain=plain)
         # a fast loop (the gate's moves) hands on only every `every`-th tick: the watch keeps a pace entry per count
         self.every = max(1, int(every))
         self._n = 0
@@ -224,4 +218,4 @@ class Loop:
 
 
 __all__ = ["QUIET", "REMESH_VERBOSITY", "RULE_BEYOND", "SAY_EVERY_S", "WRAP_COUNTER", "WRAP_STEINER", "Beyond", "Loop",
-           "on", "program_version", "run_child", "say", "wrap_kind"]
+           "program_version", "run_child", "say", "wrap_kind"]

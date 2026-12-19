@@ -200,9 +200,6 @@ class _Pub:
     async def anarrate(self, kind, text, n=None, of=None, unit="", op_id=""):
         self.events.append(("narrate", kind, text, n, of, unit))
 
-    async def amesh_partial(self, phase, object_key, op_id=""):
-        self.events.append(("partial", phase, object_key))
-
     async def ameshing(self, engine, budget_s, estimate, op_id=""):
         self.events.append(("meshing", engine, budget_s))
 

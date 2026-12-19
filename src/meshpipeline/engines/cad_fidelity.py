@@ -720,12 +720,6 @@ def _raster_points(A, along, across, foot, n_al, n_ac) -> np.ndarray:
     return A[tr] + s[:, None] * along[tr] + tt[:, None] * across[tr]
 
 
-def _raster_count(c: np.ndarray, h: float) -> tuple[np.ndarray, int]:
-    """Per triangle the points that put its drawing at most h/2 apart (LAD-cfd-tmp17), and the point total."""
-    _A, _al, _ac, _f, n_al, n_ac, total = _raster_rows(c, h)
-    return (n_ac + 1) * (n_al + 2) // 2 + n_al // 2 + n_ac + 1, total
-
-
 def wetted_skin(cad: Surface, cell: float):
     """Which points of the CAD the FAR FIELD WETS once gaps narrower than the mesh can carry flow
     through are closed: a function points (n,3) -> bool (n,), or None when it cannot be told. The

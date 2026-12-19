@@ -817,7 +817,6 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
         rec["seconds"] = round(time.monotonic() - t0, 2)
 
 
-
 def _fill_area(m: dict, patches: list[dict], area: np.ndarray, target, inner: np.ndarray | None,
                inner_size: np.ndarray | None, aim: float, limit_deg: float, threads: int, vol: np.ndarray,
                cc: np.ndarray, rec: dict, H: dict | None = None, tries: int | None = None):
@@ -1463,10 +1462,6 @@ def _wall_normals(P: np.ndarray, T: np.ndarray, nodes: np.ndarray) -> np.ndarray
         np.add.at(n, T[:, j], -fn)
     out = n[nodes]
     return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-30)
-
-
-def _polys_of(m: dict, faces: list[int], flip: list[bool]) -> list[np.ndarray]:
-    return [(_face(m, f)[::-1] if fl else _face(m, f)) for f, fl in zip(faces, flip, strict=False)]
 
 
 def _columns_near(m: dict, kind: np.ndarray, wf: np.ndarray, picked: np.ndarray, cc: np.ndarray,

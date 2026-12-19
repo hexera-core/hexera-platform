@@ -586,8 +586,7 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
     """THE WALL GATE: (V, F, record) after the undersize pass (when `target`, the size per point, is given) and the
     sliver pass; record["checks"]["passes"] is the verdict. `tol`: the most the surface may move (mm). `keep`: points
     the gate never moves, merges or flips round (LAD-cfd-tmp14: a grounded wall's flat cap and its contact with the
-    floor, which must stay exactly in the floor). `seconds`: the legacy clock only (the wall stage's clock tests,
-    WATCHED off). Under the progress watch (WATCH-1, the wall line; INT-tmp48, the internal line - one watch decides) no
+    floor, which must stay exactly in the floor). `seconds`: unread. Under the progress watch (WATCH-1, the wall line; INT-tmp48, the internal line - one watch decides) no
     clock ends the gate: its moves are bounded by counts and it is stopped only when the watch finds it stuck (then the
     wall is judged as it is, said: record["watch"], also record["stopped"]); with no `seconds` there is no clock at
     all."""
@@ -595,7 +594,7 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
     from meshpipeline.cad.alpha_wrap.mesh_ops import quality
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     t0 = time.monotonic()
-    loop = WA.Loop("the gate", every=256, plain=GATE_PLAIN) if WA.on() else None
+    loop = WA.Loop("the gate", every=256, plain=GATE_PLAIN)
     deadline = float("inf") if (loop is not None or seconds is None) else t0 + float(seconds)
     V0 = np.asarray(V, np.float64)
     F0 = np.asarray(F, np.int64)

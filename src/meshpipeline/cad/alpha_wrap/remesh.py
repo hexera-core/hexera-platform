@@ -23,7 +23,6 @@ smoothed away locally (the topology is never changed).
 from __future__ import annotations
 
 import shutil
-import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -94,11 +93,6 @@ class StepAside(RuntimeError):
         super().__init__(words)
         self.words = words
         self.record = record
-
-
-class ClockStop(RuntimeError):
-    """A step stopped by its time limit (a backstop), not by the file - only where a caller still passes one (the
-    external wrap stage); the hex core's own remesh is watched instead (RemeshStopped)."""
 
 
 class RemeshStopped(RuntimeError):
@@ -344,11 +338,6 @@ def _write_medit(path: Path, V: np.ndarray, F: np.ndarray, ref: np.ndarray) -> N
         fh.write("End\n")
 
 
-def _read_medit(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    V, F, _ref = _read_medit_refs(path)
-    return V, F
-
-
 def _read_medit_refs(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     tok = path.read_text().split()
     i = tok.index("Vertices")
@@ -419,27 +408,18 @@ def run_mmgs(cmd: list[str], workdir: Path, log_name: str, *, timeout: float | N
              then: str = "") -> int:
     """One re-mesher run in `workdir`, its output in `log_name`: its exit code. WATCH-1 (the owner, 5 Dec): under the
     progress watch no clock stops it - it runs with its passes printed (watched.REMESH_VERBOSITY: output only) until it
-    ends, or Stuck when the watch finds it stalled or crawling; otherwise (legacy) ClockStop at `timeout` (none
-    when it is left out: INT-tmp48's callers)."""
+    ends, or Stuck when the watch finds it stalled or crawling. `timeout` is unread."""
     from meshpipeline.cad.alpha_wrap import watched as WA
     workdir = Path(workdir)
-    if WA.on():
-        argv = list(cmd)
-        if "-v" in argv and argv.index("-v") + 1 < len(argv):
-            argv[argv.index("-v") + 1] = WA.REMESH_VERBOSITY
-        log = workdir / log_name
-        log.unlink(missing_ok=True)
-        got = WA.run_child(argv, "remesh", log_path=log, cwd=workdir)
-        if got.stopped:
-            raise Stuck(got.record.facts(then=then or "so the wall was made the next planned way") or {})
-        return int(got.returncode if got.returncode is not None else -1)
-    try:
-        r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True,
-                           timeout=None if timeout is None else max(60.0, float(timeout)), check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise ClockStop(f"the surface remesh did not finish within {float(timeout or 0) / 60:.0f} minutes") from exc
-    (workdir / log_name).write_text(r.stdout + r.stderr)
-    return int(r.returncode)
+    argv = list(cmd)
+    if "-v" in argv and argv.index("-v") + 1 < len(argv):
+        argv[argv.index("-v") + 1] = WA.REMESH_VERBOSITY
+    log = workdir / log_name
+    log.unlink(missing_ok=True)
+    got = WA.run_child(argv, "remesh", log_path=log, cwd=workdir)
+    if got.stopped:
+        raise Stuck(got.record.facts(then=then or "so the wall was made the next planned way") or {})
+    return int(got.returncode if got.returncode is not None else -1)
 
 
 def _mmgs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
@@ -454,8 +434,7 @@ def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, h
     """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference (a reference
     carries its patch in the hundreds, PATCH_REF, its Hausdorff group in the units). Returns (points, triangles, each
     output triangle's reference). WATCH-1 / INT-tmp48: mmgs runs under the progress watch (run_mmgs: its passes
-    printed are its tokens) and is stopped only on a stall or a crawl (Stuck); only on the legacy path (the watch off)
-    does a caller's `timeout` stop it (ClockStop)."""
+    printed are its tokens) and is stopped only on a stall or a crawl (Stuck)."""
     src, dst = workdir / "wall_in.mesh", workdir / "wall_out.mesh"
     _write_medit(src, V, F, ref)
     with open(workdir / "wall_in.sol", "w") as fh:
@@ -666,9 +645,8 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         first_n = int(len(G))
         over = first_n / max(count_est(sv), 1.0)
         sv2, hm2, s2, g2 = count_coarsen(sv, hm, count_est, float(allowed) / over)
-        from meshpipeline.cad.alpha_wrap import watched as WA
-        # the pass is always run: its own backstop is the re-mesh's stated time, never the time left (no clock read)
-        pass_s = float("inf") if WA.on() else float(timeout)
+        # the pass is always run, under the progress watch (no clock read)
+        pass_s = float("inf")
         cc2: dict = {"first_triangles": first_n, "scale": round(s2, 4), "main_cell_scale": round(g2, 4)}
         try:
             W, G, gref = run(sv2, [bounds[0] * g2, *bounds[1:]], hm2, pass_s)
@@ -696,16 +674,10 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         scaled = [bounds[0] * f, *bounds[1:]]
         # WALL-tmp21: the second pass has what is left of the re-mesh's time, not as much again (lab b001_002, 5 Dec:
         # two passes of 258 s against a 270 s share)
-        from meshpipeline.cad.alpha_wrap import watched as WA
         # WATCH-1: under the progress watch the coarser pass always runs (no time left is read)
-        # (INT-tmp48: no `timeout` given - no clock on the legacy path either)
-        left_s = (float("inf") if WA.on() or timeout is None
-                  else float(timeout) - (time.monotonic() - t0))
         try:
-            if left_s < SECOND_PASS_MIN_S:
-                raise ClockStop("the coarser pass did not finish within the re-mesh's time (too little of it was left)")
             sv2 = np.clip(sv * f, hmin, hm * f)
-            W, G, gref = run(sv2, scaled, hm * f, None if left_s == float("inf") and timeout is None else left_s)
+            W, G, gref = run(sv2, scaled, hm * f, None)
             sv_used, scale_used = sv2, f0 * f
         except RuntimeError as exc:
             # WALL-tmp6: the coarser second pass failed or ran out of its time - the first pass's sound wall is kept

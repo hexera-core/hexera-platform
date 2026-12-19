@@ -35,10 +35,7 @@ def report(stage: dict | None) -> None:
     sink = _SINK.get()
     if sink is None or not isinstance(stage, dict):
         return
-    # A pointer to a stored frame of the mesh-so-far (`partial_key`) is reportable on its own: the
-    # beacon can carry one before the mesher has written a stage line this side can label, and a
-    # frame nobody is told about is a frame nobody draws.
-    if not (stage.get("label") or stage.get("partial_key")):
+    if not stage.get("label"):
         return
     try:
         sink(stage)
@@ -81,7 +78,7 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
 
     # "key" is what was said last - the stage key and, for a step that carries its own line (`words`), that line -
     # and "stage" the stage key alone, which a heartbeat words
-    said: dict = {"key": None, "stage": None, "since": 0.0, "n": None, "partial": None, "again": False}
+    said: dict = {"key": None, "stage": None, "since": 0.0, "n": None, "again": False}
     count = [0]
     # every step said in this mesher run: one that comes round again (the hex core's cubes, checks, cubes) is said
     # as work moving on ("Filling the core with cubes again"), never as the same line twice
@@ -94,9 +91,6 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
 
     async def _narrate(kind: str, words: str, op_id: str, n=None, of=None, unit: str = "") -> None:
         await N.astep(publish, kind, words, n=n, of=of, unit=unit, op_id=op_id)
-
-    async def _publish_partial(phase: str, object_key: str, op_id: str) -> None:
-        await publish.amesh_partial(phase, object_key, op_id=op_id)
 
     pending: list = []
 
@@ -129,19 +123,8 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
                 _narrate(kind, N.still_words(words, time.monotonic() - said["since"]),
                          f"{op_prefix}:beat:{count[0]}"), loop))
             return
-        # A FRAME OF THE MESH-SO-FAR, said once per stored object and on its own identity. Read
-        # BEFORE the stage dedupe below: the beacon carries the pointer alongside whichever stage
-        # the mesher is on, and that stage is usually one already said - which would drop the
-        # pointer with it. No geometry travels here; see events.mesh_partial.
-        pkey = str(stage.get("partial_key") or "")
-        if pkey and pkey != said["partial"]:
-            said["partial"] = pkey
-            count[0] += 1
-            _quiet(asyncio.run_coroutine_threadsafe(
-                _publish_partial(str(stage.get("partial_stage") or ""), pkey,
-                                 f"{op_prefix}:partial:{count[0]}"), loop))
         if not (stage.get("key") or stage.get("label")):
-            return          # a pointer-only beacon says nothing about the stage; do not word one
+            return
         key = str(stage.get("key") or "")
         # A STEP WITH ITS OWN LINE (engines/mesher_stage.note's `words`: "First mesh done: 9,412 elements, 96% quads"):
         # said in place of the table's words when it passes the leak guard, and a new line is a new step even when

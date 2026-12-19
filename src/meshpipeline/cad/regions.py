@@ -166,7 +166,7 @@ def _rhino_regions(path: Path) -> CadRegions:
     return CadRegions()
 
 
-__all__ = ["CadRegions", "components_of", "regions_for_file", "regions_for_session", "regions_of"]
+__all__ = ["CadRegions", "components_of", "regions_for_file", "regions_of"]
 
 
 #: Keyed by (path, size, mtime) so a replaced upload is re-read rather than answered from a stale
@@ -174,22 +174,6 @@ __all__ = ["CadRegions", "components_of", "regions_for_file", "regions_for_sessi
 _CACHE: dict[tuple[str, int, int], CadRegions] = {}
 #: How many files the cache keeps (oldest dropped first): the API process is long-lived.
 _CACHE_KEPT = 256
-
-
-def regions_for_session(session_id: str, jobs_dir) -> CadRegions:
-    # The upload staged beside the session, when one is. The intake itself reads the session's
-    # file through regions_for_file(agents.intake.measured_choice.staged_upload(...)), which also
-    # fetches the stored upload back when nothing is staged here (the upload route deletes it).
-    from meshpipeline.contracts.intake_formats import format_for_suffix
-
-    root = Path(jobs_dir) / str(session_id or "")
-    if not root.is_dir():
-        return CadRegions()
-    staged = sorted(p for p in root.iterdir()
-                    if p.is_file() and format_for_suffix(p.suffix.lower()))
-    if not staged:
-        return CadRegions()
-    return regions_for_file(staged[0])
 
 
 def regions_for_file(path) -> CadRegions:

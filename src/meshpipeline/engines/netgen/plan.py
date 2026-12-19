@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from pathlib import Path
 
 import numpy as np
@@ -263,8 +262,3 @@ def requested_layers(ws: Path, engine_params: dict | None) -> int:
     return int(stated) if stated else DEFAULT_LAYERS
 
 
-def is_finite(x) -> bool:
-    try:
-        return math.isfinite(float(x))
-    except (TypeError, ValueError):
-        return False

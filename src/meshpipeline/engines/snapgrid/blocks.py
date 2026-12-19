@@ -488,20 +488,6 @@ SPLIT_CANDIDATES = 2
 CURVED_MARGIN = 0.0
 
 
-def _cuts_curved(geo: Geometry, glines, lo, hi, a: int, j: int) -> bool:
-    """Whether a wall at global line j on axis a, inside the block (lo, hi), would cut through a
-    curved part's box (with its margin)."""
-    if not len(geo.curved_lo):
-        return False
-    x = glines[a][j]
-    hit = (geo.curved_lo[:, a] < x) & (geo.curved_hi[:, a] > x)
-    for i in range(3):
-        if i == a:
-            continue
-        hit &= (geo.curved_hi[:, i] > glines[i][lo[i]]) & (geo.curved_lo[:, i] < glines[i][hi[i]])
-    return bool(hit.any())
-
-
 def relayout(layout: Layout, plan: G.GridPlan, H: float) -> Layout:
     """The blocks for another background size or plan (decomposed anew: block walls are lines of
     one background size's global grid)."""

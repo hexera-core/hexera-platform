@@ -27,27 +27,14 @@ def test_a_stalled_wrap_program_comes_back_stalled_with_the_watchs_words(tmp_pat
     # #38: the wrap program stopped by its watch (never a clock) comes back {"ok": False, "stalled": True}: in
     # wrap_inside a FINER wrap that does so keeps the coarser one already built; a first wrap is refused in these words
     from meshpipeline.cad.alpha_wrap import inside as IW
-    from meshpipeline.cad.alpha_wrap import words as W
     from meshpipeline.engines import progress_watch as PW
-    from meshpipeline.engines import watched_step as WS
     t = [0.0]
     w = PW.Watch("wrap", clock=lambda: t[0], plain="wrapping of the part")
     t[0] = 2 * PW.STAGE_KINDS["wrap"].window_s
     assert w.stuck() is not None
 
-    def stopped(args, kind, **kw):
-        assert kind == "wrap" and "timeout" not in kw
-        raise WS.StepStopped(args, w.record(stopped="process group"))
-    monkeypatch.setattr(WS, "run_captured", stopped)
     from meshpipeline.cad.alpha_wrap import watched as WA
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    monkeypatch.setattr(WR, "WATCHED", [False])        # the run_captured runner (the wall line's is below)
-    r = IW.run_inside_program(tmp_path / "s.stl", tmp_path / "s.xyz", tmp_path / "o.stl", 1.0, 0.1, exe="wrapper")
-    assert r["ok"] is False and r["stalled"] and r["watch"]["words"] == r["why"]
-    assert "given up" in r["why"] and "minutes" in r["why"]
-    assert W.inside_refused_words("stalled", words=r["why"]) == r["why"]
-    # joined3: the wall line's watched runner (WATCH-1, on by default) comes back stalled too, in the watch's words
-    monkeypatch.setattr(WR, "WATCHED", [True])
+    # the wall line's watched runner (WATCH-1) comes back stalled, in the watch's words
 
     class _Out:
         stopped, returncode = True, -15

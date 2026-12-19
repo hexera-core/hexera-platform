@@ -244,11 +244,4 @@ def _settle(ground, axes, lines, noses, ups, along, across, yaw) -> SetupWords:
                       conflicts=tuple(conflicts))
 
 
-def stated_flow_axes(text: str) -> set[str]:
-    """The signed flow directions the words state (a nose's or a "from" turned round): what the
-    picture model's flow_axis must be to count as the user's words."""
-    w = read_setup_words(text)
-    return {w.flow_axis} if w.flow_axis else set()
-
-
-__all__ = ["AXES", "SetupWords", "read_setup_words", "stated_flow_axes"]
+__all__ = ["AXES", "SetupWords", "read_setup_words"]

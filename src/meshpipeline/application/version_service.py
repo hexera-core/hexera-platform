@@ -253,12 +253,6 @@ class MemoryStore:
 _store: Store | None = None
 
 
-def set_store(store: Store | None) -> None:
-    """Tests and lab scripts swap the records' home; None goes back to Postgres."""
-    global _store
-    _store = store
-
-
 def store() -> Store:
     global _store
     if _store is None:
@@ -376,15 +370,6 @@ def value_words(key: str, value: Any) -> str:
     if "e" in text:
         text = f"{x:.4f}".rstrip("0").rstrip(".")
     return f"{text} {unit}".strip() if unit else text
-
-
-def bytes_words(n: int | None) -> str:
-    if not n:
-        return ""
-    for unit, size in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
-        if n >= size:
-            return f"{n / size:.3g} {unit}"
-    return f"{n} bytes"
 
 
 # ------------------------------------------------------------------------------------------------------------ numbers
@@ -1455,5 +1440,5 @@ async def flush_offers(session_id: str) -> list[tuple[str, dict]]:
 __all__ = ["FIELDS", "LINK_LIFE", "PROPOSALS", "ROLES", "VERSIONS", "Item", "MemoryStore", "NotFound", "SqlStore",
            "VersionError", "available_items", "bundle_link", "bundle_prefix", "count_words", "delete", "diff",
            "family_facts", "family_fix_briefs", "family_fix_started", "family_table", "family_targets", "finish_family", "flush_offers", "get_record", "get_version",
-           "list_versions", "make", "next_minor", "parse_number", "propose", "propose_family", "set_store", "shape",
+           "list_versions", "make", "next_minor", "parse_number", "propose", "propose_family", "shape",
            "start_family", "store", "study_ended", "value_words", "version_card"]

@@ -195,10 +195,6 @@ API_ENV_PAIRS=(
   # confirm before the intake asks about it. Off unless the environment says so: the check
   # spends worker time and a vision-model call per upload.
   "GEOMETRY_CHECK_ENABLED=${GEOMETRY_CHECK_ENABLED:-false}"
-  # Whether a mesh that is still running may publish a decimated frame of itself for the viewer.
-  # The API reads it to decide whether its partial route exists at all; the worker reads its own
-  # copy to decide whether to ask the mesher for frames. Off unless the environment says so.
-  "MESH_PROGRESSIVE_SNAPSHOT_ENABLED=${MESH_PROGRESSIVE_SNAPSHOT_ENABLED:-false}"
   # Carried so the API's own view of the environment matches the mesher's. It gates no route here
   # - it is the mesher that sizes a run - but an environment whose halves disagree is the thing
   # the frame switch's documentation warns about.
@@ -313,11 +309,6 @@ fi
   || API_ENV_PAIRS+=("CAD_REPAIR_STANDALONE_JOBS=${CAD_REPAIR_STANDALONE_JOBS}")
 [ -z "${CAD_REPAIR_INVESTIGATION_TRACE:-}" ] \
   || API_ENV_PAIRS+=("CAD_REPAIR_INVESTIGATION_TRACE=${CAD_REPAIR_INVESTIGATION_TRACE}")
-# The FEA local change (VER-mark24), only when stated: the worker makes it; the API's reply to a change request says
-# "the rest stays as it is" only when it is on and the change will be made there.
-[ -z "${FEA_LOCAL_REWORK:-}" ] || API_ENV_PAIRS+=("FEA_LOCAL_REWORK=${FEA_LOCAL_REWORK}")
-# ...and the shell local change (VER-shmark3/4), for a reply that may promise the rest only when it is used.
-[ -z "${SHELL_LOCAL_REWORK:-}" ] || API_ENV_PAIRS+=("SHELL_LOCAL_REWORK=${SHELL_LOCAL_REWORK}")
 # What the live page may show (D21). The API projects the trace it serves, so it is given both switches.
 [ -z "${PUBLIC_TRACE_MODE:-}" ] || API_ENV_PAIRS+=("PUBLIC_TRACE_MODE=${PUBLIC_TRACE_MODE}")
 [ -z "${ALLOW_PUBLIC_RAW_TRACE:-}" ] || API_ENV_PAIRS+=("ALLOW_PUBLIC_RAW_TRACE=${ALLOW_PUBLIC_RAW_TRACE}")
@@ -369,8 +360,6 @@ OPT_IN_DROPPABLE=()
 [ -n "${CAD_REPAIR_MESH_HANDBACK:-}" ] || OPT_IN_DROPPABLE+=(CAD_REPAIR_MESH_HANDBACK)
 [ -n "${CAD_REPAIR_STANDALONE_JOBS:-}" ] || OPT_IN_DROPPABLE+=(CAD_REPAIR_STANDALONE_JOBS)
 [ -n "${CAD_REPAIR_INVESTIGATION_TRACE:-}" ] || OPT_IN_DROPPABLE+=(CAD_REPAIR_INVESTIGATION_TRACE)
-[ -n "${FEA_LOCAL_REWORK:-}" ] || OPT_IN_DROPPABLE+=(FEA_LOCAL_REWORK)
-[ -n "${SHELL_LOCAL_REWORK:-}" ] || OPT_IN_DROPPABLE+=(SHELL_LOCAL_REWORK)
 [ -n "${PUBLIC_TRACE_MODE:-}" ] || OPT_IN_DROPPABLE+=(PUBLIC_TRACE_MODE)
 [ -n "${ALLOW_PUBLIC_RAW_TRACE:-}" ] || OPT_IN_DROPPABLE+=(ALLOW_PUBLIC_RAW_TRACE)
 # an AI model setting no longer stated goes back to the shipped route

@@ -62,10 +62,6 @@ def set_run_log_store(store: RunLogStore | None) -> None:
     _store = store
 
 
-def run_log_store() -> RunLogStore | None:
-    return _store
-
-
 # --------------------------------------------------------------------------- values
 
 
@@ -374,5 +370,5 @@ def summary(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 
 __all__ = ["CRS_SKIP", "SOURCES", "CrsRelay", "RunLogStore", "bound", "current_job", "entry", "exception_fields", "flush",
-           "mesh_ended", "mesh_launched", "read", "record", "record_many", "run_log_store", "set_run_log_store",
+           "mesh_ended", "mesh_launched", "read", "record", "record_many", "set_run_log_store",
            "summary"]

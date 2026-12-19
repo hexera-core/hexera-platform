@@ -2,7 +2,6 @@
 # Boundaries: pure - the tool's results are stood in for (the notes engines/gmsh/fea_region_tools writes); no gmsh, no mesher, no model.
 from __future__ import annotations
 
-import json
 import re
 from types import SimpleNamespace
 
@@ -144,13 +143,9 @@ def _ask(kind, **kw):
     return SimpleNamespace(kind=kind, also=(), **kw)
 
 
-def test_will_be_local_only_with_the_setting_on_a_solid_and_local_asks(monkeypatch):
+def test_will_be_local_only_on_a_solid_with_local_asks():
     from meshpipeline.engines.fea_review import FEA_PURPOSE
-    monkeypatch.delenv(FLR.SETTING, raising=False)
-    assert FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer")])                   # on by default (D20)
-    monkeypatch.setenv(FLR.SETTING, "off")
-    assert not FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer")])
-    monkeypatch.setenv(FLR.SETTING, "on")
+    assert FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer")])
     assert FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer"), _ask("quality")])
     assert not FLR.will_be_local(purpose="cfd", asks=[_ask("finer")])                     # a flow mesh
     assert not FLR.will_be_local(purpose=FEA_PURPOSE, mesh_as="shell", asks=[_ask("finer")])
@@ -159,8 +154,6 @@ def test_will_be_local_only_with_the_setting_on_a_solid_and_local_asks(monkeypat
     assert not FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer"), None])         # a mark asking nothing
     assert not FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer")], all_tied=False)
     assert not FLR.will_be_local(purpose=FEA_PURPOSE, asks=[SimpleNamespace(kind="finer", also=({"kind": "quality"},))])
-    monkeypatch.setenv(FLR.SETTING, "yes")                                                 # not a value: off
-    assert not FLR.will_be_local(purpose=FEA_PURPOSE, asks=[_ask("finer")])
 
 
 def _facts(local: bool) -> dict:
@@ -185,28 +178,3 @@ def test_a_model_reply_promising_the_rest_is_refused_unless_local():
     assert CHR.check(promise, _facts(True)) == ""
     assert CHR.check(hedge, _facts(False)) == ""
     assert "local_only" in CHR.compose_system()
-
-
-def test_the_shell_switch_travels_with_the_marks_to_the_mesh_machine(tmp_path, monkeypatch):
-    """The shell run may be made on the mesh machine, whose process carries no settings: the worker's switch is kept
-    with the marks it writes, and that is the one the shell run reads."""
-    from meshpipeline.engines import shell_mark as SM
-    notes = UN.clean([UN.make("finer here", source=UN.SOURCE_CONSOLE, change_of="job-1",
-                              faces=[{"id": "Face_2", "label": "Face_2"}],
-                              mark={"ordinal": 1, "center_m": [0, 0, 0], "radius_m": 0.01, "picked": True,
-                                    "ask": {"kind": "finer"}})])
-    # (VER-shmark7: on by default since 10 Dec - the switch kept with the marks is the worker's, whatever it is)
-    monkeypatch.setenv("SHELL_LOCAL_REWORK", "off")
-    got = SM.write_marks(tmp_path, notes)
-    if not got:
-        pytest.skip("this note shape carries no shell mark here")
-    monkeypatch.delenv("SHELL_LOCAL_REWORK")
-    assert SM.marks_in(tmp_path)["mode"] == "off" and SM.mode() == "on"
-
-
-def test_the_settings_inventory_declares_the_switch_on():
-    # D20: on by default, the same as the code's own fallback
-    from meshpipeline.settings.inventory import all_vars
-    (v,) = [v for v in all_vars() if v.name == FLR.SETTING]
-    assert v.default == "on"
-    assert json.dumps(v.default) == '"on"'

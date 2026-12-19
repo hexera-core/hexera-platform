@@ -295,12 +295,6 @@ def domain_from_strategy(body_bbox, L: float, strategy: dict | None = None,
                          reference_length_m=ref_m, up_axis=req.get("up_axis"))
 
 
-def _render_object_refinements(features: list, *, cell_floor: float = 0.0) -> str:
-    """objectRefinements blocks; no region cuts finer than `cell_floor` (the passage ceiling)."""
-    blocks = _object_refinement_blocks(features, cell_floor=cell_floor)
-    return "objectRefinements\n{\n" + "\n".join(blocks) + "\n}\n" if blocks else ""
-
-
 def _object_refinement_blocks(features: list, *, cell_floor: float = 0.0) -> list[str]:
     def _v(p) -> str:
         return f"({float(p[0]):.6g} {float(p[1]):.6g} {float(p[2]):.6g})"

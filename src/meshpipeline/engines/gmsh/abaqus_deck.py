@@ -155,15 +155,6 @@ def non_tet(mesh) -> bool:
     return getattr(mesh, "element_nodes", None) is not None
 
 
-def node_counts(mesh) -> np.ndarray:
-    """(E,) the node count of every element (KINDS names its kind)."""
-    en = getattr(mesh, "element_nodes", None)
-    if en is not None:
-        return np.asarray(en, dtype=np.int64)
-    el = np.asarray(mesh.elements)
-    return np.full(len(el), el.shape[1], dtype=np.int64)
-
-
 def deck_order(element_volume: np.ndarray, element_nodes: np.ndarray | None) -> np.ndarray:
     """THE ELEMENT NUMBERING every file shares: grouped by solid (stable), and within a solid by kind (KINDS order),
     so each solid, and each kind in it, is one run of numbers. Tetrahedra only: by solid alone, as always."""

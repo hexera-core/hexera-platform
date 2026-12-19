@@ -80,9 +80,8 @@ def test_a_child_that_keeps_printing_progress_runs_past_its_window_and_a_silent_
     assert WA.QUIET.get("wrap_fine", 0.0) >= 1.0
 
 
-def test_an_in_process_loop_is_judged_before_its_tick_and_is_off_when_not_watched(monkeypatch):
+def test_an_in_process_loop_is_judged_before_its_tick():
     from meshpipeline.cad.alpha_wrap import watched as WA
-    from meshpipeline.cad.alpha_wrap import wrap as WR
     from meshpipeline.engines import progress_watch as PW
     now = [0.0]
     loop = WA.Loop("the gate")
@@ -93,9 +92,6 @@ def test_an_in_process_loop_is_judged_before_its_tick_and_is_off_when_not_watche
     assert loop.tick()                # the round since took 25 s, past the 10 s window: stuck
     f = loop.facts(then="so the wall was judged as it was")
     assert f["verdict"] == "stalled" and "clean-up of the wall made no progress" in f["words"]
-    monkeypatch.setattr(WR, "WATCHED", [False])
-    off = WA.Loop("the gate")
-    assert off.w is None and not off.tick() and off.facts("x") is None
 
 
 def test_the_gate_reads_no_clock_under_the_watch(monkeypatch):
@@ -123,7 +119,6 @@ def test_the_gate_reads_no_clock_under_the_watch(monkeypatch):
 
 def test_the_remesher_runs_with_its_passes_printed_and_a_stuck_one_fails_alone(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import remesh as RM
-    from meshpipeline.cad.alpha_wrap import wrap as WR
     _short(monkeypatch, "remesh", 1.5)
     ok = _exe(tmp_path, "mm", ['echo "args $*"'])
     assert RM.run_mmgs([ok, "-in", "a", "-v", "1"], tmp_path, "m.log", timeout=-5.0) == 0
@@ -132,9 +127,6 @@ def test_the_remesher_runs_with_its_passes_printed_and_a_stuck_one_fails_alone(t
     with pytest.raises(RM.Stuck) as ei:
         RM.run_mmgs([hang, "-v", "1"], tmp_path, "h.log", timeout=1e9)
     assert ei.value.watch["verdict"] == "stalled" and "re-meshing of the wall" in str(ei.value)
-    monkeypatch.setattr(WR, "WATCHED", [False])
-    with pytest.raises(RM.ClockStop):
-        RM.run_mmgs([hang, "-v", "1"], tmp_path, "h2.log", timeout=0.5)
 
 
 def test_every_watch_stop_of_the_wall_is_said_once_in_order():
@@ -154,7 +146,6 @@ def test_every_watch_stop_of_the_wall_is_said_once_in_order():
 def test_the_retry_one_size_coarser_is_decided_by_the_plan_not_the_clock(tmp_path, monkeypatch):
     """WATCH-1: with the run's own end already passed on the clock, the retry still runs (joined tree 3: the cube line
     took the retry's clock stop out on every path, the legacy one too)."""
-    from meshpipeline.cad.alpha_wrap import wrap as WR
     from meshpipeline.engines.bodyfit import wrapped_run as WRP
     calls: list = []
 
@@ -168,11 +159,7 @@ def test_the_retry_one_size_coarser_is_decided_by_the_plan_not_the_clock(tmp_pat
     record: dict = {}
     WRP.run(tmp_path, {"wrap": {}}, record, deadline=time.monotonic() - 60.0, **args)
     assert len(calls) == 2 and calls[1]["alpha_min_mm"] == pytest.approx(WRP.RETRY_ALPHA_FACTOR * 2.0)
-    monkeypatch.setattr(WR, "WATCHED", [False])
-    calls.clear()
-    record = {}
-    WRP.run(tmp_path, {"wrap": {}}, record, deadline=time.monotonic() - 60.0, **args)
-    assert len(calls) == 2 and record["wrap"]["retry_coarser"]["tried"]
+    assert record["wrap"]["retry_coarser"]["tried"]
 
 
 def _box_and_speck(gmsh):

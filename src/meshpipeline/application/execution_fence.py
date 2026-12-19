@@ -134,14 +134,6 @@ async def reverify_and_heal_fence(own: ExecutionOwnership, *, what: str = "publi
                    own.job_id, own.execution_generation)
 
 
-async def remaining_pipeline_time(*, now: float | None = None) -> float:
-    own = _OWNERSHIP.get()
-    if own is None or own.pipeline_deadline_at is None:
-        return float("inf")
-    import time as _time
-    return own.pipeline_deadline_at.timestamp() - (_time.time() if now is None else now)
-
-
 async def _check(own: ExecutionOwnership, *, session_factory=None, _repo=LeaseRepository()) -> bool:
     if session_factory is None:
         session_factory = _SESSIONS.get()
@@ -163,7 +155,7 @@ async def _check(own: ExecutionOwnership, *, session_factory=None, _repo=LeaseRe
 
 
 __all__ = ["StaleWorkerFenced", "assert_current_owner", "is_current_owner", "current_ownership",
-           "execution_ownership", "lock_ownership_for_commit", "remaining_pipeline_time",
+           "execution_ownership", "lock_ownership_for_commit",
            "reverify_and_heal_fence"]
 
 

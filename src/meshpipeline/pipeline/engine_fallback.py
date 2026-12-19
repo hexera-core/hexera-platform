@@ -757,8 +757,6 @@ def gate_distance(gate: str, quality: Mapping | None, facts: Mapping | None) -> 
     return None
 
 
-
-
 def _map(v: object) -> Mapping:
     return v if isinstance(v, Mapping) else {}
 
@@ -1546,14 +1544,6 @@ def run_clock_spent(state: Mapping, *, now: float | None = None) -> bool:
         return False
 
 
-def rung_seconds(engine: str) -> float:
-    """What one attempt on this engine needs: its own native run cap. A switch with less left
-    would buy a run that cannot finish."""
-    from meshpipeline.engines.registry import get_spec
-    rp = get_spec(engine).run_policy
-    return float(rp.run_timeout()) if rp is not None else 0.0
-
-
 def _measures_its_input(engine: str) -> bool:
     """An engine whose input contract MEASURES the geometry (a self-intersection or thinness
     floor) is admitted by node_geometry_admission, which runs once, before the first build. A
@@ -2222,7 +2212,6 @@ __all__ = ["ENGINE", "FIXABLE", "NEVER", "REQ_PRISM_LAYERS", "REQ_WAKE", "REVIEW
            "measured_ranking", "mesher_started", "moves_on_from_broken_mesh", "broken_cells",
            "seed_measured_order", "PASSAGES_MEASURED", "PASSAGES_STAGED", "another_engine_takes_over", "covers_case",
            "held_back_by_passages", "passages_of", "with_staged_passages",
-           "node_engine_fallback", "offer", "refused_by_design", "region_way_offer", "remaining_seconds",
-           "rung_seconds", "run_clock_spent", "stop_way_offer", "switch_note", "takers_by_form", "tried_engines",
+           "node_engine_fallback", "offer", "refused_by_design", "region_way_offer", "remaining_seconds", "run_clock_spent", "stop_way_offer", "switch_note", "takers_by_form", "tried_engines",
            "with_attempt",
            "with_switch"]
