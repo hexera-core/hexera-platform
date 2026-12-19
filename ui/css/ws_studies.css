@@ -1,6 +1,6 @@
-/* Responsibility: The study screens (package 08): the cards in the chat ("Start a study?", the swarm card of each
-   round, the end card), the study panel in the facts column, the Study window, and the grey line under the composer
-   while a Proceed waits. The version and family cards share the card look defined here.
+/* Responsibility: The study screens (package 08): the cards in the chat (the swarm card of each round, the end card),
+   the study panel in the facts column and the Study window. What waits for the user's Proceed is the one live card
+   (ws_chat.css).
    Boundaries: values from tokens.css and the refit glass only; no new colour. Status colour only on the status word and
    the bar. Loaded by ui/js/workspace/studies/index.js (and versions/index.js) through css(). */
 
@@ -52,18 +52,13 @@
 .ws-table tr:last-child td{border-bottom:0}
 .ws-table th:first-child,.ws-table td:first-child{color:var(--text-muted)}
 
-/* the one Proceed: the site's polished stone button */
-.ws-proceed{height:30px;padding:0 16px;border:0;border-radius:var(--r-md);cursor:pointer;
-  background:var(--rf-stone,var(--primary));color:var(--rf-stone-ink,var(--primary-ink));font:500 var(--fs-md)/1 var(--sans);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 6px 16px -8px rgba(0,0,0,.7);transition:transform .12s ease-out}
-.ws-proceed:hover:not(:disabled){transform:translateY(-1px)}
-.ws-proceed:disabled{opacity:.5;cursor:default}
-.ws-proceed:focus-visible,.ws-link:focus-visible,.ws-sw-main:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.ws-link:focus-visible,.ws-sw-main:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
 /* a quiet text button: "Show the study", a build number */
 .ws-link{padding:0;border:0;background:none;color:var(--text-muted);font:inherit;cursor:pointer;
   text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}
 .ws-link:hover{color:var(--text);text-decoration-color:var(--accent-line)}
+
 
 /* ============================== the swarm card of a round ============================== */
 .ws-swarm-card .sv-card-h{padding-bottom:5px}
@@ -151,7 +146,7 @@
 
 @media (prefers-reduced-motion:reduce){
   .sv-card,.ws-sw-steps{animation:none}
-  .ws-fold,.ws-proceed{transition:none}
+  .ws-fold{transition:none}
   .ws-sw-bar i.now{animation:none;opacity:.85}
   .ws-skel{animation:none}
 }
@@ -159,7 +154,7 @@
 /* ============================== in the chat: 02's card shape (package 10, round 1) ============================== */
 /* The chat's cards share one shape (status/chat_look_vertical.md, chat_ref_2/4; ws_chat.css .wsx-card): full width,
    6 px radius, a hairline, 10/12 px padding, a 13 px title, 12 px label/value rows on a 76 px label column, small
-   quiet buttons at the foot. Here the study, swarm, end, version and family cards take it, in the chat (#cc) only;
+   quiet buttons at the foot. Here the swarm and end cards take it, in the chat (#cc) only;
    the Study window and the study panel keep their own. Markup is unchanged. */
 #cc .im-card.ws-card:has(>.sv-card){width:100%;max-width:none;box-sizing:border-box;padding:10px 12px;border:0;
   border-radius:var(--r-md);background:var(--surface-1);box-shadow:inset 0 0 0 1px var(--border);overflow:hidden}
@@ -176,8 +171,6 @@
 #cc .ws-table{font-size:var(--fs-sm)}
 #cc .ws-table th,#cc .ws-table td{padding:3px 12px 3px 0}
 #cc .sv-card-foot,#cc .ws-end-card .sv-card-foot{justify-content:flex-end;align-items:center;gap:6px;margin-top:6px;padding:0}
-#cc .ws-proceed{height:auto;padding:4px 9px;border-radius:var(--radius);font:500 11.5px/1.4 var(--sans);box-shadow:none}
-#cc .ws-proceed:hover:not(:disabled){transform:none;box-shadow:inset 0 0 0 1px var(--border-strong)}
 #cc .sv-card-foot .ws-link{padding:4px 9px;border-radius:var(--radius);background:var(--surface-raised);color:var(--text);
   font:500 11.5px/1.4 var(--sans);text-decoration:none;transition:background-color .15s ease-out}
 #cc .sv-card-foot .ws-link:hover{background:var(--hover);box-shadow:inset 0 0 0 1px var(--border-strong)}

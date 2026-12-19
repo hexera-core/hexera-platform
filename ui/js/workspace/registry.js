@@ -170,7 +170,7 @@ export function onContext(fn) { _contextFns.add(fn); return () => _contextFns.de
 
 /* ------------------------------------------------------------------ the chat */
 
-let _chat = null;          // {send(text, {context}), press(context), turnRunning(), stopTurn(), controlsHost()} from composer.js
+let _chat = null;          // {send(text, {context}), press(context, tell), repair(choice), turnRunning(), stopTurn(), controlsHost()} from composer.js
 const _sendQueue = [];
 const _turnFns = new Set();
 const _intercepts = [];
@@ -186,8 +186,13 @@ export const chat = {
   /** fn("idle" | "running") on each change of the talk turn. */
   onTurnState(fn) { _turnFns.add(fn); return () => _turnFns.delete(fn); },
   /** The press of a card's Proceed: the only thing that starts anything. context: {study} | {version} | {}. Resolves to
-   *  whether it started (false: the chat says why, and the card can be pressed again). */
-  press(context) { return _chat && _chat.press ? _chat.press(context || {}) : Promise.resolve(false); },
+   *  whether it started (false: `tell(line)` says why - the chat when not given - and the card can be pressed again). */
+  press(context, tell) { return _chat && _chat.press ? _chat.press(context || {}, tell) : Promise.resolve(false); },
+  /** The live card's repair choice ("direct" | "repair"), saved at once; a press waits for it. Resolves to "" when
+   *  saved, else the one plain line that says why not. */
+  repair(choice) { return _chat && _chat.repair ? _chat.repair(choice) : Promise.resolve("That did not save. Pick again."); },
+  /** What the slot above the chat box shows now: {card, part_reading} as the composer last had them. */
+  card() { return _chat && _chat.card ? _chat.card() : { card: null, part_reading: null }; },
   stopTurn() { return _chat ? _chat.stopTurn() : Promise.resolve(null); },
   /** fn(text) -> true when it handled a typed message (then nothing is sent). */
   interceptSend(fn) { _intercepts.push(fn); return () => { const i = _intercepts.indexOf(fn); if (i >= 0) _intercepts.splice(i, 1); }; },

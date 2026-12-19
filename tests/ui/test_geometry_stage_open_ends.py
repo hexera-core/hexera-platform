@@ -230,6 +230,8 @@ def test_a_real_click_on_the_canvas_into_the_hole_snaps_through_the_camera(live)
     sid = "open-click"
     tris = _tube(R_OUT, R_IN)
     _open(live, sid, _skin(tris), _check(holes=_holes(tris)))
+    live.evaluate("document.getElementById('wb-toggle').click()")      # (the view runs under the chat: folded, its middle is in sight)
+    live.settle(0.4)
     ox, oy, oz = ORIGIN
     # a click with nothing armed adds nothing - and marks the camera the user's, so the stage no
     # longer re-frames the part on its own

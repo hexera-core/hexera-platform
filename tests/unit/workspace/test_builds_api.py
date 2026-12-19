@@ -132,3 +132,107 @@ def test_the_list_answers_fast_for_a_part_with_100_builds(client, fake_ledger):
     got = client.get(f"/api/v1/parts/{SID}/builds")
     assert got.status_code == 200 and len(got.json()["builds"]) == 100
     assert time.perf_counter() - t0 < 0.3
+
+
+# ------------------------------------------------------------------------------------- one mesh's spreads (Plot view)
+class _Store:
+    """The object store as the spreads read it: what was put is there, and every read is counted."""
+
+    def __init__(self):
+        self.held: dict[str, bytes] = {}
+        self.reads: list[str] = []
+
+    def exists(self, *, object_key):
+        return object_key in self.held
+
+    def get_bytes(self, *, object_key):
+        self.reads.append(object_key)
+        return self.held[object_key]
+
+    def upload_file(self, *, local_path, object_key, content_type):
+        self.held[object_key] = local_path.read_bytes()
+
+
+@pytest.fixture
+def stored(monkeypatch):
+    """A store, and job -> surface for the payloads it stands for."""
+    from meshpipeline.contracts import object_storage as OS
+    from meshpipeline.render import grid_payload as GP
+    store, surfaces, opened = _Store(), {}, []
+
+    async def payload(job_id, db=None):
+        opened.append(job_id)
+        return {"surface": surfaces[job_id]} if job_id in surfaces else None
+    monkeypatch.setattr(OS, "get_object_store", lambda: store)
+    monkeypatch.setattr(GP, "viewer_payload", payload)
+    return store, surfaces, opened
+
+
+def _measured():
+    from meshpipeline.render import plot_spreads as PS
+    qf: dict = {"metrics": {"scaled_jacobian": {"limit": 0.1, "low": True}}, "patches": {}}
+    PS.add(qf, "scaled_jacobian", [0.05, 0.4, 0.8, 0.9], limit=0.1, low=True)
+    PS.add(qf, "size", [0.001, 0.002, 0.002, 0.004], scale=1000.0)
+    return {"quality_fields": qf}
+
+
+def test_one_mesh_s_spreads_are_served_as_counts_and_made_once(client, fake_ledger, stored):
+    from meshpipeline.contracts.workspace import Histogram, Spreads
+    _three(fake_ledger)
+    store, surfaces, opened = stored
+    job = str(uuid.UUID(int=2))
+    surfaces[job] = _measured()
+    got = client.get(f"/api/v1/parts/{SID}/builds/2/spreads")
+    assert got.status_code == 200
+    body = Spreads.model_validate(got.json())
+    assert body.build == 2 and body.default == "scaled_jacobian" and body.note == ""
+    assert [(m.measure, m.n, m.past) for m in body.measures] == [("scaled_jacobian", 4, 1), ("size", 4, 0)]
+    # asked again: the kept counts, the mesh itself is not opened a second time
+    assert client.get(f"/api/v1/parts/{SID}/builds/2/spreads").json() == got.json() and opened == [job]
+    assert f"jobs/{job}/viewer_spreads.json" in store.held
+    # the chat card's histogram of a number with no bars in the viewer
+    from meshpipeline.api.v1 import simulation as SIM
+
+    async def data(*a, **k):
+        return {"surface": surfaces[job]}
+    import pytest as _p
+    with _p.MonkeyPatch.context() as mp:
+        mp.setattr(SIM, "_viewer_data", data)
+        one = client.get(f"/api/v1/parts/{SID}/builds/2/histogram?measure=size")
+        assert one.status_code == 200 and Histogram.model_validate(one.json()).n == 4
+        assert client.get(f"/api/v1/parts/{SID}/builds/2/histogram?measure=warp").status_code == 404
+
+
+def test_a_build_with_nothing_to_plot_says_why(client, fake_ledger, stored):
+    _three(fake_ledger)
+    got = client.get(f"/api/v1/parts/{SID}/builds/1/spreads").json()
+    assert got == {"build": 1, "default": None, "measures": [], "note": "Build #1 has no mesh to plot."}
+    BL.reserve_build(SID, parent=None, study_id="st_1", round=1, started_by="opus", worker_mode="fix", engine="gmsh")
+    assert client.get(f"/api/v1/parts/{SID}/builds/4/spreads").json()["note"] == "Build #4 is still building."
+    BL.finish_build(SID, 4, status="passed", facts={"cells": 5})
+    assert "before its elements were counted" in client.get(f"/api/v1/parts/{SID}/builds/4/spreads").json()["note"]
+
+
+def test_a_study_build_s_spreads_are_the_ones_its_worker_kept(client, fake_ledger, stored):
+    import json
+
+    from meshpipeline.application.study_workers import spreads_key
+    from meshpipeline.render import plot_spreads as PS
+    store, _surfaces, _opened = stored
+    BL.reserve_build(SID, parent=None, study_id="st_1", round=1, started_by="opus", worker_mode="fix", engine="gmsh")
+    BL.finish_build(SID, 1, status="passed", facts={"cells": 4})
+    store.held[spreads_key("st_1", 1)] = json.dumps({"v": PS.VERSION, **PS.spreads_of(_measured())}).encode()
+    got = client.get(f"/api/v1/parts/{SID}/builds/1/spreads").json()
+    assert [m["measure"] for m in got["measures"]] == ["scaled_jacobian", "size"]
+    assert client.get(f"/api/v1/parts/{SID}/builds/1/histogram?measure=size").json()["n"] == 4
+
+
+def test_a_store_that_is_down_is_a_503_in_words(client, fake_ledger, stored, monkeypatch):
+    from meshpipeline.render import plot_spreads as PS
+    _three(fake_ledger)
+
+    async def down(*a, **k):
+        raise ConnectionError("store")
+    monkeypatch.setattr(PS, "of_job", down)
+    got = client.get(f"/api/v1/parts/{SID}/builds/2/spreads")
+    assert got.status_code == 503 and "not reachable" in got.json()["detail"]

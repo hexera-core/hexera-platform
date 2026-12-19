@@ -1,5 +1,6 @@
 # Responsibility: Verify the console side of the live run 1 fixes (15 Dec): the AI mesh engineer's plan draws no old
-# "Mesh plan" card and keeps Proceed in the bar when a plan waits for it; the engineer's closing report reads as it
+# "Mesh plan" card and no Proceed of its own (the one Proceed is the live card's, above the chat box); the engineer's
+# closing report reads as it
 # wrote it - paragraphs and real bullets, no "Needs a look" over a passed mesh; the panel and the chat round a measured
 # figure the same way (1.065 -> 1.07 on both).
 # Boundaries: the page's own modules (ui/js/render/stage.js, render/outcome.js, viewer/result_panel.js,
@@ -23,27 +24,22 @@ REPORT = ("The plate is meshed with 20,402 quadratic tetrahedra (10-node), which
           "Verdict: passed")
 
 
-def test_the_engineers_plan_draws_no_old_card_and_keeps_proceed_in_the_bar(live):
+def test_the_engineers_plan_draws_no_old_card_and_no_proceed_of_its_own(live):
     got = live.evaluate("""(async () => {
       const { Stage } = await import('/static/js/render/stage.js');
-      window.__go = 0;
       const brief = {purpose: 'structural', engine: 'gmsh', engine_label: 'tetrahedral or shell mesh',
                      input_kind: 'solid-body', dimensionality: '3D',
                      checks: [{status: 'pass', label: 'Tetrahedral or shell mesh can mesh this part'}],
                      mesh_plan: {engineer: true, plan: 'Holes 0.6 -> 1.2 mm'}, proceed_ask: 'Press Proceed to build.'};
-      Stage.brief(brief, null, null, () => { window.__go += 1; });
-      const cards = document.querySelectorAll('.req-card').length;
-      const bar = document.getElementById('plan-bar'), go = bar && bar.querySelector('.rc-go');
-      const shown = !!(go && !go.hidden);
-      if (go) go.click();
-      // the same plan with nothing waiting for Proceed: no bar at all
-      Stage.brief({...brief, proceed_ask: undefined}, null, null, () => {});
-      return {cards, shown, pressed: window.__go, barAfter: !!document.getElementById('plan-bar'),
+      Stage.brief(brief, null, null);
+      const shown = (e) => e.getBoundingClientRect().height > 0;
+      return {cards: document.querySelectorAll('.req-card').length, bar: !!document.getElementById('plan-bar'),
+              proceed: [...document.querySelectorAll('#cc button, #input-bar button')]
+                .filter((b) => shown(b) && /proceed/i.test(b.textContent)).length,
               text: document.getElementById('cc') ? document.getElementById('cc').innerText : ''};
     })()""")
     assert got["cards"] == 0 and "tetrahedral or shell mesh" not in got["text"].lower(), got
-    assert got["shown"] and got["pressed"] == 1, got
-    assert got["barAfter"] is False, got
+    assert got["bar"] is False and got["proceed"] == 0, got
 
 
 def test_the_engineers_report_reads_as_written_with_real_bullets(live):

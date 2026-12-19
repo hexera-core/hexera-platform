@@ -99,16 +99,17 @@ def test_the_plot_card_draws_through_the_registry(live, base_url):
     assert_clean(live, "the plot card")
 
 
-def test_a_wing_nobody_has_plotted_opens_on_its_starter_plots(live, base_url):
+def test_a_wing_nobody_has_plotted_opens_on_its_spread_then_its_starter_plots(live, base_url):
     # the frame reopens the windows left open, so the stored plots go before the page loads
     _ready(live, base_url)
     live.evaluate("localStorage.removeItem('hexera.plots.mock-wing')")
     _ready(live, base_url)
     live.evaluate("window.__reg.openWindow('plot', {})")
-    live.wait_for(f"{PANE} && !{PANE}.hidden && {PANE}.querySelectorAll('.wsp-plot').length === 2"
+    live.wait_for(f"{PANE} && !{PANE}.hidden && {PANE}.querySelectorAll('.wsp-plot').length === 3"
                   f" && [...{PANE}.querySelectorAll('.wsp-plot')].every(p => p.querySelectorAll('.pl-pt').length > 0)",
-                  timeout=20, what="two starter plots with points")
-    picks = live.evaluate(f"""[...{PANE}.querySelectorAll('.wsp-plot')].map(p =>
+                  timeout=20, what="the spread and two starter plots")
+    assert live.evaluate(f"{FIRST}.querySelectorAll('.pl-bing').length > 5"), "the newest meshes' spread comes first"
+    picks = live.evaluate(f"""[...{PANE}.querySelectorAll('.wsp-plot')].slice(1).map(p =>
       ['y', 'x', 'colour_by'].map(k => p.querySelector(`.wsp-sel[data-key=${{k}}]`).value))""")
     assert picks == [["worst_shape", "base_size_mm", "growth"], ["cells", "base_size_mm", "growth"]], picks
     live.evaluate("localStorage.removeItem('hexera.plots.mock-wing')")

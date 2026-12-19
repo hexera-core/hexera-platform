@@ -247,6 +247,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/parts/{sid}/builds/{n}"),
         ("GET", "/api/v1/parts/{sid}/builds/{n}/outputs"),
         ("GET", "/api/v1/parts/{sid}/builds/{n}/histogram"),
+        ("GET", "/api/v1/parts/{sid}/builds/{n}/spreads"),
         ("GET", "/api/v1/parts/{sid}/fields"),
         ("POST", "/api/v1/parts/{sid}/series"),
         # workspace measures (package 03): a build's surface and grid surface for the viewer, and one compare picture

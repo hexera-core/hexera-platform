@@ -19,7 +19,6 @@ import { renderBuildHeader } from "../builds/header.js";
 import { renderBuilds } from "../builds/list.js";
 import { openOutputs, renderOutputs } from "../builds/outputs.js";
 import { mountCrumbs, partName, setCrumbFile } from "./crumbs.js";
-import { emptyAsksHtml } from "./empty_state.js";
 import { iconWindows, mountWindows } from "./windows.js";
 
 const $ = (id) => document.getElementById(id);
@@ -191,22 +190,50 @@ const isResultViewer = (v) => !!v && !v.classList.contains("gc-stage") && !v.cla
    would hear that write and frame again, without end */
 function setClass(e, cls, on) { if (e && e.classList.contains(cls) !== !!on) e.classList.toggle(cls, !!on); }
 
+/* the last part's own pieces go; the frame itself never does (Areen, 18 Dec: the old layout showed for a moment each
+   time a part or a run was opened, while its records were read) */
 function teardown() {
   const wb = $("workbench");
   if (!wb) return;
-  wb.querySelectorAll(":scope > .ws-top").forEach((x) => x.remove());
+  wb.querySelectorAll(":scope > .ws-top:not([data-start])").forEach((x) => x.remove());
   wb.querySelectorAll(".ws-bh, .ws-out, .ws-builds, .ws-side").forEach((x) => x.remove());
-  setClass(wb, "ws-on", false);
   setClass(wb, "ws-stacked", false);
-  setClass($("app"), "ws-app", false);
   ws.wins = null;
+  frameStart();
 }
 
 /* the observers' way in: once per burst of changes, after they settle */
 let frameT = 0;
 function frameSoon() {
-  if (frameT || !ws.builds) return;
+  if (!ws.builds) { frameStart(); return; }
+  if (frameT) return;
   frameT = setTimeout(() => { frameT = 0; frame(); }, 30);
+}
+
+/* THE TOP ROW WITHOUT A PART'S RECORDS (no part yet, or they are still being read, or the server has none): where the
+   user is and the file's name. The window icons come with the records - before them there is nothing for a window to
+   show - and the part's own row then takes this one's place. */
+function frameStart() {
+  const wb = $("workbench"), app = $("app");
+  const view = wb && wb.querySelector(":scope > .start-view");
+  if (!app || !wb) return;
+  let top = wb.querySelector(":scope > .ws-top");
+  if (top && top.dataset.start !== "1") return;      // the part's own row, or this one already followed
+  setClass(wb, "ws-on", true);
+  setClass(app, "ws-app", true);
+  // (the page is painted with this row already: it is taken over as it stands)
+  if (!top) { top = el("div", "ws-top", `<div class="ws-crumbs-host"></div>`); wb.prepend(top); }
+  top.dataset.start = "followed";
+  const host = top.querySelector(".ws-crumbs-host"), label = $("file-label");
+  mountCrumbs(host, { part: "New part", menu: false, projectsHref: globalThis.__HEXERA_ROUTED__ ? "/runs" : "" });
+  const put = () => {
+    const file = label ? label.textContent : "";
+    if (file && view) delete view.dataset.opening;           // (no name is shown while the address's part is being read)
+    host.querySelector(".ws-cr-part").textContent = partName(file) || "New part";
+    setCrumbFile(host, file);
+  };
+  put();
+  if (label) new MutationObserver(put).observe(label, { childList: true, characterData: true, subtree: true });
 }
 
 let framing = false;
@@ -219,6 +246,7 @@ function frame() {
     setClass(wb, "ws-on", true);
     setClass(app, "ws-app", true);
     let top = wb.querySelector(":scope > .ws-top");
+    if (top && top.dataset.start) { top.remove(); top = null; }   // the row of a page with no part yet
     if (!top) {
       top = el("div", "ws-top", `<div class="ws-crumbs-host"></div><div class="ws-wins"></div>`);
       wb.prepend(top);
@@ -535,14 +563,6 @@ async function bootDemo() {
   document.documentElement.dataset.wsDemo = "ready";
 }
 
-/* ---------------------------------------------------------------- the empty state */
-
-function emptyAsks() {
-  const e = $("empty");
-  if (!e || e.querySelector("#ws-empty")) return;
-  e.insertAdjacentHTML("beforeend", emptyAsksHtml({}));
-}
-
 /* ---------------------------------------------------------------- start */
 
 function start() {
@@ -562,8 +582,7 @@ function start() {
     const now = app.classList.contains("wb");
     if (now !== wbOpen) { wbOpen = now; if (wantLoad()) load(); else frameSoon(); }
   }).observe(app, { attributes: true, attributeFilter: ["class"] });
-  const stage = $("stage");
-  if (stage) { emptyAsks(); new MutationObserver(emptyAsks).observe(stage, { childList: true, subtree: true }); }
+  frameStart();
   if (getState.sessionId()) onSession(getState.sessionId());
   if (mockOn()) bootDemo();
 }

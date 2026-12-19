@@ -28,20 +28,20 @@ def test_the_live_application_boots_and_can_be_driven(live):
     entry = [u for u in live.requests if u.endswith("/static/js/main.js")]
     assert len(entry) == 1, f"the entrypoint was fetched {len(entry)} times: {entry}"
 
-    # The composer explains itself before it will accept anything: geometry first.
+    # Geometry first, and the box open beside it (what is typed waits for the part: test_start_page).
     composer = live.evaluate("""(() => {
       const chat = document.getElementById('chat-input');
       return {
-        uploadOffered: !document.getElementById('upload-btn').disabled,
+        uploadOffered: !document.getElementById('start-browse').disabled,
         accepts: document.getElementById('step-file-input').getAttribute('accept') || '',
-        chatDisabled: chat.disabled,
-        explains: (chat.placeholder || '').length > 10,
+        chatOpen: !chat.disabled,
+        explains: document.querySelector('.stv-lead').textContent.length > 10,
       };
     })()""")
     assert composer["uploadOffered"], "there is no way to give the application a geometry"
     assert "stl" in composer["accepts"].lower() and "step" in composer["accepts"].lower()
-    assert composer["chatDisabled"] and composer["explains"], \
-        "the composer is inert without saying why"
+    assert composer["chatOpen"] and composer["explains"], \
+        "the page does not say where the part goes, or its box is locked"
 
     # Enter sends. Proved by the request leaving the browser, not by a stub.
     live.evaluate("""(async () => {

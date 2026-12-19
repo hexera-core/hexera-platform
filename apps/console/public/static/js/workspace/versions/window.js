@@ -5,7 +5,8 @@
 //             removes the version, never the build.
 import { pickHtml, wirePick } from "./pick.js";
 import { ageWords, countWords, esc, fieldInfo, named, valueWords } from "../studies/words.js";
-import { versionTitle } from "./cards.js";
+
+const versionTitle = (v) => (v ? `${v.name || ""} v${v.number || ""}`.trim() : "");
 
 const ROLE_ORDER = { coarse: 0, medium: 1, fine: 2 };
 

@@ -1,6 +1,6 @@
 # Responsibility: Hiding the chat changes nothing else (Areen, 15 Dec, build f54b07f7a): on a wide window the top row
 # stays one row with everything where it was - the Mesh / Repair tab bar and the Settings gear keep their place and
-# height, Upload geometry never runs into the gear - and only the conversation goes, the viewer growing left into its
+# height - and only the conversation goes, the viewer growing left into its
 # room. Showing the chat again puts every piece back exactly.
 # Boundaries: the shipped viewer, repair and settings modules in a real browser at 1440 and 1920 wide; only the
 # network is stood in for.
@@ -24,7 +24,7 @@ BOXES = r"""(() => {
             right: Math.round(r.right), bottom: Math.round(r.bottom), shown: r.width > 0 && r.height > 0}; };
   const gear = document.querySelector('#app>header .h-settings') || document.getElementById('settings-btn');
   return {tabs: box(document.querySelector('#workbench>.rr-tabs')), gear: box(gear),
-          upload: box(document.getElementById('upload-btn')), toggle: box(document.getElementById('wb-toggle')),
+          toggle: box(document.getElementById('wb-toggle')),
           bar: box(document.getElementById('upload-bar')), stage: box(document.getElementById('stage')),
           viewer: box(document.querySelector('#workbench>.viewer:not([hidden])')),
           tabNames: [...document.querySelectorAll('#workbench>.rr-tabs [role=tab]')].map((t) => {
@@ -43,8 +43,6 @@ def _open(live, tmp_path):
     live.evaluate("""(async () => {
       const { openViewer } = await import('/static/js/viewer/viewer.js');
       const { openRepairResult } = await import('/static/js/render/repair.js');
-      const { returnUploadButton } = await import('/static/js/render/dropzone.js');
-      returnUploadButton();          // a file is in: Upload geometry is in the file bar, as on dev
       const stage = document.getElementById('stage');
       await openViewer('__JOB__', stage, {metrics: {pass: true}, files: []});
       openRepairResult('__JOB__', null, {pass: true, repair: __REPAIR__, files: []},
@@ -59,10 +57,6 @@ def _open(live, tmp_path):
     })()""".replace("__JOB__", JOB).replace("__REPAIR__", json.dumps(_repair())), timeout=90)
     live.wait_for("!!document.querySelector('#workbench>.rr-tabs') && !!document.getElementById('wb-toggle')",
                   what="the result with its Mesh / Repair tabs")
-
-
-def _overlap(a, b):
-    return not (a["right"] <= b["x"] or b["right"] <= a["x"] or a["bottom"] <= b["y"] or b["bottom"] <= a["y"])
 
 
 @pytest.mark.parametrize("width", [1440, 1920])
@@ -90,16 +84,12 @@ def test_hiding_the_chat_keeps_the_top_row_where_it_was(live, tmp_path, width):
         assert (hidden[part]["y"], hidden[part]["h"]) == (shown[part]["y"], shown[part]["h"]), (part, shown, hidden)
     if gear:
         assert hidden["gear"]["x"] == shown["gear"]["x"], (shown, hidden)
-    assert hidden["tabNames"] == shown["tabNames"], (shown, hidden)          # the Mesh / Repair tabs did not move
-    # the file bar stays one row in the chat's column: Show chat and Upload geometry where they were
-    for part in ("bar", "upload"):
-        assert hidden[part] == shown[part], (part, shown, hidden)
+    # (in the workspace the tabs sit over the view, after the chat: folded, they start at the view's own edge)
+    # the file bar stays one row in the chat's column: Show chat where it was
+    assert hidden["bar"] == shown["bar"], (shown, hidden)
     # (the fold's own button reads Show chat now - its width follows its word - but it stays put)
     assert [hidden["toggle"][k] for k in ("x", "y", "h")] == [shown["toggle"][k] for k in ("x", "y", "h")], (shown, hidden)
-    assert hidden["bar"]["y"] == hidden["tabs"]["y"] and hidden["bar"]["h"] == hidden["tabs"]["h"], hidden
-    # Upload geometry never runs into the gear
-    for s in (shown, hidden) if gear else ():
-        assert not _overlap(s["upload"], s["gear"]), s
+    assert hidden["bar"]["bottom"] == hidden["tabs"]["y"], hidden      # the tab row right under the top row
     # only the conversation went: the viewer grew left into its room, its top where it was
     assert not hidden["stage"]["shown"], hidden
     assert hidden["viewer"]["x"] == 0 and hidden["viewer"]["right"] == shown["viewer"]["right"], (shown, hidden)

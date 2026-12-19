@@ -1,7 +1,7 @@
 /* Responsibility: The Plot window and the `plot` chat card: the plot list, each plot's picks and tools, the SVG marks,
    the tooltip, and the empty / loading / error lines. */
 /* Boundaries: only .wsp* and .pl-* rules; every colour, size and radius reads a theme token. Calm: stone to cream for
-   the marks, crimson only for a failing mark, the histogram's own green / amber / red bins. */
+   the marks, crimson only for a failing mark, the histogram's own green bins, red past the limit. */
 
 .wsp{position:relative;display:flex;flex-direction:column;gap:14px;min-height:100%;padding:16px 18px 24px;
   color:var(--text);font:400 var(--fs-md)/1.45 var(--sans);overflow:auto}
@@ -47,6 +47,8 @@
 .wsp-tool:hover{background:var(--hover);color:var(--text)}
 
 .wsp-note{margin:8px 0 0;color:var(--text-faint);font-size:var(--fs-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wsp-more{margin:4px 0 2px;color:var(--text-faint);font-size:var(--fs-sm)}
+.wsp-sel.wsp-measure{max-width:240px}
 .wsp-chart{position:relative;margin-top:6px;transition:height .18s ease-out}
 
 /* loading: a quiet frame of the chart's own size, so nothing jumps when the numbers arrive */
@@ -64,6 +66,17 @@
   color:var(--text);font:400 var(--fs-sm)/1.4 var(--sans);font-variant-numeric:tabular-nums;pointer-events:none;
   white-space:nowrap}
 .wsp-tip-fail{color:var(--accent-text)}
+.wsp-tip-do{color:var(--text-faint)}
+
+/* a bar's elements lit on the mesh: the line at the foot of the viewer, with the cross that puts the mesh back */
+.pl-lit{position:absolute;left:50%;bottom:52px;z-index:6;transform:translateX(-50%);display:flex;align-items:center;gap:8px;
+  max-width:min(560px,calc(100% - 28px));padding:5px 6px 5px 12px;border:1px solid var(--overlay-line);
+  border-radius:var(--r-md);background:var(--overlay-bg);box-shadow:var(--shadow-2);color:var(--text);
+  font:400 var(--fs-sm)/1.4 var(--sans);font-variant-numeric:tabular-nums}
+.pl-lit button{display:inline-grid;place-items:center;flex:none;width:24px;height:24px;padding:0;border:0;
+  border-radius:var(--r-sm);background:transparent;color:var(--text-faint);cursor:pointer}
+.pl-lit button:hover{background:var(--hover);color:var(--text)}
+.pl-lit button:focus-visible{outline:1px solid var(--focus);outline-offset:1px}
 
 /* ---------------------------------------------------------------- the SVG ---------------------------------------- */
 .pl-svg{display:block;overflow:visible;font-variant-numeric:tabular-nums}
@@ -89,10 +102,9 @@
 .pl-bar{fill:var(--stone);opacity:.9}
 .pl-barg:hover .pl-bar,.pl-barg:focus-visible .pl-bar{opacity:1}
 .pl-barg .pl-ring{stroke-width:1.5}
-/* the histogram keeps the viewer's bins: green within, amber near, red past the limit */
+/* the histogram's bars are green; red is only for the ones past the limit, all of a bar or that many of it */
 .pl-bin{fill:var(--ok)}
-.band-near .pl-bin{fill:var(--warn)}
-.band-past .pl-bin{fill:var(--danger)}
+.band-past .pl-bin,.pl-bin.pl-binpast{fill:var(--danger)}
 .pl-bing:hover .pl-bin,.pl-bing:focus-visible .pl-bin{stroke:var(--text);stroke-width:1}
 .pl-swatch{fill:var(--ok)}
 

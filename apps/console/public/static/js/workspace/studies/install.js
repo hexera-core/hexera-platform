@@ -7,17 +7,16 @@
 //             never moves a card. A card the history serves for a round (kind "study" with a `round`) is drawn where
 //             the history puts it.
 import { createStudyStore } from "./store.js";
-import { renderStartCard, renderEndCard } from "./cards.js";
+import { renderEndCard } from "../chat/end_card.js";
+import { drawRecord } from "../chat/live_card.js";
 import { renderSwarmCard } from "./swarm.js";
 import { mountPanel, mountStudyWindow } from "./panel.js";
-import { installWaiting } from "./waiting.js";
 import { fieldMap } from "./words.js";
 
 export const STUDY_ICON = null;   // opened from a card's "Show the study", not from the window bar
 
 export function installStudies(reg, api, opts = {}) {
   const store = opts.store || createStudyStore();
-  const startCards = new Map();     // study id -> [{update}]
   const swarmCards = new Map();     // `${id}:${n}` -> {update, el}
   const endCards = new Map();       // study id -> its end card element
   const anchors = new Map();        // study id -> the last element of that study in the chat (reload order)
@@ -149,22 +148,18 @@ export function installStudies(reg, api, opts = {}) {
       });
       return;
     }
-    const c = renderStartCard(el, card, { ...deps(), study: store.get(id), defer: !!id });
-    if (!startCards.has(id)) startCards.set(id, []);
-    startCards.get(id).push(c);
-    if (!anchors.has(id)) anchors.set(id, el);
-    if (id) getStudy(id).then((st) => {
-      if (!st) { c.update(store.get(id)); return; }
-      quietly(id, st);
-      c.update(store.get(id));
-      catchUp(store.get(id));
-    });
+    // the study's own card: the record of what was approved (it waited above the chat box until then)
+    drawRecord(el, card, { link: () => (id ? { text: "Show the study", open: () => showStudy(id) } : null) });
+    if (!id) return;
+    // (its rounds go under the approved card, not under the hidden place where it once waited in the chat)
+    const at = anchors.get(id);
+    if (!at || at.classList.contains("lc-gone") && !el.classList.contains("lc-gone")) anchors.set(id, el);
+    getStudy(id).then((st) => { if (st) { quietly(id, st); catchUp(store.get(id)); } });
   }
   reg.registerCard("study", { render });
 
   store.onChange((c) => {
     if (c.kind === "study") {
-      for (const sc of startCards.get(c.id) || []) sc.update(c.study);
       if (!catching.has(c.id)) {
         for (const n of c.newRounds) roundNow(c.id, n);
       }
@@ -191,7 +186,6 @@ export function installStudies(reg, api, opts = {}) {
   }
   function redrawAll() {
     for (const s of store.all()) {
-      for (const sc of startCards.get(s.id) || []) sc.update(s);
       for (const r of s.rounds || []) { const sw = swarmCards.get(`${s.id}:${r.n}`); if (sw) sw.update(s); }
     }
   }
@@ -236,6 +230,5 @@ export function installStudies(reg, api, opts = {}) {
     });
   }
 
-  installWaiting(reg);
   return { store, showStudy, showBuild };
 }

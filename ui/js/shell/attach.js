@@ -91,6 +91,10 @@ function attached(name) { return chips.items(name).filter((i) => i.kind === "ima
    newPartFrom - a finished conversation's next part). (files) -> true when it took them. */
 let _parts = null;
 export function onPartFiles(fn) { _parts = typeof fn === "function" ? fn : null; }
+/* BEFORE THERE IS A PART the chat box's + asks for one: () -> true when it opened the part's file picker. */
+let _pick = null;
+export function onPickPart(fn) { _pick = typeof fn === "function" ? fn : null; }
+export const PART_FIRST = "Add your part first. Then attach pictures and files.";
 
 /** Take `files` into the box `name`: each one checked here, then uploaded behind its own chip. */
 export function take(name, files) {
@@ -102,7 +106,7 @@ export function take(name, files) {
     if (!list.length) return;
   }
   const sessionId = getState.sessionId();
-  if (!sessionId) return;
+  if (!sessionId) { say(name, PART_FIRST); return; }
   let line = "";
   for (const file of list) {
     const why = refusal(file);
@@ -147,7 +151,8 @@ export function wire(name, { input, row, msg = null }) {
   const picker = document.createElement("input");
   picker.type = "file"; picker.multiple = true; picker.accept = ACCEPT; picker.hidden = true;
   picker.className = "attach-picker";
-  const clip = document.createElement("button");
+  // (the chat box's + is in the page itself, so the box has its full height from the first paint)
+  const clip = row.querySelector(":scope > .attach-clip") || document.createElement("button");
   clip.type = "button"; clip.className = "attach-clip"; clip.title = TIP;
   clip.setAttribute("aria-label", "Attach a picture or a file");
   clip.innerHTML = CLIP_SVG;
@@ -155,7 +160,11 @@ export function wire(name, { input, row, msg = null }) {
   // the clip is open exactly when the box is (the chat box is closed while a run goes or the stage is up)
   new MutationObserver(() => { clip.disabled = input.disabled; }).observe(input, { attributes: true,
     attributeFilter: ["disabled"] });
-  clip.onclick = () => { if (!input.disabled) { chips.setActive(name); picker.click(); } };
+  clip.onclick = () => {
+    if (input.disabled) return;
+    if (name === "chat" && _pick && _pick()) return;
+    chips.setActive(name); picker.click();
+  };
   picker.onchange = () => { take(name, picker.files); picker.value = ""; input.focus(); };
   row.insertBefore(picker, input);
   row.insertBefore(clip, input);
@@ -170,9 +179,8 @@ export function wire(name, { input, row, msg = null }) {
     e.preventDefault();
     take(name, files);
   });
-  // A DROP ON THE BOX is an attachment, never the CAD upload the page's own drop handler takes (the box is open only
-  // once the session has its geometry, so a CAD file here could only be refused there): whatever it is, it stops here
-  // and gets this box's own line.
+  // A DROP ON THE BOX is an attachment; a part file among them goes to the composer (take, above), which opens it as
+  // the page's part or the next one. Whatever it is, it stops here and gets this box's own line.
   const zone = row.parentElement || row;
   const ours = (dt) => !!dt && Array.from(dt.items || []).some((i) => i.kind === "file")
     && !input.disabled;

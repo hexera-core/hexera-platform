@@ -311,7 +311,7 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     _proceed(live, "pk-send")
     live.wait_for("window._vdbg.facepick.ready()", timeout=10, what="the stage to settle")
     live.evaluate("window.__t.C.say('static stress')", timeout=30)
-    live.wait_for("document.getElementById('plan-bar')", timeout=10, what="the plan bar")
+    live.wait_for("document.querySelector('#cc .req-card')", timeout=10, what="the plan card")
     # 1) two faces on the stage, one requirement; its reply in the send's own answer
     _pick(live, "Face_1", _outer(0.4 * math.pi))
     _pick(live, "Face_2", _outer(0.75 * math.pi))
@@ -323,8 +323,8 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     # the chips went with the message: the user's bubble shows them
     sent = live.evaluate("[...document.querySelectorAll('#cc .att-face')].map(e => e.textContent.trim())")
     assert sent[-2:] == ["Face 1", "Face 2"], sent
-    # no checklist above the box (Areen, 14 Dec): no count of requirements to open
-    assert live.evaluate("document.querySelectorAll('#plan-bar .pb-count').length") == 0
+    # no checklist above the box (Areen, 14 Dec), and no plan bar at all (one live card, 18 Dec)
+    assert live.evaluate("document.querySelectorAll('#plan-bar, .pb-count').length") == 0
     # THE NEXT CLICK ON THE MODEL PICKS A FACE (the live fault: it only turned the model), and a second click drops it
     _pick(live, "Face_3")
     assert live.evaluate("window.__t.state().picked") == ["Face_3"]

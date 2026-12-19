@@ -20,6 +20,7 @@ SHAPES = {
     "plot_spec.json": W.PlotSpec,
     "series.json": W.Series,
     "histogram.json": W.Histogram,
+    "spreads.json": W.Spreads,
     "output.json": W.Output,
     "context.json": W.Context,
     "study.json": W.Study,
@@ -92,6 +93,12 @@ def test_a_card_without_a_round_leaves_it_out():
     card = W.Card.model_validate(_load("push_card.json")["card"])
     assert card.round is None
     assert "round" not in card.model_dump(by_alias=True, mode="json", exclude_unset=True)
+
+
+def test_a_histogram_plot_names_its_measure():
+    raw = {"kind": "histogram", "measure": "size", "builds": [], "checks": True}
+    assert W.PlotSpec.model_validate(raw).measure == "size"
+    assert W.PlotSpec.model_validate(_load("plot_spec.json")).measure is None
 
 
 def test_status_words_are_closed():

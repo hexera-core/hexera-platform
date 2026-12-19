@@ -64,6 +64,8 @@ class PlotSpec(_Shape):
     lines_by: str | None = None
     builds: list[int] = PField(default_factory=list)
     checks: bool = True
+    # what a histogram is of (a measure of GET .../spreads); left out: the mesh's own default, its element shape
+    measure: str | None = None
 
 
 class SeriesPoint(_Shape):
@@ -104,6 +106,9 @@ class HistogramBin(_Shape):
     to: Number
     count: int
     band: Literal["past", "near", "ok"]
+    # how many of them are past the limit, and how many are on the surface (the rest are inside the part)
+    past: int | None = None
+    seen: int | None = None
 
 
 class Histogram(_Shape):
@@ -111,6 +116,27 @@ class Histogram(_Shape):
     limit: Number | None
     n: int
     bins: list[HistogramBin]
+    # beside the counts (GET .../spreads fills them all): the words and unit shown, what is counted and where it was
+    # measured, how many are past the limit, how the bars are spaced, whether an end bar holds values beyond it, and
+    # whether the 3D view can show a bar's elements
+    label: str | None = None
+    unit: str | None = None
+    noun: str | None = None
+    where: Literal["whole", "wall", "surface"] | None = None
+    past: int | None = None
+    scale: Literal["linear", "log"] | None = None
+    held_low: bool | None = None
+    held_high: bool | None = None
+    drawn: bool | None = None
+
+
+class Spreads(_Shape):
+    """GET /parts/{sid}/builds/{n}/spreads: every spread one build's mesh has, in the picker's order."""
+
+    build: int
+    default: str | None
+    measures: list[Histogram]
+    note: str
 
 
 OutputKind = Literal["mesh", "bundle", "report", "pictures", "settings", "log"]
@@ -453,5 +479,5 @@ __all__ = ["VERSION", "Aim", "Answered", "Best", "Budget", "Build", "BuildList",
            "Bundle", "Card", "CardStarted", "Change", "Check", "Context", "ENGINEER_FILE", "Estimate", "FamilyRole", "Field", "Histogram",
            "HistogramBin", "HistoryAdditions", "Limit", "LiveCard", "NEW_FACE_METRICS", "Output", "Picture", "PlotSpec",
            "PushCard", "PushStudy", "PushView", "PushWorker", "Region", "Round", "Series", "SeriesLimit",
-           "SeriesPoint", "SeriesSpread", "Step", "Study", "Try", "Vary", "Version", "VersionDiff",
+           "SeriesPoint", "SeriesSpread", "Spreads", "Step", "Study", "Try", "Vary", "Version", "VersionDiff",
            "ViewShow", "ViewerAdditions", "Worker"]

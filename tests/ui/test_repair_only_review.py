@@ -315,16 +315,16 @@ def test_a_repair_only_plan_card_is_a_repair_plan_not_a_mesh_plan(live):
     out = live.evaluate("""(async () => {
       const { Stage } = await import('/static/js/render/stage.js');
       Stage.mount();
-      Stage.brief(__PLAN__, async () => {}, null, () => {});
+      Stage.brief(__PLAN__, async () => {}, null);
       const card = document.querySelector('.req-card');
       return {head: card.querySelector('.rc-h').textContent, text: card.textContent,
               keys: [...card.querySelectorAll('.rc-k')].map(k => k.textContent),
-              hint: document.querySelector('#plan-bar .pb-hint').textContent,
-              proceed: !!document.querySelector('#plan-bar .rc-go')};
+              bar: !!document.getElementById('plan-bar'), proceed: !!document.querySelector('.rc-go')};
     })()""".replace("__PLAN__", json.dumps(plan)))
     assert out["head"] == "Repair plan" and "Mesh plan" not in out["text"]
     assert out["keys"] == ["What we'll check", "What we may change", "Review", "You get"]
     assert "Engine" not in out["keys"] and "gmsh" not in out["text"].lower()
     assert "0.1 mm" in out["text"] and "No mesh is made" in out["text"]
-    assert out["proceed"] and out["hint"] == "Press Proceed to start the repair."
+    # its Proceed is the live card's, above the chat box: none on the card, no plan bar
+    assert out["proceed"] is False and out["bar"] is False, out
     assert_clean(live, "the repair plan card")

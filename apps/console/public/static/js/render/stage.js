@@ -38,7 +38,6 @@ import { asksWords, outcomeHtml } from "./outcome.js";
 // the "Reviewing the mesh" row's words in view, as one story with the run's verdict
 import { NUMBERS_ONLY, pictureSrc, reviewEnd, reviewHtml, reviewMark } from "./review_row.js";
 // the empty stage seats the upload button in its drop zone, and hands it back when it fills
-import { returnUploadButton, seatUploadButton } from "./dropzone.js";
 // the plan card's mesh rows in plain words, and the checks a user can act on
 import { cardChecks, planRows } from "./plan_card.js";
 import { runThinking, thinkingHtml } from "./thinking.js";
@@ -134,21 +133,12 @@ export function attHtml(rows,faces,sid){
 const _livePushed=new Set();
 const cardKey=(c)=>`${c&&c.kind}|${c&&c.ref}|${c&&c.round!=null?c.round:''}`;
 export const Stage = {
-  // The empty state names no formats. It used to say "(STL or STEP)" while the server accepted
-  // four, so a user holding a .vtp or .iges read that their file was unsupported and never tried
-  // it - the picker offered it, the server accepted it, and only this sentence disagreed. The
-  // list now comes from the capability response through `setSupportedCopy`, and until that
-  // arrives the copy stays format-neutral rather than guessing.
-  // The empty stage is a drop zone: one invitation, the upload button (seated by dropzone.js) and
-  // the server's own format line in small type.
-  mount(){returnUploadButton();document.getElementById('stage').innerHTML='<div class="scroll"><div class="chat-col" id="cc"><div id="empty" class="drop"><div class="drop-box">'
-      +'<svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>'
-      +'<p id="empty-lead">Drop a CAD or mesh file here</p><p class="empty-sub">It shows up right away. Click on it and say what you need.</p>'
-      +'<span class="drop-slot"></span><p id="empty-formats"></p></div></div></div></div>';
-    seatUploadButton();
+  // The conversation, empty: before there is a part the work area beside it holds the place to drop one
+  // (viewer/start_view.js), and the examples of what to say stand here until the first line does.
+  mount(){document.getElementById('stage').innerHTML='<div class="scroll"><div class="chat-col" id="cc"></div></div>';
     this._followScroll();
     clearInterval(this._tick);this.proc=null;this._briefEl=null;this._briefSig='';
-    const bar=document.getElementById('plan-bar');if(bar)bar.remove();
+    this._notesHost(false);
     this._reset();},
   /* A RUN STARTS IN THE CONVERSATION. Nothing said so far is cleared: the last run's box (if any) stays where it
      is, finished, and gives up the live ids; the plan card stays as approved, without the notes box the run can
@@ -159,8 +149,8 @@ export const Stage = {
     const p=this.proc;
     if(p){p.querySelectorAll('[id]').forEach(e=>e.removeAttribute('id'));
       const cb=p.querySelector('.proc-cancel');if(cb){cb.hidden=true;cb.onclick=null;}}
-    // the plan bar (the list and Proceed) belongs to the plan step: the run's own account says what was applied
-    const bar=document.getElementById('plan-bar');if(bar)bar.remove();
+    // the notes' hidden reading belongs to the plan step: the run's own account says what was applied
+    this._notesHost(false);
     this.proc=null;this._briefEl=null;this._briefSig='';
     this._reset();},
   // what belongs to one run, cleared for the next
@@ -183,13 +173,6 @@ export const Stage = {
     this._rr=null;this._repairOnly=false;
     // a change to a delivered mesh names its box so (changeRun)
     this._changeRun=false;},
-  // Fill the empty state's format line from the SERVER's capability description. Advisory and
-  // best-effort: when capabilities are unavailable the line stays empty and the neutral lead
-  // sentence still invites an upload, because the server is the authority on what it accepts.
-  // one short line (e.g. "STEP, IGES, STL, OBJ and 20 more"); the full list opens under it
-  setSupportedCopy(text,short){const el=document.getElementById('empty-formats');if(!el)return;
-    const esc=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-    el.innerHTML=!text?'':short?`<details class="drop-formats"><summary>${esc(short)}</summary>${esc(text)}</details>`:esc(text);},
   col(){return document.getElementById('cc');},
   /* THE CONVERSATION FOLLOWS THE NEWEST LINE ONLY WHILE THE READER IS AT IT. Scrolled up to read, it stays where
      they put it however the run updates; back at the bottom, it follows again. `force` is for what the user just
@@ -201,7 +184,8 @@ export const Stage = {
   _followScroll(){const s=document.querySelector('#stage .scroll');this._follow=true;this._ownTop=null;if(!s)return;
     s.addEventListener('scroll',()=>{if(s.scrollTop===this._ownTop)return;this._ownTop=null;
       this._follow=s.scrollHeight-s.scrollTop-s.clientHeight<48;},{passive:true});},
-  clearEmpty(){returnUploadButton();document.getElementById('empty')?.remove();},
+  // the examples of what to say (workspace/frame/empty_state.js) go with the first line
+  clearEmpty(){document.getElementById('ws-empty')?.remove();},
   // There is ONE assistant identity in this product and it is Hexera - the same
   // one that took the request also delivers the result, so the default names it
   // rather than leaving a generic "Assistant" to sign off the run. `who` only
@@ -256,7 +240,7 @@ export const Stage = {
   // THE FINALIZED BRIEF, as the application settled it - not the model's prose
   // re-read here. Rendered once and then updated in place, because a later turn
   // re-sends the same brief and a conversation should not accumulate copies of it.
-  brief(b,addNote,parts,go){
+  brief(b,addNote,parts){
     if(!b)return;
     const sig=JSON.stringify(b);
     if(this._briefSig===sig)return;
@@ -265,12 +249,11 @@ export const Stage = {
     const replaced=!!(b.mesh_plan&&b.mesh_plan.state==='replaced');
     // THE AI MESH ENGINEER'S SESSION (an FEA solid, addendum 1 section 2): no old "Mesh plan" card - no engine, input or
     // check rows the engineer did not decide (live run 1, 15 Dec: "Engine: tetrahedral or shell mesh", and on a reload
-    // the card sat under the latest result). Its plan is its own chat message; Proceed stays in the bar when a plan
-    // waits for it.
+    // the card sat under the latest result). Its plan is its own chat message, and the one live card above the chat box
+    // (workspace/chat/live_card.js) once it waits for the user.
     if(b.mesh_plan&&b.mesh_plan.engineer){
       if(this._briefEl){this._briefEl.remove();this._briefEl=null;}
-      this._briefRepairOnly=false;
-      this._planBar(!replaced&&!!b.proceed_ask,!replaced&&b.proceed_ask&&go?go:null);
+      this._notesHost(false);
       this.scrollBottom();
       return;}
     // A WHOLE THERMAL MODEL reads as an engineer's job sheet: the job in one paragraph from the
@@ -326,7 +309,6 @@ export const Stage = {
     // "REPAIR CAD ONLY" IS A REPAIR PLAN, NOT A MESH PLAN (CRS v5 beta, Decision 1): what we check, what we may change,
     // when a change waits for you and what you get - no engine, detail level or boundary rows, none of which it uses
     const repairOnly=b.repair_goal==='standalone'&&Array.isArray(b.repair_plan)&&b.repair_plan.length>0;
-    this._briefRepairOnly=repairOnly;
     if(repairOnly)rows=b.repair_plan.filter(r=>r&&r.label&&r.text).map(r=>
       `<div class="rc-row"><div class="rc-k">${esc(r.label)}</div><div class="rc-v">${esc(r.text)}</div></div>`).join('');
     const html=repairOnly?`<div class="who">Hexera · your request, as understood</div>
@@ -348,10 +330,8 @@ export const Stage = {
       const at=line&&line.closest('.im');
       if(at)at.after(g);else this.col().appendChild(g);
       this._briefEl=g;}
-    // WHAT WILL BE APPLIED, AND PROCEED, STAY IN REACH: one slim bar pinned just above the chat box at this step
-    // (`_planBar`) holds the live list and the plan's one Proceed - not the card, which scrolls away
     if(replaced)this._briefEl.dataset.cardState='replaced';else delete this._briefEl.dataset.cardState;
-    this._planBar(live&&!replaced,!replaced&&b.proceed_ask&&go?go:null);
+    this._notesHost(live&&!replaced);
     this._partMatches(b.part_matches,parts,'');
     this.scrollBottom();},
 
@@ -363,49 +343,19 @@ export const Stage = {
     if(!b||(b.mesh_plan&&b.mesh_plan.engineer)||!b.plan_line||(b.job_id&&runId&&String(b.job_id)!==String(runId)))return;
     this._briefEl=null;this._briefSig='';
     const{proceed_ask:_a,...card}=b;
-    this.brief(card,null,null,null);
+    this.brief(card,null,null);
     this._briefEl=null;this._briefSig='';},
 
-  /* THE PLAN BAR (NOTE-18): a quiet hint and Proceed, pinned above the chat box while the plan stands. No list and no
-     count of what was read (Areen, 14 Dec: "it still feels like a checklist ... if the person wants to see what the
-     AI has in mind can't they just ask?") - what is meant is said in the chat, and asked in the chat. The list's
-     element stays, hidden: the reading's poll that brings the chat's replies lives on it. `go`: Proceed's press, or
-     null (no Proceed). */
-  _planBar(live,go){
-    let bar=document.getElementById('plan-bar');
-    if(!live){if(bar)bar.remove();return;}
-    if(!bar){
-      bar=document.createElement('div');bar.id='plan-bar';
-      bar.innerHTML='<div class="pb-list" hidden><div class="rc-pm"></div></div>'
-        +'<div class="pb-line"><span class="pb-hint"></span><button type="button" class="gc-proceed rc-go">Proceed</button></div>';
-      const host=document.getElementById('input-bar');
-      if(host)host.insertBefore(bar,host.firstChild);else document.body.appendChild(bar);}
-    const goBtn=bar.querySelector('.rc-go');
-    goBtn.hidden=!go;goBtn.disabled=false;
-    goBtn.onclick=()=>{if(goBtn.disabled||!go)return;goBtn.disabled=true;go();};
-    this._pbLine();},
-
-  /* A CHANGE TO A DELIVERED MESH WAITS ON THE LIVE CARD (kind "change"): the same bar, with what it says and its one
-     Proceed - until the chat draws the live card itself. Any other card leaves the bar to the plan. */
-  changeBar(card,go){
-    const on=!!(card&&card.kind==='change'&&card.state==='waiting');
-    const bar=document.getElementById('plan-bar');
-    if(!on){if(bar&&bar.dataset.card==='change')bar.remove();return;}
-    this._planBar(true,card.can_approve?go:null);
-    const b=document.getElementById('plan-bar');b.dataset.card='change';
-    const what=(card.rows||[]).slice(0,3).map(([k,v])=>`${k}: ${v}`).join(' · ');
-    b.querySelector('.pb-hint').textContent=card.can_approve?`${card.title}${what?' - '+what:''}`:(card.missing||card.title);},
-
-  // the bar's line: "Reading…" while what was typed is read, else one quiet hint (the list stays hidden: no checklist)
-  _pbLine(){
-    const bar=document.getElementById('plan-bar');if(!bar)return;
-    const m=this._pm,hint=bar.querySelector('.pb-hint'),list=bar.querySelector('.pb-list');
-    list.hidden=true;
-    hint.textContent=m&&m.status==='reading'?'Reading…':this._briefRepairOnly?'Press Proceed to start the repair.'
-      :'Tell me anything about the mesh, or press Proceed.';},
-
-  // the plan bar's list element (the checklist lives there at the plan step)
-  _pmEl(){const bar=document.getElementById('plan-bar');return bar&&bar.querySelector('.rc-pm');},
+  /* WHERE THE NOTES' READING IS KEPT while a plan stands: never shown (Areen, 14 Dec: "it still feels like a checklist
+     ... if the person wants to see what the AI has in mind can't they just ask?"), but the reading's poll that brings
+     the chat's replies lives on it. What waits for the user is the one live card (workspace/chat/live_card.js). */
+  _notesHost(live){
+    let host=document.getElementById('plan-notes');
+    if(!live){if(host)host.remove();return;}
+    if(host)return;
+    host=document.createElement('div');host.id='plan-notes';host.hidden=true;host.innerHTML='<div class="rc-pm"></div>';
+    (document.getElementById('input-bar')||document.body).appendChild(host);},
+  _pmEl(){const host=document.getElementById('plan-notes');return host&&host.querySelector('.rc-pm');},
 
   /* A REPLY THAT COMES LATER (NOTE-19): the send answered before the reading landed; "Reading…" stays where the
      reply will be, and the card's poll of the reading brings the reply, which takes its place */
@@ -435,7 +385,7 @@ export const Stage = {
     // the faces the requirements hold, once the reading is done: a sent face's mark on the model goes with its row
     const marks=()=>{const m=this._pm,p=this._pmParts;
       if(m&&m.status==='done'&&p&&p.faces)p.faces([...(m.rows||[]),...(m.unsure||[])].flatMap(r=>(r.faces||[]).map(f=>f.id)));};
-    const draw=()=>{this._pmDrawIn(el);this._pmPaint(el);this._pbLine();marks();};
+    const draw=()=>{this._pmDrawIn(el);this._pmPaint(el);marks();};
     this._pmDraw=draw;
     draw();
     // WHILE THE NOTES ARE READ the list follows the reading; a reply still owed to the user's last requirement

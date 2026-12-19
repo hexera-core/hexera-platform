@@ -211,6 +211,7 @@ def measure_delivered(here: Path, mesh_path: Path, rec: Mapping[str, Any], bid: 
             else:
                 resp = _fea_surface(ws, mesh_path, rec, bid, route)
             facts = summary_facts(resp) if resp else {}
+            _write_spreads(ws, resp)
         except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the build stands; these facts read not measured
             logger.warning("study worker: the surface measures were not made on %s", bid, exc_info=True)
         if keep is not None:
@@ -221,6 +222,21 @@ def measure_delivered(here: Path, mesh_path: Path, rec: Mapping[str, Any], bid: 
         return facts
     finally:
         shutil.rmtree(ws, ignore_errors=True)
+
+
+def _write_spreads(ws: Path, resp: Mapping[str, Any] | None) -> None:
+    """The Plot view's spreads of this mesh (render/plot_spreads: counts only), written beside its outputs."""
+    from meshpipeline.render import plot_spreads as PS
+    try:
+        if resp:
+            (ws / PS.NAME).write_text(json.dumps({"v": PS.VERSION, **PS.spreads_of(resp)}), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - a plot is never worth the build
+        logger.warning("study worker: the spreads were not written", exc_info=True)
+
+
+def spreads_key(study_id: Any, build: int) -> str:
+    from meshpipeline.render import plot_spreads as PS
+    return study_key(study_id, build, PS.NAME)
 
 
 def finalize_like_a_job(ws: Path, engine: str, route: Any) -> bool:
@@ -814,6 +830,13 @@ def keep_outputs(ws: Path, engine: str, study: Mapping[str, Any], build: int) ->
     finally:
         for f in scratch:
             Path(f).unlink(missing_ok=True)
+    spreads = ws / Path(spreads_key(study["id"], build)).name
+    if spreads.is_file():
+        try:
+            store.upload_file(local_path=spreads, object_key=spreads_key(study["id"], build),
+                              content_type="application/json")
+        except Exception:  # noqa: BLE001 - a plot is never worth the downloads
+            logger.warning("study worker: the spreads of build #%s were not kept", build, exc_info=True)
     record = ws / OUTPUTS_FILE
     record.write_text(json.dumps({"engine": engine, "outputs": rows}, default=str), encoding="utf-8")
     store.upload_file(local_path=record, object_key=study_key(study["id"], build, OUTPUTS_FILE),

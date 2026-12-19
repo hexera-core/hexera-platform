@@ -164,7 +164,7 @@
 
 /* ============================== no rims, a soft gloss ============================== */
 /* the main button: polished stone */
-#upload-btn,.gc-proceed,.v-btn.primary,.rp-dltrig{border:0!important;background:var(--rf-stone)!important;color:var(--rf-stone-ink)!important;
+.gc-proceed,.v-btn.primary,.rp-dltrig{border:0!important;background:var(--rf-stone)!important;color:var(--rf-stone-ink)!important;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 6px 16px -8px rgba(0,0,0,.7)}
 /* the quiet buttons and chips: filled, no outline */
 .chip:not(.chip-status),.v-btn:not(.primary),.rp-signoff,.vt button{border-color:transparent!important;background:var(--rf-fill);box-shadow:none}

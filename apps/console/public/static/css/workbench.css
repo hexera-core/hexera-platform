@@ -4,8 +4,9 @@
 /* /
    THE WORKBENCH.
 
-   Until a mesh lands the page is a conversation: a column of turns, the brief,
-   the timeline. The moment a mesh is delivered the mesh becomes the page - the
+   With no part yet the page is already this: the conversation beside an empty view with a
+   quiet place to drop one (viewer/start_view.js, .start-view below). A run opened with no
+   mesh yet is a conversation: a column of turns, the brief, the timeline. The moment a mesh is delivered the mesh becomes the page - the
    way a meshing tool gives its viewport the whole window - and the conversation
    moves into a drawer on the left, where it can be read, continued or folded
    away. Nothing in the conversation is rebuilt or lost: the same #stage and the
@@ -53,7 +54,6 @@
    it folded the mesh away with the chat and left a blank page (14 Dec). In the file bar it sits in
    the drawer column, so no click meant for the canvas can land on it. */
 #upload-bar #wb-toggle{flex:none;height:28px;padding:0 10px 0 9px}
-#upload-bar #upload-btn{margin-left:auto}
 /* a notice still drops in below the floating chips, the way it used to sit below the bar */
 #app.wb>#notice.show{margin-top:48px}
 
@@ -197,3 +197,42 @@
   #app.wb.intake:not(.wb-collapsed){grid-template-columns:minmax(0,1fr)}
   .iv-split{display:none}
 }
+
+/* NO PART YET (viewer/start_view.js): the empty 3D view, on the canvas the part will be drawn on, with one quiet line in
+   its middle - where to drop it, then how the upload goes, then why a file was not taken. */
+#workbench>.start-view{flex:1 1 0;min-height:0;min-width:0;display:grid;place-items:center;padding:24px;overflow:auto;
+  background:linear-gradient(180deg,var(--viewer-canvas-top) 0%,var(--viewer-canvas) 100%);transition:box-shadow .15s}
+#app.wb>#workbench.ws-on:has(>.start-view){background:var(--background)}
+@media(min-width:901px){#app.wb>#workbench.ws-on:has(>.start-view){padding-top:44px}}
+#workbench[data-ws-show]:not([data-ws-show~="viewer"])>.start-view{display:none}
+.start-view>*{grid-area:1/1}
+.start-view:not([data-state="new"])>.stv-ask,.start-view:not([data-state="busy"])>.stv-now,
+.start-view:not([data-state="failed"])>.stv-fail{display:none}
+/* the address's part is being read: no name is guessed for it */
+#workbench:has(>.start-view[data-opening])>.ws-top :is(.ws-cr-sep,.ws-cr-part){visibility:hidden}
+.stv-ask{display:flex;flex-direction:column;align-items:center;gap:8px;max-width:46ch;text-align:center}
+.stv-mark{width:20px;height:20px;margin-bottom:4px;color:var(--text-muted)}
+.stv-lead,.stv-now,.stv-fail{margin:0;color:var(--text);font:400 14px/1.5 var(--sans)}
+.stv-now{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.stv-browse{padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer;
+  text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--text-faint)}
+.stv-browse:hover{color:var(--text-bright);text-decoration-color:currentColor}
+.stv-browse:focus-visible{outline:2px solid var(--focus);outline-offset:4px;border-radius:2px}
+/* (its line is kept from the first paint: the list comes with the server's answer, and nothing moves for it) */
+#start-formats{min-height:1.55em;color:var(--text-muted);font:400 12px/1.55 var(--sans);text-wrap:pretty}
+#start-formats summary{cursor:pointer;list-style:none}
+#start-formats summary::-webkit-details-marker{display:none}
+#start-formats summary:hover{color:var(--text)}
+#start-formats [open]>summary{margin-bottom:6px}
+.stv-err{order:-1;margin:0 0 14px;color:var(--danger);font:400 13px/1.5 var(--sans);text-wrap:pretty}
+.stv-err:empty{display:none}
+/* a file held over the page: the view answers, the chat stays still */
+.dragover #app:has(.start-view) #stage{outline:0}
+.dragover .start-view{box-shadow:inset 0 0 0 2px var(--border-bright)}
+/* stacked narrow: the view is as tall as it needs, so the chat box stays on the first screen */
+@media(max-width:900px){
+  #app.wb:has(>#workbench>.start-view)>#workbench{min-height:44vh}
+  #app.wb:has(>#workbench>.start-view)>#stage{max-height:none}
+}
+/* words typed before the part is in: what they wait for, under the bubble */
+.im.user>.held-note{margin-top:4px;color:var(--text-faint);font:400 12px/1.4 var(--sans)}

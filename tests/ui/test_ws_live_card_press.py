@@ -51,7 +51,7 @@ def test_the_press_sends_the_id_and_revision_on_screen_once(page, base_url):
       return {r, posts: S.posts, held: S.held(), lines: S.lines().slice(-2)}; })()""")
     assert got["posts"] == [{"id": "c1", "revision": 1}] and got["r"] == [True, False], got
     assert got["held"]["state"] == "approved" and got["held"]["can_approve"] is False
-    assert got["lines"] == ["Proceed", "Three meshes are building."]
+    assert got["lines"][-1] == "Three meshes are building." and "Proceed" not in got["lines"]
     assert_clean(page, "the press")
 
 

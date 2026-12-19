@@ -249,6 +249,37 @@ export function histogramOf(b, measure = "scaled_jacobian") {
   return { measure, limit, n, bins };
 }
 
+/** GET .../spreads: what the demo mesh's elements measure, as counts (bell-shaped around the build's own numbers). */
+export function spreadsOf(b) {
+  const n = b.facts.cells || 0;
+  if (!n) return { build: b.number, default: null, measures: [], note: `Build #${b.number} has no mesh to plot.` };
+  const bars = (edges, mid, width, log) => {
+    const at = (v) => (log ? Math.log(v) : v);
+    const w = edges.slice(1).map((to, i) => Math.exp(-(((at(edges[i]) + at(to)) / 2 - at(mid)) ** 2) / (2 * width * width)));
+    const sum = w.reduce((s, x) => s + x, 0) || 1;
+    return w.map((x, i) => ({ from: edges[i], to: edges[i + 1], count: Math.round(n * x / sum), past: 0, band: "ok" }));
+  };
+  const steps = (a, z, d) => Array.from({ length: Math.round((z - a) / d) + 1 }, (_, i) => Number((a + i * d).toFixed(6)));
+  const tens = (a, z, per) => {
+    const i0 = Math.floor(Math.log10(a) * per), i1 = Math.ceil(Math.log10(z) * per);
+    return Array.from({ length: i1 - i0 + 1 }, (_, i) => Number((10 ** ((i0 + i) / per)).toPrecision(6)));
+  };
+  const bad = Math.max(0, Math.min(1, (0.3 - (b.facts.worst_shape || 0.2)) / 0.25));
+  const one = (measure, label, unit, limit, scale, bins, drawn) => {
+    bins.forEach((x) => { if (limit !== null && x.from >= limit) { x.past = x.count; x.band = x.count ? "past" : "ok"; } });
+    return { measure, label, unit, noun: "cell", where: "whole", limit, n: bins.reduce((s, x) => s + x.count, 0),
+             past: bins.reduce((s, x) => s + x.past, 0), scale, held_low: false, held_high: false, drawn, bins };
+  };
+  const mid = b.facts.size_median_mm || b.facts.base_size_mm || 4;
+  const lo = b.facts.size_min_mm || mid / 8, hi = b.facts.size_max_mm || mid * 10;
+  return { build: b.number, default: "non_ortho", note: "", measures: [
+    one("non_ortho", "Non-orthogonality", "\u00b0", 70, "linear", bars(steps(0, 80, 5), 14 + 14 * bad, 11 + 4 * bad), true),
+    one("skewness", "Skewness", "", 4, "linear", bars(steps(0, 4, 0.25), 0.5 + 0.4 * bad, 0.45 + 0.2 * bad), true),
+    one("size", "Cell size", "mm", null, "log", bars(tens(lo, hi, 10), mid, 0.7, true), false),
+    one("size_step", "Growth between neighbours", "", null, "linear", bars(steps(1, 2, 0.1), b.facts.growth || 1.2, 0.12), false),
+  ] };
+}
+
 export function diffOf(part, v, from) {
   const a = part.builds.find((b) => b.number === from.build), z = part.builds.find((b) => b.number === v.build);
   const settings = [], numbers = [];
@@ -401,6 +432,7 @@ export function install({ seed = null, now = Date.now() } = {}) {
     [/^\/api\/v1\/parts\/[^/]+\/builds\/(\d+)\/outputs$/, (m) => { const b = byN(m[1]); return b ? json({ outputs: outputsOf(b, useSeed) }) : missing(); }],
     [/^\/api\/v1\/parts\/[^/]+\/builds\/(\d+)\/histogram$/, (m, u) => {
       const b = byN(m[1]); return b ? json(histogramOf(b, u.searchParams.get("measure") || "scaled_jacobian")) : missing(); }],
+    [/^\/api\/v1\/parts\/[^/]+\/builds\/(\d+)\/spreads$/, (m) => { const b = byN(m[1]); return b ? json(spreadsOf(b)) : missing(); }],
     [/^\/api\/v1\/parts\/[^/]+\/builds\/(\d+)$/, (m) => { const b = byN(m[1]); return b ? json(clone(b)) : missing(); }],
     [/^\/api\/v1\/parts\/[^/]+\/builds$/, () => json({ builds: part.builds.map(summaryOf) })],
     [/^\/api\/v1\/parts\/[^/]+\/fields$/, () => json({ fields: clone(part.fields) })],

@@ -131,6 +131,29 @@ export async function getLiveCard(sessionId) {
   return (await r.json()).card || null;
 }
 
+/** THE SLOT ABOVE THE CHAT BOX in one read: {card, part_reading} - the live card (or null) and how the part's reading
+ *  goes ({state: "running" | "done" | "failed", why, seconds} or null). */
+export async function getCardState(sessionId) {
+  const r = await apiFetch(`/api/v1/chat/card/${sessionId}`, { headers: headers() });
+  if (!r.ok) throw await readError(r);
+  const d = await r.json();
+  return { card: d.card || null, part_reading: d.part_reading || null };
+}
+
+/** THE CARD'S REPAIR CHOICE ("direct" | "repair"), saved at once. Resolves to {card}. Refused (an older revision, a
+ *  locked choice): throws with the server's line, and the card as it now stands on `card`. */
+export async function setCardRepair(sessionId, id, revision, choice) {
+  const r = await apiFetch(`/api/v1/chat/card/${sessionId}/repair`,
+    { method: "POST", headers: headers(), body: JSON.stringify({ id, revision, choice }) });
+  if (r.ok) return r.json();
+  const body = await r.json().catch(() => ({}));
+  const d = body && body.detail;
+  const err = new Error((d && d.message) || (typeof d === "string" ? d : "") || r.statusText);
+  if (d && typeof d === "object" && "card" in d) err.card = d.card;
+  err.status = r.status;
+  throw err;
+}
+
 /** THE CARD'S PROCEED, the only request that starts anything (Areen, 18 Dec): the card's id and the revision on screen.
  *  Resolves to {card, reply, job_id, study_id, change_of}. Refused (an older revision, something missing): throws with
  *  the server's line, and the card as it now stands on `card`. */
