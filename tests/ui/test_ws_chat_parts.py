@@ -29,6 +29,10 @@ LONG = {"kind": "build", "ref": 9, "title": "Build #9 · Passed", "rows": [
     "more": 0, "buttons": []}
 
 LOAD = """(async () => {
+  // the chat package's own listeners (the viewer card's "view" push, chat/index.js) are in only once the page's package
+  // loader is done: the page is ready before that, and a busy machine pushed the view to nobody (19 Dec, hexsweep-7)
+  const names = await (await import('/static/js/workspace/plugins.js')).loaded;
+  if (!names.includes('chat')) throw new Error('the chat package did not load: ' + JSON.stringify(names));
   const fc = await import('/static/js/workspace/chat/fact_card.js');
   const sl = await import('/static/js/workspace/chat/step_lines.js');
   const ct = await import('/static/js/workspace/chat/controls.js');
