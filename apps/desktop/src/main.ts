@@ -6,6 +6,7 @@ import {
   APP_USER_MODEL_ID,
   SESSION_PARTITION,
   WINDOW_BACKGROUND_COLOR,
+  isArtifactDownloadUrl,
   isInAppNavigation,
   isSafeExternalUrl,
   resolveConsoleUrl,
@@ -62,6 +63,11 @@ function createWindow(initialUrl: string = consoleUrl.toString()): BrowserWindow
     win.show();
   });
 
+  // Keep the native title bar pinned to "Hexera" instead of adopting the web page's <title>.
+  win.on("page-title-updated", (event) => {
+    event.preventDefault();
+  });
+
   const persistBounds = () => {
     if (win.isDestroyed()) {
       return;
@@ -92,6 +98,11 @@ function createWindow(initialUrl: string = consoleUrl.toString()): BrowserWindow
   });
 
   win.webContents.on("will-navigate", (event, url) => {
+    if (isArtifactDownloadUrl(url)) {
+      event.preventDefault();
+      win.webContents.downloadURL(url);
+      return;
+    }
     if (!isInAppNavigation(url, consoleUrl.origin)) {
       event.preventDefault();
       openExternalSafely(url);

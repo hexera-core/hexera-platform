@@ -6,6 +6,8 @@ export const WINDOW_BACKGROUND_COLOR = "#050505";
 
 const AUTH_HOST_SUFFIXES = [".firebaseapp.com", ".web.app"];
 const AUTH_EXACT_HOSTS = new Set(["accounts.google.com", "identitytoolkit.googleapis.com"]);
+const DOWNLOAD_EXACT_HOSTS = new Set(["storage.googleapis.com"]);
+const DOWNLOAD_HOST_SUFFIXES = [".storage.googleapis.com"];
 
 export function resolveConsoleUrl(env: NodeJS.ProcessEnv = process.env): URL {
   const raw = env.HEXERA_DESKTOP_URL?.trim();
@@ -41,6 +43,23 @@ export function isInAppNavigation(candidate: string, appOrigin: string): boolean
     return true;
   }
   return AUTH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
+export function isArtifactDownloadUrl(candidate: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (DOWNLOAD_EXACT_HOSTS.has(host)) {
+    return true;
+  }
+  return DOWNLOAD_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
 
 export function isSafeExternalUrl(candidate: string): boolean {

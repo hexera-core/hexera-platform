@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   DEFAULT_CONSOLE_URL,
+  isArtifactDownloadUrl,
   isInAppNavigation,
   isSafeExternalUrl,
   resolveConsoleUrl,
@@ -42,6 +43,21 @@ describe("isInAppNavigation", () => {
     assert.equal(isInAppNavigation("https://checkout.stripe.com/c/pay/cs_test", origin), false);
     assert.equal(isInAppNavigation("file:///tmp/test.html", origin), false);
     assert.equal(isInAppNavigation("not-a-url", origin), false);
+  });
+});
+
+describe("isArtifactDownloadUrl", () => {
+  it("recognises signed GCS artifact download URLs", () => {
+    assert.equal(
+      isArtifactDownloadUrl("https://storage.googleapis.com/prod-artifacts/mesh.vtp?X-Goog-Signature=abc"),
+      true,
+    );
+    assert.equal(
+      isArtifactDownloadUrl("https://prod-artifacts.storage.googleapis.com/mesh.vtp"),
+      true,
+    );
+    assert.equal(isArtifactDownloadUrl("http://storage.googleapis.com/mesh.vtp"), false);
+    assert.equal(isArtifactDownloadUrl("https://hexera.ai/pricing"), false);
   });
 });
 
