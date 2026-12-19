@@ -1700,7 +1700,10 @@ async def arm_for_press(session_id, owner_id: str, *, organization_id: str = "",
         if run is not None and run.live:
             return "This part's mesh is still being made. Proceed opens when it ends.", None
         if not approval or not approval.get("payload") or approval.get(ap.PART_REOPENED):
-            return NO_PLAN_REPLY, None
+            # A PLAN OPUS MADE BEFORE THE INTAKE'S PLAN STEP (18 Dec): the record is made now, from its route
+            approval = await _engineer_approval(db, locked, str(owner_id), gate, session_repo=session_repo)
+            if approval is None:
+                return NO_PLAN_REPLY, None
         if run is not None and getattr(locked, "job_id", None):
             await session_repo.release_job(db, session_id)
         inbound = InboundMessage(session_id=session_id, owner_id=str(owner_id), content="Proceed",
@@ -1716,6 +1719,38 @@ async def arm_for_press(session_id, owner_id: str, *, organization_id: str = "",
         await db.commit()
     async with db_factory() as db:
         return "", await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+
+
+async def _engineer_approval(db, locked, owner_id: str, gate: dict, *, session_repo) -> dict | None:
+    """THE APPROVAL RECORD OF A PLAN OPUS MADE BEFORE THE INTAKE'S PLAN STEP (18 Dec): made at the press, under its lock,
+    for the route the words chose (an FEA solid, or flow round a CAD body), with the confirmed engine selection beside
+    it in `gate`; the session's purpose and dimensionality are written as the intake writes them. None when the
+    session is not on such a route or its file is not there (the press then says there is no plan)."""
+    import asyncio
+    import logging
+
+    from meshpipeline.application import engineer_chat as EC
+    from meshpipeline.application.geometry_materializer import source_ref_for_session
+    route = await asyncio.to_thread(EC.early_route, locked)
+    if route not in (EC.EARLY_FEA, EC.EARLY_CFD):
+        return None
+    source_ref = await source_ref_for_session(db, locked, owner_id)
+    if source_ref is None:
+        return None
+    ref = getattr(locked, "geometry_source", None)
+    payload = ap.engineer_payload(route, domain=str(getattr(ref, "original_filename", "") or ""),
+                                  patches=list(getattr(locked, "intake_patches", None) or []))
+    users = sum(1 for m in getattr(locked, "messages", None) or [] if isinstance(m, dict) and m.get("role") == "user")
+    snap, sel = ap.create_for_engineer(owner_id=owner_id, session_id=str(locked.id), payload=payload,
+                                       source_ref=source_ref, revision=str(gate.get("revision") or "engineer"),
+                                       proposal_msg_count=users)
+    gate["selection"] = sel
+    await session_repo.set_purpose(db, locked.id, payload["purpose"])
+    await session_repo.set_dimensionality(db, locked.id, payload["dimensionality"])
+    await session_repo.set_input_kind(db, locked.id, payload["input_kind"])
+    logging.getLogger(__name__).info("intake message: the plan Opus made before the plan step gets its approval record "
+                                     "now (%s) - session=%s", route, locked.id)
+    return snap
 
 
 async def engineer_unit_change(session_id, unit, *, session_repo, db_factory) -> dict:

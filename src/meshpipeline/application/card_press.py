@@ -35,6 +35,8 @@ OLD_CARD = "The card has changed since. This is the plan now: check it, then pre
 NO_CARD = "There is no plan to start yet. Say what you want to mesh and Opus will put it on a card."
 STILL_STARTING = "It is starting. Give it a moment."
 NOT_STARTED = "It did not start: {why}. Nothing is running. Press Proceed to try again."
+#: Proceed is off while the part is still being read
+READING_FIRST = "The part is still being read. Proceed opens when it is done."
 #: why the repair choice was not changed, in plain words
 REPAIR_FIXED = "This card's repair can't be changed: {why}"
 #: THE PART CHECK'S FINDINGS THAT SUGGEST REPAIRING FIRST (the clean check's error codes, cad/edge_health), in words
@@ -143,6 +145,11 @@ async def missing(session: Any, row: dict[str, Any] | None, *, db_factory: Calla
     try:
         if await asyncio.to_thread(_engineer, session) and await asyncio.to_thread(_opus_answering, sid):
             return OPUS_ANSWERING       # (what he typed last may change what is on the card, whatever its kind)
+        if kind in ("plan", "study", "family"):
+            # (the part is read from the upload on: what the card builds needs it read - 18 Dec)
+            reading = await asyncio.to_thread(part_reading, sid)
+            if reading is not None and reading["state"] == "running":
+                return READING_FIRST
         if kind not in ("plan", "change"):
             return ""
         if await _run_going(session, db_factory):
@@ -446,5 +453,5 @@ _STARTS: dict[str, Callable[[_Ask, Any, dict[str, Any]], Awaitable[dict[str, Any
     "plan": _start_plan, "study": _start_study, "family": _start_family, "version": _start_version,
     "change": _start_change}
 
-__all__ = ["NO_CARD", "OLD_CARD", "Pressed", "REPAIR_FIXED", "Refused", "choose_repair", "current", "missing", "press",
+__all__ = ["NO_CARD", "OLD_CARD", "READING_FIRST", "Pressed", "REPAIR_FIXED", "Refused", "choose_repair", "current", "missing", "press",
            "part_reading", "repair_hint", "sync_plan"]

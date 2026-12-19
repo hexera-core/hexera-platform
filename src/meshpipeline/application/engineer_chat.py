@@ -18,6 +18,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +91,104 @@ def cfd_path(session) -> bool:
 
 
 def purpose_of(session) -> str:
-    """The engineer's job on this session: "cfd" on the external CFD path, else "fea"."""
+    """The engineer's job on this session: "cfd" on the external CFD path (or, before the plan step, when the words
+    say flow round the body), else "fea"."""
+    try:
+        early = early_route(session)
+    except Exception:  # noqa: BLE001 - unknown: the session's own route, as before
+        early = None
+    if early is not None:
+        return "cfd" if early == EARLY_CFD else "fea"
     return "cfd" if cfd_path(session) else "fea"
+
+
+# --------------------------------------------------------------------------------- Opus from the upload on (18 Dec)
+#: what the words of a session before its plan step say the mesh is for: an FEA solid, flow round a CAD body, or
+#: nothing yet (Opus then says what the part is and asks what the mesh is for)
+EARLY_FEA, EARLY_CFD, EARLY_UNSAID = "fea", "cfd", ""
+#: beside the record: the route the last turn was asked on, read by the turn itself (engineer/ws_tools/early_turn)
+EARLY = "early.json"
+#: what Opus is told while the user has not said what the mesh is for
+UNSAID_LINE = ("\nTHE USER HAS NOT SAID WHAT THE MESH IS FOR YET. Answer what they said; say in a line or two what the "
+               "part is, from what is known; and ask what the mesh is for: structural FEA, or a flow (through the part "
+               "or around it). Make no plan and put nothing on the card until they say.")
+
+
+def _generic_upload(ref: Any) -> bool:
+    """The upload is read by the generic part check (CAD or a triangle file): not a whole thermal model, nor a drawing."""
+    from pathlib import PurePath
+
+    from meshpipeline.contracts.intake_formats import INTAKE_FORMATS
+    suffix = (str(getattr(ref, "suffix_hint", "") or "")
+              or PurePath(str(getattr(ref, "original_filename", "") or "")).suffix).lower()
+    if not suffix:
+        return True
+    fmt = next((f for f in INTAKE_FORMATS if suffix in tuple(s.lower() for s in f.suffixes)), None)
+    return fmt is None or not str(getattr(fmt, "check_mode", "") or "")
+
+
+def _stage_says_solid(session) -> bool:
+    """The part check's stage left the part a solid (not a shell, nor shell + solid); unknown is a solid."""
+    try:
+        from meshpipeline.application import shell_check
+        mesh_as, _ = shell_check.confirmed_choice(str(session.id), notes=list(getattr(session, "user_notes", None)
+                                                                              or []))
+    except Exception:  # noqa: BLE001 - unknown is the solid, as the run reads it
+        return True
+    return mesh_as not in ("shell", "mixed")
+
+
+def early_route(session) -> str | None:
+    """OPUS FROM THE UPLOAD ON (Areen, 18 Dec): a session before its plan step whose every message Opus answers at once
+    - EARLY_FEA (an FEA solid), EARLY_CFD (flow round a CAD body) or EARLY_UNSAID (nothing said yet). None when it is
+    not Opus's this way: the plan step reached (applies), a run going, no upload yet, a whole thermal model or a drawing,
+    a shell, flow through the part, electronics cooling."""
+    if session is None or not getattr(session, "id", None) or getattr(session, "job_id", None):
+        return None
+    ref = getattr(session, "geometry_source", None)
+    if ref is None or not _generic_upload(ref) or applies(session):
+        return None
+    from meshpipeline.application import purpose_map as pm
+    from meshpipeline.engines import cfd_engineer as CE
+    messages = list(getattr(session, "messages", None) or [])
+    # (THE LATEST WORD ON THE ANALYSIS WINS, as the part check reads it: a session whose analysis changed after its
+    # check carries the old one in its purpose until the new plan is pressed)
+    reading = pm.reading_for(messages)
+    if not reading.route and str(getattr(session, "purpose", "") or ""):
+        return EARLY_CFD if cfd_path(session) else EARLY_FEA if solid_path(session) else None
+    if reading.route == pm.ROUTE_FEA:
+        return EARLY_FEA if pm.solid_fea(reading, messages) and _stage_says_solid(session) else None
+    if reading.route == pm.ROUTE_FLOW:
+        if reading.topology == "internal" or not CE.cad_upload(ref):
+            return None
+        return EARLY_CFD if reading.topology == "external" else EARLY_UNSAID
+    return None if reading.route else EARLY_UNSAID
+
+
+def mark_early(session_id: str, route: str | None) -> None:
+    """The route this turn is asked on, kept for the turn (None: the plan step or after it). Never raises."""
+    from meshpipeline.artifact_keys import engineer_chat_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / EARLY
+            p.write_text(json.dumps({"route": "plan" if route is None else str(route), "at": time.time()}),
+                         encoding="utf-8")
+            get_object_store().upload_file(local_path=p, object_key=engineer_chat_key(str(session_id), EARLY),
+                                           content_type="application/json")
+    except Exception:  # noqa: BLE001 - the turn then plans as before
+        logger.warning("engineer chat: the early route was not kept - session=%s", session_id, exc_info=True)
+
+
+def purpose_unsaid(session_id: str) -> bool:
+    """Whether this part's last turn was asked before the user said what the mesh is for: no plan, no card."""
+    from meshpipeline.artifact_keys import engineer_chat_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        got = json.loads(get_object_store().get_bytes(object_key=engineer_chat_key(str(session_id), EARLY)))
+    except Exception:  # noqa: BLE001 - none kept: as before
+        return False
+    return isinstance(got, dict) and got.get("route") == EARLY_UNSAID
 
 
 # ------------------------------------------------------------------------------------------------------- the owed
@@ -381,7 +478,8 @@ def wake_reading(session_id: str, state: str) -> bool:
             job = await _job(db, str(row.job_id)) if row is not None and getattr(row, "job_id", None) else None
             return row, job is not None and job.status not in TERMINAL_STATES
     row, going = _in_own_loop(load)
-    if row is None or going or not applies(row):
+    # (before the plan step too: Opus answers from the upload on, and the part read is its to tell - 18 Dec)
+    if row is None or going or not (applies(row) or early_route(row) is not None):
         return False
     return bool(ask(row, owner_id=str(row.owner_id), kind=PART_READ_KIND,
                     text=PART_READ_TEXT if state == "done" else PART_NOT_READ_TEXT))
@@ -794,11 +892,13 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     session.on_live = on_live
     # THE PART'S BUILDS (workspace A1): look_builds / look_build read the ledger's copy beside the record
     session.builds_of = lambda: read_builds(session_id)
+    # (nothing said yet of what the mesh is for: no plan, so no card - 18 Dec)
+    unsaid = await asyncio.to_thread(purpose_unsaid, session_id)
     if on_reply is not None:
         # (the reply with what the plan card shows, as the turn's end would write it - the card first, so a page that
         # fetches the reply finds the card it speaks of)
         def said(text: str) -> None:
-            if not running:
+            if not running and not unsaid:
                 _plan_card(session_id, session, began)
             on_reply(text, str(session.s.get("card_plan") or ""), bool(session.s.get("plan_to_build")),
                      bool(session.t.get("corrected")))
@@ -811,7 +911,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     ctx = {"context": context} if context else {}
     out = await session.talk(words, picks=_picks(faces, text), images=images, running=running, into=into, **ctx)
     session.save()
-    if not running:
+    if not running and not unsaid:
         _plan_card(session_id, session, began)       # (a turn that ended on a question has changed the plan too)
     if str(part.reading.get("state") or "done") != read_before:
         # (the reading moved on since the last turn: the page reads the card and the reading again - GET /chat/card)
@@ -824,5 +924,6 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
             bool(session.s.get("plan_to_build")))
 
 
-__all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "PART_READ_KIND", "TALK_LIMIT_S", "applies", "ask", "collect",
-           "keep_unasked", "owed", "plan_of", "run_talk", "solid_path", "wake_reading"]
+__all__ = ["EARLY_CFD", "EARLY_FEA", "EARLY_UNSAID", "FIRST_ASK", "NO_ANSWER", "OWED", "PART_READ_KIND",
+           "TALK_LIMIT_S", "UNSAID_LINE", "applies", "ask", "collect", "early_route", "keep_unasked", "mark_early", "owed",
+           "plan_of", "purpose_unsaid", "run_talk", "solid_path", "wake_reading"]
