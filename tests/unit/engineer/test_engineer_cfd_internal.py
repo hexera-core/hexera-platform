@@ -257,5 +257,5 @@ def test_the_engineer_switches_the_walls_curvature_cells_inside_a_part():
     assert "curvature_points" not in cmd and not said["auto_refinement"]["done"]
     cmd, _said = _cmd([{"id": "a", "op": "auto_refinement", "on": True, "points_per_circle": 24}])
     assert cmd["curvature_points"] == 24
-    assert IM.curvature_points({}) == IM.CURVATURE_POINTS == HI.IM_CURVATURE
+    assert IM.curvature_points({}) == IM.CURVATURE_POINTS == HI.internal_defaults()["curved_faces"]["cells_a_turn"]
     assert IM.curvature_points({"curvature_points": 0}) == 0

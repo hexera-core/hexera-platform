@@ -289,10 +289,13 @@ def _fea_surface(ws: Path, mesh: Path, rec: Mapping[str, Any], bid: str, route: 
     return hook(ws, roles={}, units=COMPLETED_MESH_UNIT.value) if hook is not None else None
 
 
-#: the route's own staging a job's distance to the input is measured against (engines/cad_fidelity: inside a part the
-#: staged fluid boundary, else the uploaded surface in metres)
-REFERENCE_FILES = ("input.stl", "fluid_boundary.stl")
-REFERENCE_DIRS = ("_internal_stls",)
+def _reference_names() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(files, folders) of the route's own staging a job's distance to the input is measured against
+    (engines/cad_fidelity: inside a part the staged fluid boundary, else the uploaded surface in metres), as the
+    staging names them."""
+    from meshpipeline.cad.triangle_solid import SURFACE_FILE
+    from meshpipeline.engines.bodyfit.internal import FLUID_BOUNDARY, STAGED_DIR
+    return (SURFACE_FILE, FLUID_BOUNDARY), (STAGED_DIR,)
 
 
 def _stage_reference(ws: Path, route: Any) -> None:
@@ -302,20 +305,22 @@ def _stage_reference(ws: Path, route: Any) -> None:
     as input.stl in metres. A CAD part's B-rep is _stage_brep's. LOCAL FIX, NEVER FATAL: what cannot be laid reads
     not measured."""
     try:
+        files, folders = _reference_names()
+        surface = files[0]
         base = Path(str(getattr(route, "base", "") or ""))
         if str(getattr(route, "base", "") or "") and base.is_dir():
-            for name in REFERENCE_FILES:
+            for name in files:
                 if (base / name).is_file() and not (ws / name).exists():
                     shutil.copy2(base / name, ws / name)
-            for name in REFERENCE_DIRS:
+            for name in folders:
                 if (base / name).is_dir() and not (ws / name).exists():
                     shutil.copytree(base / name, ws / name)
         cad = Path(str(getattr(route, "cad", "") or ""))
-        if not (ws / "input.stl").exists() and cad.is_file() and cad.suffix.lower() == ".stl":
+        if not (ws / surface).exists() and cad.is_file() and cad.suffix.lower() == ".stl":
             from meshpipeline.cad.stl_io import write_stl_binary
             from meshpipeline.engineer.gmsh_facts import surface_triangles
             k = float(getattr(route, "k", 1.0) or 1.0) * 1e-3
-            write_stl_binary(ws / "input.stl", surface_triangles(cad) * k)
+            write_stl_binary(ws / surface, surface_triangles(cad) * k)
     except Exception:  # noqa: BLE001 - the build stands; its distance to the input reads not measured
         logger.warning("study worker: the input surface was not laid beside the build", exc_info=True)
 
