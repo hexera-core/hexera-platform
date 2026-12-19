@@ -89,12 +89,6 @@ MEDIAN_MOVED = 0.25
 STUCK_STOP = 2
 #: how many times the cells of the try it replaces a study worker's fix of its bad spots may have (_worker_fix_gains)
 WORKER_FIX_CELL_ROOM = 1.25
-#: HOW FAR A FAMILY LEVEL'S COUNT MAY MOVE FROM ITS PLAN (19 Dec lab shaft: the coarse level kept a try with a finer size
-#: on the end chamfers, 3,680 cells against 1,441 planned - more than the medium - and round 1 stepped 0.95 / 1.26):
-#: a try further off than this, and further off than the best so far, is not kept; a fix that needs more goes on every
-#: level (fix_family). A level 5 % over and its neighbour 5 % under move their step by about 0.04 at 1.3; at 15 % the
-#: lab plate's medium fix, 14 % over, stepped 1.37
-FAMILY_LEVEL_BAND = 0.05
 #: WHOLE-PART REBUILDS THAT DO NOT BEAT THE BEST (live job 0402ab09, 18 Dec: three full rebuilds of a valve housing,
 #: each worse than the first): after this many in a row a build is refused unless it reworks spots on the best build
 #: (rework_region) - Opus still decides; this only stops endless restarts
@@ -2034,11 +2028,39 @@ class EngineerSession:
             rec["not_kept"] = {"kept": self.t["best"], "worse_on": worse}
         return False
 
+    def most_cells(self) -> int:
+        """The most cells a build of this session may have: a family level's planned count and band, else the brief's
+        ceiling (the study's: the count the user typed, else the policy's), else the policy's count built without
+        asking."""
+        b = self.brief or {}
+        if self.role == "worker" and b.get("family_cells") and b.get("family_band"):
+            return int(float(b["family_cells"]) * (1.0 + float(b["family_band"])))
+        if b.get("cell_ceiling"):
+            return int(b["cell_ceiling"])
+        from meshpipeline.settings.policy import CELL_BUILD_WITHOUT_ASKING
+        return int(CELL_BUILD_WITHOUT_ASKING)
+
+    def _with_room(self, controls: list[dict[str, Any]], route: Any = None) -> list[dict[str, Any]]:
+        """On the tetrahedral route (its region tools read it: engines/gmsh/fea_region_tools), every rework told the
+        most cells the build may have, so a local change is sized to fit, said (19 Dec lab plate: a 0.05 mm re-mesh
+        asked gmsh for millions of elements on a 2,365-cell level and hung 20 minutes). The commands kept in the record
+        are as Opus set them."""
+        if route is not None and str(getattr(route, "name", "")) != "gmsh":
+            return controls
+        most = self.most_cells()
+        return [dict(c, args={**(c.get("args") or {}), "most_elements": most}) if c.get("op") == "rework" else c
+                for c in controls]
+
     def _off_family_step(self, rec: dict[str, Any]) -> list[str]:
-        """Why a family level's try is not kept for its count: it is more than FAMILY_LEVEL_BAND off the level's
-        planned count, and further off than the best so far. [] for any other build."""
-        planned = float((self.brief or {}).get("family_cells") or 0) if self.role == "worker" else 0.0
-        if planned <= 0:
+        """Why a family level's try is not kept for its count: it is further off the level's planned count than the
+        brief's band (family_band: the level's share of the ratio's tolerance, application/version_service.level_band),
+        and further off than the best so far. [] for any other build.
+        (19 Dec lab shaft: the coarse level kept a try with a finer size on the end chamfers, 3,680 cells against 1,441
+        planned, and round 1 stepped 0.95 / 1.26; a fixed 15 % let the lab plate's medium fix, 14 % over, step 1.37.)"""
+        b = self.brief or {}
+        planned = float(b.get("family_cells") or 0) if self.role == "worker" else 0.0
+        band = float(b.get("family_band") or 0)
+        if planned <= 0 or band <= 0:
             return []
         best = self.s["builds"].get(self.t["best"] or "") or {}
 
@@ -2046,10 +2068,10 @@ class EngineerSession:
             n = (r.get("numbers") or {}).get("elements")
             return abs(float(n) / planned - 1.0) if n else None
         new, old = off(rec), off(best)
-        if new is None or old is None or new <= FAMILY_LEVEL_BAND or new <= old + 0.01:
+        if new is None or old is None or new <= band or new <= old:
             return []
         n = int((rec.get("numbers") or {}).get("elements"))
-        return [f"{n:,} cells, more than {FAMILY_LEVEL_BAND:.0%} off this family level's planned {int(planned):,}: "
+        return [f"{n:,} cells, more than {band:.1%} off this family level's planned {int(planned):,}: "
                 "it would break the family's step. Report the fix instead; the lead puts it on every level"]
 
     def _worker_fix_gains(self, rec: dict[str, Any], scores: dict[str, float]) -> bool:
@@ -2156,7 +2178,8 @@ class EngineerSession:
             self.t["locked"] = ACC.digest(self.t["lines"])
         bid = f"b{self.s['next_build']}"
         self.s["next_build"] += 1
-        res: BuildResult = await asyncio.to_thread(route.build, self.dir, bid, [dict(c) for c in self.s["controls"]],
+        res: BuildResult = await asyncio.to_thread(route.build, self.dir, bid,
+                                                   self._with_room([dict(c) for c in self.s["controls"]], route),
                                                    stall_s=self.caps.stall_s)
         rec = {**res.to_dict(), "engine": self.s["engine"], "controls": [dict(c) for c in self.s["controls"]],
                "note": str(a.get("note") or ""), "turn": len(self.s["turns"]), "time": round(time.time(), 3)}

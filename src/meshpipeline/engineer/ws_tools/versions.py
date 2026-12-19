@@ -86,6 +86,10 @@ FIX_FAMILY = _tool(
      "fix": {"type": "array", "items": BC.ITEM,
              "description": "your own commands for bad spots no level's fix cleared, written in the medium mesh's "
                             "sizes: they join the shared fix and every level gets them scaled"},
+     "remove": {"type": "array", "items": {"type": "object"},
+                "description": "settings to take out of the shared fix, each named as the shared fix lists it: its op "
+                               "and places (e.g. {\"op\": \"size\", \"where\": [\"F3\"]}); every rebuilt level "
+                               "drops it and no level's fix brings it back. Name the levels to rebuild in roles"},
      "why": {"type": "string", "description": "one line the user reads on the round"}},
     ["roles", "why"])
 
@@ -211,7 +215,7 @@ async def fix_family(session: Any, args: dict) -> dict:
         study = await asyncio.to_thread(LEAD.current_study, sid, args.get("study") or None, kind="family")
         test_notes: list[str] = []
         briefs, roles = await VS.family_fix_briefs(sid, study["id"], args.get("roles") or [], args.get("fix") or [],
-                                                   notes=test_notes)
+                                                   notes=test_notes, remove=args.get("remove") or [])
         got = await asyncio.to_thread(LEAD.start_round, session, study, briefs, str(args.get("why") or ""))
         await VS.family_fix_started(sid, study["id"], roles, got["builds"])
     except (VS.VersionError, LEAD.Refused) as e:

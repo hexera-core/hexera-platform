@@ -415,7 +415,6 @@ def test_a_familys_cell_ceiling_follows_the_count_its_ratio_asks(env):
     pid = make()
     SS.raise_cell_ceiling(pid, 12_900)
     assert SS.study_record(pid)["user_cells"] is None, "no count of its own: the policy ceiling stands"
-    assert VS.FAMILY_CELL_ROOM > 1
 
 
 def test_a_fix_read_back_at_another_level_is_the_same_fix_whatever_its_number_type():
@@ -523,3 +522,34 @@ async def test_bad_spots_no_worker_cleared_are_fixed_by_the_lead_never_ended_wit
         assert not any(c["op"] == "engine" and c.get("engine") == "netgen" for c in brief["commands"])
     with pytest.raises(VS.VersionError, match="could not be read"):
         await VS.family_fix_briefs(SID, got["study"], ["fine"], [{"faces": ["F6"]}])
+
+
+async def test_the_lead_takes_a_fix_out_of_the_shared_fix_and_no_level_brings_it_back(env):
+    """Lab shaft 19 Dec: the coarse level's worker set a finer size on the end chamfers; it joined the shared fix, went on
+    every level, and the lead had no way to take it off."""
+    got = await VS.propose_family(SID, ratio=1.3, commands=PLAN, name="Shaft", cells=8_000)
+    b = (await VS.start_family(SID, got["study"]))["builds"]
+    chamfer = {"op": "size", "where": ["F3"], "size_mm": 0.4}
+    _deliver(env, got["study"], b["coarse"], [chamfer, OPTIMISE], cells=3_680, under=0, worst=0.2)
+    _deliver(env, got["study"], b["medium"], [], cells=8_000, under=0, worst=0.2)
+    _deliver(env, got["study"], b["fine"], [], cells=17_600, under=0, worst=0.2)
+    test_notes: list[str] = []
+    briefs, roles = await VS.family_fix_briefs(SID, got["study"], ["coarse", "medium", "fine"],
+                                               remove=[{"op": "size", "where": ["F3"]}], notes=test_notes)
+    for brief in briefs:
+        assert not any(c["op"] == "size" and c.get("where") == ["F3"] for c in brief["commands"]), "taken off"
+        assert any(c["op"] == "optimise" for c in brief["commands"]), "the rest of the shared fix stays"
+    assert any("The shared fix is now: optimise" in n for n in test_notes)
+    pay = (await VS._family_of(SID, got["study"]))["payload"]
+    assert pay["dropped_fix"] and not any(c.get("where") == ["F3"] for c in pay["shared_fix"])
+    # the coarse worker's own commands still hold the chamfer size: the next round does not bring it back
+    again, _ = await VS.family_fix_briefs(SID, got["study"], ["medium"])
+    assert not any(c["op"] == "size" and c.get("where") == ["F3"] for c in again[0]["commands"])
+    said = await VS.family_facts(got["study"])
+    assert "Lacking part of it: coarse" not in said
+    # the lead may put it back with its own fix
+    back, _ = await VS.family_fix_briefs(SID, got["study"], ["medium"], [{"op": "size", "where": ["F3"], "size_mm": 0.5}])
+    assert any(c["op"] == "size" and c.get("where") == ["F3"] for c in back[0]["commands"])
+    # a name that matches nothing is refused with what the shared fix holds
+    with pytest.raises(VS.VersionError, match="it holds: .*optimise"):
+        await VS.family_fix_briefs(SID, got["study"], ["fine"], remove=[{"op": "size", "where": ["F99"]}])

@@ -57,7 +57,7 @@ def env(monkeypatch, fake_ledger):
     monkeypatch.setattr(SW, "_store", lambda: e.objects)
     e.built = []
 
-    def probe(session_id, scaled, *, ratio, guess, engine, at=None):
+    def probe(session_id, scaled, *, ratio, guess, engine, at=None, levels=3):
         def build(commands):
             e.built.append(commands)
             return int(round(part_cells(size_of(commands))))
@@ -138,7 +138,7 @@ async def test_round_one_of_a_family_steps_by_the_ratio_and_the_card_shows_the_p
 
 
 async def test_a_count_test_that_fails_keeps_the_ratio_plan_and_says_so(env):
-    def broken(session_id, scaled, *, ratio, guess, engine, at=None):
+    def broken(session_id, scaled, *, ratio, guess, engine, at=None, levels=3):
         raise FP.ProbeFailed("the first test mesh did not build")
     VS.use_count_probe(broken)
     got = await VS.propose_family(SID, ratio=1.3, commands=PLAN, name="Block", cells=8_000)
@@ -186,7 +186,7 @@ def _deliver(env, study, build, extra=(), *, under=0):
 async def test_the_rebuild_with_the_shared_fix_is_sized_by_a_count_test_with_that_fix(env, monkeypatch):
     """19 Dec lab shaft: the same-fix rebuild resized from round-1 counts (each level fixed its own way) stepped
     1.34 / 1.23. The count test with the shared fix sizes the rebuilt levels so they step by the ratio."""
-    def probe(session_id, scaled, *, ratio, guess, engine, at=None):
+    def probe(session_id, scaled, *, ratio, guess, engine, at=None, levels=3):
         def build(commands):
             env.built.append(commands)
             return int(round(law(commands)))
@@ -203,8 +203,11 @@ async def test_the_rebuild_with_the_shared_fix_is_sized_by_a_count_test_with_tha
     test_notes: list[str] = []
     briefs, roles = await VS.family_fix_briefs(SID, got["study"], ["coarse", "medium", "fine"], notes=test_notes)
     assert len(env.built) == 2 and all(any(c.get("where") == ["F12"] for c in x) for x in env.built)
-    # the test meshes are at the levels' own finest and coarsest scales, so the levels are read between them
-    assert [size_of(c) for c in env.built] == [pytest.approx(4.0 * ks[0]), pytest.approx(4.0 * ks[-1])]
+    # the coarser test mesh is at the coarsest level's scale, the finer one at or past the finest level's (as near as a
+    # test may cost), so the levels are read between them
+    k1, k2 = (size_of(c) / 4.0 for c in env.built)
+    assert k2 == pytest.approx(ks[-1]) and ks[0] - 1e-6 <= k1 < ks[-1]
+    assert law(env.built[0]) <= FP.PROBE_CELLS * 1.05
     assert "with the shared fix, so the rebuilt levels are sized" in test_notes[0]
     real = [law(x["commands"]) for x in briefs]
     assert steps(real) == [pytest.approx(1.3, abs=0.005)] * 2
@@ -224,7 +227,7 @@ async def test_a_failed_count_test_in_a_fix_round_resizes_from_the_real_counts_a
     for role in VS.ROLES:
         _deliver(env, got["study"], b[role], under=1)
 
-    def broken(session_id, scaled, *, ratio, guess, engine, at=None):
+    def broken(session_id, scaled, *, ratio, guess, engine, at=None, levels=3):
         raise FP.ProbeFailed("the second test mesh did not build")
     VS.use_count_probe(broken)
     test_notes: list[str] = []
@@ -241,7 +244,8 @@ def _level_keeper(planned):
     lines = [{"id": "A3", "says": "grading", "kind": "needed", "measure": {"what": "growth", "stat": "max"}},
              {"id": "V", "says": "volume within 2 %", "kind": "needed", "measure": {"what": "volume_error"}}]
     first = {"numbers": {"elements": 1_498, "quality": {"under_limit": 0}}, "health": {"inverted": 0.0}}
-    k = SimpleNamespace(role="worker", brief={"mode": "fix", **({"family_cells": planned} if planned else {})},
+    band = {"family_cells": planned, "family_band": VS.level_band(1.3)} if planned else {}
+    k = SimpleNamespace(role="worker", brief={"mode": "fix", **band},
                         s={"builds": {"b1": first}}, t={"best": "b1", "lines": lines,
                                                          "best_scores": {"A3": 0.0, "V": 0.4}})
     k._nearer_plan = lambda scores, measured: False
@@ -253,7 +257,9 @@ def _level_keeper(planned):
 @pytest.mark.parametrize(("planned", "cells", "kept"), [
     (1_441, 3_680, False),      # the lab shaft's coarse level: a chamfer size, 2.5 times its planned count
     (1_441, 1_500, True),       # a fix inside the band is kept as before
-    (1_441, 1_560, False),      # 8 % over: past the band, and further off than the first try (4 %)
+    (1_441, 1_560, False),      # 8 % over: past the band (5.8 % at 1.3), and further off than the first try (4 %)
+    (1_441, 1_524, True),       # 5.8 % over: inside the band the ratio's tolerance gives
+    (1_441, 1_585, False),      # +10 %: alone it moves its step 0.042, but its neighbour may move 0.042 the other way
     (1_300, 1_480, True),       # the first try is 15 % off already: a try nearer the plan is kept
     (1_300, 1_580, False),      # ... and one further off is not
     (None, 3_680, True),        # not a family level: the band is not there
@@ -274,7 +280,8 @@ async def test_each_family_levels_brief_carries_its_planned_count_and_the_band(e
     for w in env.study_store.rounds(got["study"])[0]["workers"]:
         role = w["brief"]["note"].split(":")[0].split(", ")[1]
         assert w["brief"]["family_cells"] == planned[role]
-        assert "keep it within 5%" in w["brief"]["note"]
+        assert w["brief"]["family_band"] == pytest.approx(VS.level_band(1.3), abs=1e-4)
+        assert "keep it within 5.8%" in w["brief"]["note"]
 
 
 def test_a_fix_rounds_test_mesh_that_fails_at_the_levels_scales_is_tried_at_the_default():
@@ -287,3 +294,27 @@ def test_a_fix_rounds_test_mesh_that_fails_at_the_levels_scales_is_tried_at_the_
         return int(part_cells(4.0 * commands[0]))
     pts = FP.run(build, lambda k: [k], 1.3, 8_000, at=(0.75, 1.66))
     assert seen[:2] == [0.75, 1.66] and [k for k, _n in pts] == [pytest.approx(1 / 1.3), pytest.approx(1.3)]
+
+
+def test_the_probe_reads_the_part_as_a_worker_does_from_the_real_session_info(monkeypatch, tmp_path):
+    """The session info is (upload, purpose, named faces, flow): the probe read two of four and raised on every real
+    part, so every count test fell back to the plain plan (the lab stood in a two-value session info)."""
+    from types import SimpleNamespace
+
+    import meshpipeline.settings.runtime as rtcfg
+    from meshpipeline.application import engineer_part as EP
+    from meshpipeline.application import study_workers as SW
+    from meshpipeline.engineer import record as REC
+    seen = {}
+    monkeypatch.setattr(rtcfg, "JOBS_DIR", str(tmp_path))
+    monkeypatch.setattr(SW, "_session_info", lambda sid: ({"key": "part.step"}, "fea", [], {"inlet": "F1"}))
+    monkeypatch.setattr(REC, "restore", lambda sid, here: None)
+    monkeypatch.setattr(SW, "as_worker_record", lambda here, brief, purpose: None)
+
+    def talk(here, sid, source, purpose, **kw):
+        seen.update(source=source, purpose=purpose, **kw)
+        return SimpleNamespace(route=SimpleNamespace(), name="gmsh")
+    monkeypatch.setattr(EP, "talk_part", talk)
+    build, done = FP.part_builder("s1", "gmsh")
+    done()
+    assert seen == {"source": {"key": "part.step"}, "purpose": "fea", "flow": {"inlet": "F1"}}

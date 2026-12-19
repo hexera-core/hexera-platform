@@ -57,6 +57,7 @@ Example
 from __future__ import annotations
 
 import math
+from contextvars import ContextVar
 import subprocess
 import sys
 import tempfile
@@ -1394,13 +1395,51 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
     return size
 
 
+def region_cap(mesh, rows: np.ndarray) -> int:
+    """The most elements the area `rows` may hold after a change: the build's limit (_MOST) less the elements kept."""
+    most = _MOST.get()
+    if not most:
+        from meshpipeline.settings.policy import CELL_BUILD_WITHOUT_ASKING
+        most = int(CELL_BUILD_WITHOUT_ASKING)
+    return int(most) - (len(np.asarray(mesh.elements)) - len(np.asarray(rows)))
+
+
+def region_asks(mesh, rows: np.ndarray, target_m: float) -> float:
+    """About how many elements the area `rows` holds once filled at `target_m`: its own count, times the cube of how
+    much finer the size is than its own (median edge) now - measured on this mesh, no rule of thumb."""
+    ix = _Ix(mesh)
+    r = np.asarray(rows, np.int64)
+    if not len(r):
+        return 0.0
+    h = float(np.median(_edge_len(ix.X, ix.C[r])))
+    return float(len(r)) * (h / float(target_m)) ** 3
+
+
+def region_fits(mesh, rows: np.ndarray, target_m: float) -> tuple[float, float, int]:
+    """(what the size asks, the room the build leaves, the finest size that fits in it - inf when none does)."""
+    asks, room = region_asks(mesh, rows, target_m), region_cap(mesh, rows)
+    fits = float(target_m) * (asks / room) ** (1.0 / 3.0) * (1.0 + 1e-9) if room > 0 else math.inf
+    return asks, room, fits
+
+
+def _count_words(n: float) -> str:
+    return f"{n / 1e6:.1f} M" if n >= 1e6 else f"{int(round(n)):,}"
+
+
 def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, core_rows: np.ndarray | None,
              surface: bool, optimise: bool, typed: bool = False,
              law: Callable | None = None) -> tuple[object, dict] | str:
     """The region's elements replaced: its part of the surface re-meshed on the CAD (unless `surface` is off), the
     cavity filled. (the new mesh, facts) or the plain reason it could not be. `typed`: the size is the user's own,
-    met as typed (no step under it unless the surface would stay short of it)."""
+    met as typed (no step under it unless the surface would stay short of it). A size that would make more elements
+    than one local change may (region_cap) is refused before the mesher starts, with the size that fits."""
     from meshpipeline.engines.gmsh.abaqus_deck import SolidMesh
+    if target_m:
+        asks, room, fits = region_fits(mesh, rows if core_rows is None else core_rows, target_m)
+        if asks > room:
+            return (f"{float(target_m) * 1e3:.3g} mm there would make about {_count_words(asks)} elements, more than "
+                    f"the {_count_words(max(room, 0))} this build has room for"
+                    + (f"; {fits * 1e3:.3g} mm or more fits" if math.isfinite(fits) else ""))
     ix = _Ix(mesh)
     n = len(ix.X)
     sel = np.zeros(len(ix.C), bool)
@@ -2070,6 +2109,17 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
         f = float(args.get("factor") or 0.5)
         target = h0 * f
         words = f"{'finer' if f < 1 else 'coarser'} ({f:g}x of {_mm(h0)} mm) asked"
+    # A SIZE THAT WOULD RUN AWAY (lab plate, 19 Dec: 0.05 mm on a 30 mm sliver face, some 13 M elements): the next
+    # best - the finest size one local change may make there - and said
+    asks, room, fits = region_fits(mesh, core, target)
+    if asks > room:
+        words = (f"{words}; that would make about {_count_words(asks)} elements there, more than the "
+                 f"{_count_words(max(room, 0))} this build has room for"
+                 + (f", so it is {fits * 1e3:.3g} mm, the finest that fits" if math.isfinite(fits) else ""))
+        if fits >= h0:
+            return ToolResult(False, mesh, note=f"re-mesh to a size: refused, nothing changed - {words}, and that is "
+                                                "no finer than the area has")
+        target = fits
     mode = "finer" if target < h0 else "coarser"
     if args.get("core") is None:
         # VER-mark27: the area asked is the core; the room to grade to the kept size round it is added here
@@ -2127,6 +2177,12 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
 
 #: a new worst shape this much under the one held still counts as held (the measure's own scatter)
 SHAPE_SLACK = 0.005
+#: HOW MANY ELEMENTS ONE LOCAL CHANGE MAY MAKE (19 Dec lab plate study, 12 mm level: remesh_size 0.05 mm on the 30 mm
+#: long, 0.02 mm high sliver face asked gmsh for millions of tetrahedra on a 2,365-cell level; gmsh worked 20 minutes
+#: without a log line until the build was stopped as stalled, and the family's round waited on it): no more than the
+#: build may have. The engineer passes its own limit as the tool's "most_elements" (a family level: its planned count
+#: and its share of the ratio's tolerance; else the study's ceiling); with none, the policy's count built without asking.
+_MOST: ContextVar[int | None] = ContextVar("region_most_elements", default=None)
 #: the shares of the asked change tried, in turn, when the size asked would leave a worse worst element
 STEP_BACK = (0.75, 0.5, 0.25)
 #: the rounds of local mending (the worst new element's cluster refilled) before a size is stepped back
@@ -3087,6 +3143,7 @@ def apply_tool(mesh, cad, name: str, args: dict) -> ToolResult:
         if spec is None:
             return ToolResult(False, mesh, note=f"no tool named {name!r}; tools: {', '.join(REGION_TOOLS)}")
         args = dict(args or {})
+        _MOST.set(int(args.pop("most_elements")) if args.get("most_elements") else None)
         if "region" in spec["args"] and name != "improve_quality" and not len(_rows(args.get("region"))):
             return ToolResult(False, mesh, note="the region is empty")
         return spec["run"](mesh, cad, args)
@@ -3244,7 +3301,7 @@ def _write_msh_mixed(mesh, path: str | Path, *, keep_model: bool = False) -> Non
         gmsh.model.remove()
 
 
-__all__ = ["WALL_PCT", "Cad", "REGION_TOOLS", "RULE", "Region", "ToolResult", "apply_tool", "grow", "load_run", "n_through_size",
+__all__ = ["region_asks", "region_cap", "region_fits", "WALL_PCT", "Cad", "REGION_TOOLS", "RULE", "Region", "ToolResult", "apply_tool", "grow", "load_run", "n_through_size",
            "edge_of", "plan_edge_band", "region_from_ball", "region_from_box", "region_from_faces", "through_layers", "wall_layers",
            "wall_thickness", "with_room", "worst_cluster", "write_msh"]
 
