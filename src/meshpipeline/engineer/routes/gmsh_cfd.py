@@ -363,6 +363,8 @@ def _build(job: dict[str, Any]) -> None:
                         "box_mm": [round(float(v), 3) for v in [*box_lo, *box_hi]], "layers": layer_rec,
                         "patches": ["wall", "inlet", "outlet", "farfield"], "body_volume_mm3": round(body_vol, 3)}
         facts["order"] = 1
+        # the wall's surface entity: the gap to the CAD is measured on it, never on the box or the layers' top
+        facts["wall_surface_tags"] = [int(wall)]
         result["elements"] = int(facts["elements"])
         gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
         gmsh.option.setNumber("Mesh.Binary", 0)

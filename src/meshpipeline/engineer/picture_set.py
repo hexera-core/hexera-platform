@@ -21,6 +21,8 @@ ACROSS = 2.0
 LAYER_COVER_PCT = 90.0
 #: the most views drawn in one look
 MAX_VIEWS = 12
+#: the bad-spot kind of a boundary past its gap bar (engineer/cad_gap)
+GAP_KIND = "gap to CAD"
 #: the sheet: tiles of TILE_W x TILE_H, COLUMNS across
 TILE_W, TILE_H, COLUMNS = 480, 360, 3
 #: a close-up given no radius is drawn no wider than this many element sizes round its centre, so its elements
@@ -139,6 +141,15 @@ def spots(scene, mesh, lines: list[dict[str, Any]], measured: dict[str, Any], *,
         add({"kind": "inverted", "why": f"{s['count']} inverted element(s), shape {_g(s['worst_shape'])}",
              "at_mm": s["at_mm"], "radius_mm": s["radius_mm"], "label": [t for t in s["touches"] if t[:1] in "FE"],
              "mark": True, "elements": s["elements"]})
+    for g in ((f.get("gap_to_cad") or {}).get("spots") or [])[:PER_KIND]:
+        # THE BOUNDARY OFF THE CAD past its bar (a share of the element there): a close-up on a solid mesh, a cut
+        # with the CAD's line on a flow mesh
+        face = [g["face"]] if str(g.get("face") or "")[:1] == "F" else []
+        add({"kind": GAP_KIND, "why": f"the mesh's boundary is {_g(g['gap_mm'])} mm off the CAD surface"
+             + (f" at {face[0]}" if face else "") + f" ({_g(g['element_mm'])} mm elements there; the bar is "
+             f"{_g(g['bar_mm'])} mm)", "at_mm": g["at_mm"], "radius_mm": g["radius_mm"], "label": face,
+             "highlight": face, "mark": False,
+             **({} if fea else {"cut": _cut_through(scene, g["at_mm"], float(g["radius_mm"]))})})
     floor = (f.get("bad_elements") or {}).get("floor")
     for s in cluster([r for r in worst if r not in inverted])[:PER_KIND]:
         under = floor is not None and s["worst_shape"] is not None and float(s["worst_shape"]) < float(floor)

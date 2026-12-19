@@ -267,6 +267,9 @@ def panel_numbers(build: Mapping) -> dict:
             "worst_where": {k: worst.get(k) for k in ("at_mm", "touches", "part") if worst.get(k)},
             "size_min_mm": size.get("min"), "size_median_mm": size.get("median"), "size_max_mm": size.get("max"),
             "growth_max": (n.get("growth") or {}).get("max"),
+            # how far the boundary sits from the CAD, mm (engineer/cad_gap): largest, 95th percentile, where
+            "gap_to_cad": {k: v for k, v in (n.get("gap_to_cad") or {}).items()
+                           if k in ("max_mm", "p95_mm", "max_at_mm", "max_face", "over_bar_pct", "bar", "against")},
             # the engineer's own reading of the volume against the CAD's: the CAD check holds its own to it
             "volume": {k: v for k, v in (n.get("volume") or {}).items() if k in ("mesh_mm3", "cad_mm3", "off_pct")}}
 
@@ -398,6 +401,7 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
                 # the parts, how each pair is joined, every joint as written and the open-joint check
                 **({"assembly": assembly} if assembly is not None else {})},
         "engineer": {"controls": controls, "report": report, "panel": dict(panel or {})},
+        **({"gap_to_cad": dict((panel or {}).get("gap_to_cad") or {})} if (panel or {}).get("gap_to_cad") else {}),
     }
     (ws / "quality.json").write_text(json.dumps(figures, indent=1, default=float))
     median = float(np.median(edges)) if len(edges) else 0.0
