@@ -85,7 +85,7 @@ def test_no_lever_on_either_engine_the_mesh_stays_deliverable_and_the_nearer_wal
     assert "layer_stack" in EF.DELIVERABLE_GATES
     c = EF.deliverable_refusal("layer_stack", {}, {"coverage_pct": 61.8, "layers": 10})
     assert c is not None and c["gate"] == "layer_stack" and "62% of the wall" in c["words"] and "10-layer" in c["words"]
-    assert EF.deliverable_refusal("layer_stack", {}, {}) is None
+    assert EF.deliverable_refusal("layer_stack", {}, {})["rule"] == EF.RULE_VALID_IS_DELIVERED     # NODE-1
     near = EF.gate_distance("layer_stack", {}, {"coverage_pct": 77.0})
     far = EF.gate_distance("layer_stack", {}, {"coverage_pct": 41.0})
     assert near == 3.0 and far == 39.0

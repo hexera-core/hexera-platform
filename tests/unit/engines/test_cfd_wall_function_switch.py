@@ -79,4 +79,4 @@ def test_no_lever_on_snappy_so_the_ladder_moves_and_the_mesh_stays_deliverable()
     assert "wall_function_layer" in EF.DELIVERABLE_GATES
     c = EF.deliverable_refusal("wall_function_layer", {}, {"under_jump_pct": 71.1})
     assert c is not None and c["gate"] == "wall_function_layer" and "71% of the wall" in c["words"]
-    assert EF.deliverable_refusal("wall_function_layer", {}, {}) is None
+    assert EF.deliverable_refusal("wall_function_layer", {}, {})["rule"] == EF.RULE_VALID_IS_DELIVERED  # NODE-1

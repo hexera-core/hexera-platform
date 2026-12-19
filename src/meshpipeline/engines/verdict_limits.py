@@ -455,20 +455,53 @@ def gating_rows(engine: str, manifest: Mapping) -> list[dict]:
         measured = measurements_from_manifest(dict(manifest))
     except Exception:  # noqa: BLE001 - an engine that cannot be read leaves validity to the gates
         return []
-    # AN FEA MESH is held to validity only (PLAN-fea-8): its quality floor is the NOTE floor, a row
-    # of fea_limits, never a gate - the gmsh floor row gating it refused a valid assembly whose 7
-    # curved slivers sat under SICN 0.01 (dev-areen, 24 Oct). "No degenerate elements" still gates.
-    # NODE-4: an FEA mesh by purpose, whichever route built it (the plan-keyed test refused the engineer's valid
-    # 664,428-element mesh for 24 elements under the shape limit, job 0402ab09, 18 Dec)
+    # NODE-1 (clean-out batch 1, commit 2): EVERY MESH, FEA OR FLOW, IS HELD TO VALIDITY ONLY. An engine's quality
+    # rows (gmsh's shape floor and non-orthogonality, VMTK's sliver floor, the multi-region skew share) are notes on a
+    # delivered mesh (demoted_rows), never a gate - PLAN-fea-8 / NODE-4 did this for FEA alone, so a valid flow mesh
+    # still failed on a row an FEA mesh only noted (inventory A4, A5, A12, A13). A signed shape row gates only at 0
+    # (an inverted or zero-volume element); its own floor is a note.
+    rows = []
+    for c in crit:
+        if not c.gating or c.key in BUILD_TIME_KEYS:
+            continue
+        if c.key in VALIDITY_ROWS:
+            rows.append({"key": c.key, "label": c.label, "op": c.op, "limit": c.threshold,
+                         "measured": measured.get(c.key)})
+        elif c.key in SIGNED_ROWS:
+            rows.append({"key": c.key, "label": f"{c.label} above zero (no inverted element)", "op": ">",
+                         "limit": 0.0, "measured": measured.get(c.key)})
     from meshpipeline.contracts.mesh_purpose import is_fea_mesh
-    skip = FEA_NOTE_ONLY if is_fea_mesh(manifest.get("quality")) else ()
-    return [{"key": c.key, "label": c.label, "op": c.op, "limit": c.threshold,
-             "measured": measured.get(c.key)}
-            for c in crit if c.gating and c.key not in BUILD_TIME_KEYS and c.key not in skip]
+    if not is_fea_mesh(manifest.get("quality")) and measured.get("max_non_ortho") is not None:
+        # LAD-cfd-11: on a flow mesh, non-orthogonality the solver will not run is validity (solver-unsafe); the
+        # engine's own lower bar stays a note (demoted_rows)
+        from meshpipeline.pipeline.engine_fallback import SOLVER_HARD_NON_ORTHO
+        rows.append({"key": "solver_safe_non_ortho", "label": "worst face non-orthogonality the solver can run",
+                     "op": "<=", "limit": SOLVER_HARD_NON_ORTHO, "measured": measured.get("max_non_ortho")})
+    return rows
 
 
-#: Gating rows an FEA mesh does not gate on: the note floor (a fea_limits note row) and the CFD face
-#: non-orthogonality, a flow-solver measure that says nothing about an FE mesh.
+def demoted_rows(engine: str, manifest: Mapping) -> list[dict]:
+    """NODE-1: an engine's gating criteria that are not validity - said as note rows of the verdict (a miss is
+    "delivered with notes"), with the engine's own bar and source."""
+    from meshpipeline.engines.quality_criteria import BUILD_TIME_KEYS, criteria_for, measurements_from_manifest
+    try:
+        crit = criteria_for(engine)
+        measured = measurements_from_manifest(dict(manifest))
+    except Exception:  # noqa: BLE001 - an engine that cannot be read declares nothing
+        return []
+    return [{"key": c.key, "label": c.label, "op": c.op, "limit": c.threshold, "measured": _plain(measured.get(c.key)),
+             "source": f"engines/{engine}/criteria.py", "rule": "NODE-1"}
+            for c in crit if c.gating and c.key not in BUILD_TIME_KEYS and c.key not in VALIDITY_ROWS]
+
+
+#: NODE-1: the gating rows that are validity - broken cells, no body wall, a lost region, a non-conformal interface,
+#: an empty mesh. Every other gating criterion is a note (demoted_rows). Same set as pipeline/engine_fallback's
+#: VALIDITY_CHECKS, which judges the executor's refusals by it.
+VALIDITY_ROWS = frozenset({"fatal", "inverted", "fea_inverted", "wall_faces", "regions_missing", "interface_ok",
+                           "cells"})
+#: Shape rows that gate only at 0 (an inverted or zero-volume element); their floors above 0 are notes.
+SIGNED_ROWS = frozenset({"min_sicn", "sicn", "min_quality", "min_scaled_jacobian"})
+#: Gating rows an FEA mesh does not gate on (NODE-4). Since NODE-1 no mesh gates on them, FEA or flow.
 FEA_NOTE_ONLY = ("elements_under_floor", "max_non_ortho")
 
 
@@ -558,6 +591,11 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
         limits.append({**row, "measured": _plain(quality.get(row["key"]))})
     limits.extend(fea_limits(quality))
     from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    if not is_fea_mesh(quality):
+        # NODE-1: the engine's quality rows that no longer gate a flow mesh are said here, as notes (an FEA mesh says
+        # its own in fea_limits)
+        have = {str(r.get("key")) for r in limits}
+        limits.extend(r for r in demoted_rows(engine, mf) if r["key"] not in have)
     if not is_fea_mesh(quality):
         # CFDREQ-6: a flow mesh's rows for the user's own requirements (engines/cfd_requirements), notes like every
         # other row here - a missed one is "delivered with notes", never a blocker; none with no requirement

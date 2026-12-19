@@ -67,11 +67,11 @@ def _gate_tet_quality_floor(ctx: GateCtx) -> tuple[bool, str]:
                 "op": ">=", "threshold": QUALITY_FLOOR}])
     nonortho = q.get("max_non_ortho")
     if isinstance(nonortho, (int, float)) and not isinstance(nonortho, bool) and float(nonortho) > HARD_NON_ORTHO:
-        # LAD-cfd-11: past the solver's hard bar - the run moves to the next engine at once (no VMTK retry changes
-        # it), and this valid mesh is kept as the last resort, delivered with its number if no engine does better
+        # LAD-cfd-11: past the solver's hard bar the mesh is solver-unsafe - the run moves to the next engine at once
+        # (no VMTK retry changes it); this mesh is never delivered
         return False, refuse(
             f"[QUALITY] worst face non-orthogonality {float(nonortho):.1f} degrees is past the {HARD_NON_ORTHO:.0f} "
-            "a CFD solver can correct - another engine meshes the part; this mesh is kept as the last resort.",
+            "a CFD solver can correct - another engine meshes the part; this mesh is not delivered.",
             FailureCause.MESH_QUALITY, checks=[{
                 "key": "max_non_ortho", "label": "face non-orthogonality (degrees)", "measured": float(nonortho),
                 "op": "<=", "threshold": HARD_NON_ORTHO}])

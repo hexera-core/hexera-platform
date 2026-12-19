@@ -626,7 +626,8 @@ def _by_verdict(a: Mapping, b: Mapping, ctx: Mapping | None) -> int | None:
     same = str(a.get("engine") or "") == str(b.get("engine") or "")
     pa, pb = _past_hard(a), _past_hard(b)
     if pa != pb:
-        # LAD-cfd-11 first: a mesh past the solver's hard non-orthogonality is the last resort, whatever it misses
+        # LAD-cfd-11 first: a flow mesh past the solver's hard non-orthogonality is solver-unsafe and never kept
+        # (engine_fallback.solver_unsafe); should one reach a ranking, it ranks under every other
         return -1 if pa else 1
     sa = a.get("standing") or verdict_standing(a, **ctx)
     sb = b.get("standing") or verdict_standing(b, **ctx)

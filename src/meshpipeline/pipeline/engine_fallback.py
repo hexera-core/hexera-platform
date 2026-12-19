@@ -317,9 +317,26 @@ _REASON_BY_GATE: dict[str, str] = {
 }
 #: The engines whose next attempt is planned by rules alone (GATE_LEVERS speaks for them).
 RULES_PLANNED = frozenset({"snappy", "cfmesh", "bodyfit"})
-#: THE REFUSALS A SOUND MESH MAY STILL BE DELIVERED ON, as a concern, when no retry can change them:
-#: the mesh is valid and solves, and misses a bar of ours - how closely it follows the CAD, an
-#: opening's built area, its cells' shape inside the solver's hard limits, a short trial solve.
+#: NODE-1 (clean-out batch 1, commit 2; rule 1 of hexera_briefs/CLEANOUT_no_dead_ends.md): A VALID MESH IS ALWAYS
+#: DELIVERED. The refusals a sound mesh may NOT be delivered on are the validity rails only; every other refusal is a
+#: concern said beside a delivered mesh. Before this, DELIVERABLE_GATES was a closed allow-list: a valid mesh refused by
+#: sicn_floor, boundary_types, an extra or retyped group, or any new gate was dropped by default (inventory A9-A13).
+RULE_VALID_IS_DELIVERED = "NODE-1"
+#: The gates whose refusal means there is no valid mesh of the user's problem: the deck does not parse or has broken
+#: cells (manifest_valid), nothing was built (finalize, geometry, staging, builder_budget), a region or interface of a
+#: multi-region case was lost (regions_split, interfaces, region_contract), the file's model is unchecked
+#: (file_fidelity), or the box is not the confirmed part size (true_size: an ask for the owner, inventory A16).
+#: patch_contract is a rail only when a group the user confirmed is missing (deliverable_refusal).
+VALIDITY_GATES = frozenset({"manifest_valid", "finalize", "geometry", "staging", "builder_budget", "regions_split",
+                            "interfaces", "region_contract", "file_fidelity", "true_size"})
+#: The measured rows that ARE validity: broken cells, no body wall, a lost region, a non-conformal interface, an empty
+#: mesh, a build that crashed or ran out of time. Every other row of a quality bar is a caveat on a delivered mesh.
+VALIDITY_CHECKS = frozenset({"fatal", "inverted", "fea_inverted", "wall_faces", "regions_missing", "interface_ok",
+                             "cells", "rc", "timed_out"})
+#: Element-shape rows where a value at or under 0 is an inverted or zero-volume element (validity); above 0 it is a
+#: shape caveat. Unmeasured (None), validity is unknown, so the refusal stands.
+SIGNED_SHAPE_CHECKS = frozenset({"min_sicn", "sicn", "min_quality", "min_scaled_jacobian"})
+#: The refusals that had their own concern words before NODE-1 (every other non-validity refusal now gets plain ones).
 DELIVERABLE_GATES = frozenset({"cad_fidelity", "port_areas", "quality_floor", "solvability", "wall_function_layer",
                                "layer_stack", "domain_extent"})
 #: G8 (LAD-cfd-8): the far-field size, the region count and an unmeasured cell-shape row refuse a sound mesh; it is kept
@@ -337,8 +354,8 @@ SOLVER_HARD_NON_ORTHO = 85.0
 SHAPE_CHECKS = frozenset({"skew_fraction", "max_skewness", "max_non_ortho"})
 
 
-#: THE RULE for a valid mesh past the solver's hard non-orthogonality (docs/RULES.md): kept as the run's last
-#: resort, delivered with concerns and its number, ranked under every mesh inside the bar.
+#: THE RULE for a flow mesh past the solver's hard non-orthogonality (docs/RULES.md): solver-unsafe, so it is not
+#: valid for flow - refused like a broken cell, never delivered (NODE-1's flow validity, 19 Dec).
 LAD_PAST_HARD = "LAD-cfd-11"
 #: The engines whose next attempt changes a mesh past SOLVER_HARD_NON_ORTHO: snappy repairs its layer folds where
 #: they were found or turns the plan strict; cfMesh's rescue optimises the cells. Any other engine - VMTK's tet fill
@@ -359,6 +376,22 @@ def past_hard_non_ortho(facts: Mapping | None) -> float | None:
             if n is not None and n > SOLVER_HARD_NON_ORTHO:
                 return n
     return None
+
+
+def solver_unsafe(quality: Mapping | None, facts: Mapping | None) -> float | None:
+    """NODE-1 flow validity (LAD-cfd-11): the worst non-orthogonality of a FLOW mesh past SOLVER_HARD_NON_ORTHO - a
+    mesh the solver will not run - from the refusal's measured row or the mesh's quality; None for one inside it, or
+    for an FEA mesh (NODE-4: never judged on a CFD measure). At 90 degrees or more checkMesh itself fails the mesh
+    (checkmesh_validity: "non-orthogonality errors"), so that is in `fatal` already."""
+    from meshpipeline.contracts.mesh_purpose import is_fea_mesh
+    q = quality if isinstance(quality, Mapping) else {}
+    if is_fea_mesh(q):
+        return None
+    n = past_hard_non_ortho(facts)
+    if n is None:
+        v = _num_of(q.get("max_non_ortho"))
+        n = v if v is not None and v > SOLVER_HARD_NON_ORTHO else None
+    return n
 
 
 def lever_bears(gate: str, engine: str, facts: Mapping | None = None) -> bool:
@@ -423,17 +456,105 @@ def refusal_without_lever(state: Mapping) -> bool:
                                           facts if isinstance(facts, Mapping) else None)
 
 
-def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | None) -> dict | None:
+def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | None, *,
+                        proves: str = "") -> dict | None:
     """The concern a sound mesh refused by `gate` is delivered with when no retry can change the
     refusal (LAD-cfd-8): {"kind", "gate", "words", "way_on"} - the finding first, in plain words with
-    its number, then what to change or type for the better mesh. None when the refusal is not one a
-    mesh may be delivered on: not in DELIVERABLE_GATES, broken cells, or a refusal with nothing measured. A mesh far
-    from the CAD (past NOT_THE_PART_SHARE) or past the solver's hard non-orthogonality is the last resort: its concern
-    carries `last_resort` / `past_hard_non_ortho` and it ranks under every other kept mesh."""
+    its number, then what to change or type for the better mesh. None ONLY when the refusal is a validity rail
+    (NODE-1): VALIDITY_GATES, broken cells (a fatal defect, an element at or under 0, a validity row missed), a group
+    the user confirmed missing from the mesh, validity that was not measured, or a CAD match with nothing measured.
+    Every other refusal - whatever gate, old or new - is a concern on a delivered mesh; `proves` (the gate's own
+    GateSpec.proves) words one that has no words of its own. A flow mesh past the solver's hard non-orthogonality is
+    solver-unsafe (solver_unsafe): refused. A mesh far from the CAD (past NOT_THE_PART_SHARE) is the last resort: its
+    concern carries `last_resort` and it ranks under every other kept mesh."""
     q = quality if isinstance(quality, Mapping) else {}
     f = facts if isinstance(facts, Mapping) else {}
-    if gate not in DELIVERABLE_GATES or q.get("fatal") or f.get("fatal"):
+    if gate in VALIDITY_GATES or q.get("fatal") or f.get("fatal") or _validity_missed(f):
         return None
+    if solver_unsafe(q, f) is not None:
+        # LAD-cfd-11: a flow mesh the solver will not run is not valid for flow - refused, never delivered
+        return None
+    if f.get("unmeasured") and not _validity_measured(q, f):
+        return None
+    if gate == "patch_contract" and (f.get("missing") or "missing" not in f):
+        # VER-24: a named group or opening the user confirmed is not in the mesh - a mesh of another problem, refused.
+        # A refusal that does not list what is missing (gmsh, VMTK and multi-region say it in text only) cannot show
+        # that none is, so it stands too
+        return None
+    named = _named_concern(gate, q, f)
+    if named is not None or gate == "cad_fidelity":
+        # a CAD match with nothing measured is validity unknown (does the mesh follow the CAD?): it stands refused
+        return named
+    return _plain_concern(gate, q, f, proves)
+
+
+def _validity_missed(f: Mapping) -> bool:
+    """NODE-1: the refusal's measured rows include a validity row, or an element shape at or under 0."""
+    for c in f.get("checks") or ():
+        if not isinstance(c, Mapping):
+            continue
+        key = str(c.get("key") or "")
+        if key in VALIDITY_CHECKS:
+            return True
+        if key in SIGNED_SHAPE_CHECKS:
+            n = _num_of(c.get("measured"))
+            if n is None or n <= 0.0:
+                return True
+    return False
+
+
+def _validity_measured(q: Mapping, f: Mapping) -> bool:
+    """NODE-1 on an unmeasured row: only a plain quality row was not measured, and the mesh's validity WAS (a fatal
+    list or an inverted count, and cells) - so the unmeasured row is a caveat, not an unknown-validity refusal."""
+    keys = {str(k) for k in f.get("unmeasured_keys") or ()}
+    if not keys or keys & VALIDITY_CHECKS or keys & SIGNED_SHAPE_CHECKS:
+        return False
+    checked = "fatal" in q or _num_of(q.get("inverted")) == 0 or _num_of(q.get("fea_inverted")) == 0
+    return bool(checked and (_num_of(q.get("cells")) or _num_of(q.get("elements"))))
+
+
+def _row_words(c: Mapping) -> str:
+    label = str(c.get("label") or c.get("key") or "a quality figure")
+    m, t, op = c.get("measured"), _num_of(c.get("threshold")), str(c.get("op") or "")
+    got = f"{_num_of(m):g}" if _num_of(m) is not None else str(m)
+    return f"{label} {got}" + (f" (our bar: {op} {t:g})" if t is not None and op else "")
+
+
+def _plain_concern(gate: str, q: Mapping, f: Mapping, proves: str) -> dict:
+    """NODE-1: the concern of a refusal with no words of its own - the rows it measured with their numbers, else what
+    was not measured, else what the check proves - and a way on the user can type."""
+    rows = [c for c in f.get("checks") or () if isinstance(c, Mapping)]
+    unmeasured = [str(x) for x in f.get("unmeasured") or ()]
+    if rows:
+        words = "This mesh is valid, but it misses our bar here: " + "; ".join(_row_words(c) for c in rows)
+    elif unmeasured:
+        words = (f"This mesh has no broken cells, but its {', '.join(unmeasured)} could not be measured, so it was not "
+                 "checked against our bar there")
+    elif proves:
+        words = f"This mesh is valid, but one check was not met: {proves[0].lower()}{proves[1:]}"
+    else:
+        words = "This mesh is valid, but one of our checks was not met"
+    concern = {"kind": GATE_CONCERN, "gate": gate, "rule": RULE_VALID_IS_DELIVERED, "words": words,
+               "way_on": "tell me in the chat what to change (a cell size in mm, or what must stay), and I mesh it "
+                         "again"}
+    return concern
+
+
+def _named_concern(gate: str, q: Mapping, f: Mapping) -> dict | None:
+    """The refusals with words of their own (DELIVERABLE_GATES and the group checks); None for any other, or when the
+    facts carry nothing to word - deliverable_refusal then words it plainly."""
+    if gate == "patch_contract":
+        typed = [m for m in f.get("mistyped") or () if isinstance(m, Mapping)]
+        extra = [str(x) for x in f.get("extra") or ()]
+        said = [*(f"'{m.get('name')}' came out as {m.get('got')}, not the {m.get('declared')} you confirmed"
+                  for m in typed),
+                *([f"the mesh also has group(s) you did not name: {', '.join(extra)}"] if extra else [])]
+        if not said:
+            return None
+        return {"kind": GATE_CONCERN, "gate": gate, "rule": RULE_VALID_IS_DELIVERED,
+                "words": "Every group you confirmed is in the mesh, but " + "; ".join(said),
+                "way_on": "set those groups' boundary types in your solver's case, or tell me in the chat what each "
+                          "one is and I mesh it again"}
     if gate == "cad_fidelity":
         # the record as the gate measured it: in the manifest's quality, or - when the check ran after another check
         # had refused the mesh, on a quality read before it (ENG-tmp4's later checks) - in the refusal's own facts.
@@ -492,7 +613,7 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
         # kept. Only plain shape rows: an unmeasured wall, build or validity row is refused as it always was
         keys = {str(k) for k in f.get("unmeasured_keys") or ()}
         if not keys or not keys <= SHAPE_CHECKS or "fatal" not in q or q.get("fatal") or not _num_of(q.get("cells")):
-            return None
+            return None     # NODE-1: deliverable_refusal words any other unmeasured plain row
         said = ", ".join(str(x) for x in f.get("unmeasured") or ()) or "some cell-shape figures"
         return {"kind": GATE_CONCERN, "gate": gate,
                 "words": (f"This mesh has no broken cells, but its {said} could not be measured, so it was not "
@@ -507,17 +628,6 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
         nonortho = _num_of(q.get("max_non_ortho"))
         if nonortho is None:
             return None
-        if nonortho > SOLVER_HARD_NON_ORTHO:
-            # LAD-cfd-11: A VALID MESH PAST THE SOLVER'S HARD BAR IS THE LAST RESORT, NEVER NOTHING. checkMesh calls
-            # it valid (no fatal defect), so it is kept - ranked under every mesh inside the bar
-            # (resolution_policy._refused_order) - and delivered with its number only when no engine built one
-            # inside it
-            return {"kind": GATE_CONCERN, "gate": gate, "past_hard_non_ortho": round(nonortho, 2),
-                    "words": (f"The worst cell face is {nonortho:.1f} degrees off orthogonal, past the "
-                              f"{SOLVER_HARD_NON_ORTHO:.0f} degrees a CFD solver can usually correct; no engine built "
-                              "this part inside that, so this valid mesh is delivered as the best there was"),
-                    "way_on": "run the solver with non-orthogonal correctors (3 or more) and limited (corrected 0.33) "
-                              "laplacian and gradient schemes, or ask for finer cells at the walls in your notes"}
         skew = _num_of(q.get("skew_fraction")) or 0.0
         return {"kind": GATE_CONCERN, "gate": gate,
                 "words": (f"Some cells are more skewed than we deliver as a clean mesh: worst "
@@ -1511,8 +1621,8 @@ def decide(state: Mapping, *, record: Mapping, now: float | None = None) -> Deci
     if not open_rungs and refusal_without_lever(state) and not _past_hard:
         # LAD-cfd-8: a sound mesh the gate refused is better than another KIND of mesh; with no
         # same-contract engine left, the route delivers it with the refusal said. Not past the solver's hard
-        # non-orthogonality (LAD-cfd-11): that mesh is only the last resort, so the next ranked engine is tried
-        # first even with another kind of mesh (SW-16, below), and the kept mesh is delivered if none does better
+        # non-orthogonality (LAD-cfd-11): that mesh is solver-unsafe and never kept, so the next ranked engine is
+        # tried even with another kind of mesh (SW-16, below)
         return Decision(why="no untried engine delivers the approved mesh, and nothing this engine "
                             "changes bears on the refusal", failure=failure)
     if not open_rungs and (failure.kind == ENGINE or failure.cause in _NO_MESH_CAUSES):

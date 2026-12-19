@@ -199,6 +199,16 @@ def _past_run_share(workspace) -> bool:
     return stepped_aside_here(workspace)
 
 
+def _engineer_built(workspace) -> bool:
+    """The AI mesh engineer built and chose the mesh in this workspace (CFD hex core or FEA solid)."""
+    from meshpipeline.engines.cfd_engineer import is_engineer_cfd
+    from meshpipeline.engines.fea_engineer import is_engineer_workspace
+    try:
+        return bool(is_engineer_cfd(workspace) or is_engineer_workspace(workspace))
+    except Exception:       # a record that cannot be read is not the engineer's
+        return False
+
+
 def refusal_stands_over_mesh(refusal) -> bool:
     """INS-36: a refusal written AFTER a mesh was built about that mesh (an opening it lost, in the plan-time stop's
     words) is the attempt's verdict - the mesh on disk is not judged over it again into a manifest error. TIME-15: so is
@@ -234,7 +244,8 @@ def rest_deliverable(gates: tuple, ctx, quality) -> tuple[bool, str, object, lis
         ok, key, why = run_gates(rest, ctx)
         if ok:
             return True, "", "", also
-        concern = _lad.deliverable_refusal(key, quality, facts_of(why))
+        concern = _lad.deliverable_refusal(key, quality, facts_of(why),
+                                           proves=next((g.proves or "" for g in rest if g.key == key), ""))
         if concern is None:
             return False, key, why, also
         also.append(concern)
@@ -640,7 +651,8 @@ async def node_executor(state: PipelineState) -> dict:
             # DELIVERABLE_GATES) is kept deliverable - when every later gate passes it too - in case no
             # retry and no other engine can change it; the router decides
             from meshpipeline.pipeline import engine_fallback as _lad
-            _concern = _lad.deliverable_refusal(_gate_key, mesh_manifest.get("quality"), failure_facts)
+            _concern = _lad.deliverable_refusal(_gate_key, mesh_manifest.get("quality"), failure_facts,
+                                                proves=_proves.get(_gate_key, ""))
             if _concern is not None:
                 _keys = [g.key for g in _spec.gates]
                 _rest = tuple(_spec.gates[_keys.index(_gate_key) + 1:]) if _gate_key in _keys else ()
@@ -949,6 +961,20 @@ async def node_executor(state: PipelineState) -> dict:
                     raise classify_exception(_sv_exc, "solvability_gate")
 
 
+    # NODE-1 / inventory A39: ONE VERDICT PER MESH. The AI mesh engineer judged its own build and chose it (its loop
+    # gates only validity: engines/cfd_engineer.final_check); a gate here that refuses that valid mesh on one of our
+    # bars says its concern beside it, and the mesh is delivered as the engineer's - never handed to the ladder, which
+    # would switch the run away from the engineer's mesh to another engine's.
+    _engineer_kept = False
+    if not executor_success and _refused_deliverable is not None and workspace and _engineer_built(workspace):
+        requirement_caveats = [*requirement_caveats, *[
+            {k: v for k, v in c.items() if k != "also"}
+            for c in (_refused_deliverable, *(_refused_deliverable.get("also") or ()))
+            if isinstance(c, dict) and (c.get("gate") != "cad_fidelity" or c.get("last_resort"))]]
+        logger.warning("Executor: the engineer's mesh is valid; %s refused it on our bar, so it is delivered with "
+                       "that said (NODE-1, one verdict per mesh) - job_id=%s", failed_gate, job_id)
+        executor_success, failed_gate, _refused_deliverable, _engineer_kept = True, "", None, True
+
     # A SOUND MESH SHORT OF ONE OF OUR OWN BARS (engines/resolution_policy): every blocking gate
     # and the trial solve passed, so the mesh is valid; each note gate that said no becomes a
     # measured caveat the router reads (climb the ladder while a rung is left) and the delivery
@@ -1016,7 +1042,9 @@ async def node_executor(state: PipelineState) -> dict:
         executor_success, job_id, len(executor_output),
     )
     if executor_success:
-        await _pub.anote("Every check passed - sending the mesh for review", op_id=f"outcome:{_n}")
+        # rule 6: when a check said no above (the engineer's mesh kept, NODE-1), the line never says every check passed
+        await _pub.anote("The mesh is valid - the check it missed is said with the delivery" if _engineer_kept else
+                         "Every check passed - sending the mesh for review", op_id=f"outcome:{_n}")
     else:
         # The executor does NOT announce a rebuild - whether one happens is the ROUTER's
         # call (route_after_executor), not the executor's, and predicting it here printed

@@ -338,9 +338,11 @@ def test_a_degenerate_fea_element_still_fails():
     assert any(r["key"] == "fatal" for r in vl.gating_rows("gmsh", state["mesh_manifest"]))
 
 
-def test_a_flow_mesh_keeps_its_quality_floor_gate():
+def test_a_flow_mesh_says_its_quality_floor_as_a_note():
+    # NODE-1: a flow mesh is held to validity only, like an FEA mesh; its shape floor is a note row
     rows = vl.gating_rows("gmsh", _manifest(elements_under_floor=3))
-    assert any(r["key"] == "elements_under_floor" for r in rows)
+    assert not any(r["key"] == "elements_under_floor" for r in rows)
+    assert any(r["key"] == "elements_under_floor" for r in vl.demoted_rows("gmsh", _manifest(elements_under_floor=3)))
 
 
 # VER-6 / VER-7: job fb44fed7 - a valid FEA mesh recorded the model's FAIL over a point the
