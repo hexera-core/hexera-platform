@@ -64,7 +64,7 @@ def test_gmsh_split_folds_the_bracket_hole_and_ours_keeps_every_hexahedron_valid
         gmsh.finalize()
     assert theirs > 0, "gmsh's own split no longer folds the bracket: this test no longer shows the fix"
     if rec["moved"]:
-        assert "moved toward straight" in SPLIT.words(rec)
+        assert "moved toward straight" in SPLIT.words(rec) and rec["off_cad_mm"] <= rec["off_cad_mm_before"]
     else:
         assert SPLIT.words(rec) == ""
 
@@ -107,3 +107,38 @@ def test_corner_jacobians_read_a_cube_as_one_and_its_mirror_as_minus_one():
     assert np.allclose(SPLIT.corner_jacobians(cube[None]), 1.0)
     mirror = cube[[0, 3, 2, 1, 4, 7, 6, 5]]                    # the same shape, numbered inside out
     assert np.allclose(SPLIT.corner_jacobians(mirror[None]), -1.0)
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_our_renumbering_turns_8_and_27_node_hexahedra_inside_out_and_back_without_gmsh_reverse(tmp_path, order):
+    import gmsh
+    from tests.unit.engineer import synthetic_parts as SP
+
+    from meshpipeline.engineer import split_hex as SPLIT
+    cad = SP.bracket_with_holes(tmp_path)
+    _tets(gmsh, cad, 6.0)
+    try:
+        gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 2)
+        gmsh.model.mesh.refine()
+        if order == 2:
+            gmsh.model.mesh.setOrder(2)
+        kind = int(gmsh.model.mesh.getElementTypes(3)[0])
+        tags = [int(t) for t in gmsh.model.mesh.getElementsByType(kind)[0][:5]]
+        q0 = np.asarray(gmsh.model.mesh.getElementQualities(tags, "minSICN"))
+        nodes = len(gmsh.model.mesh.getNodes()[0])
+        assert SPLIT.renumber(gmsh, set(tags)) == 5
+        assert (np.asarray(gmsh.model.mesh.getElementQualities(tags, "minSICN")) < 0).all()
+        SPLIT.renumber(gmsh, set(tags))
+        assert np.allclose(gmsh.model.mesh.getElementQualities(tags, "minSICN"), q0)
+        assert len(gmsh.model.mesh.getNodes()[0]) == nodes                    # nothing lost on the way
+    finally:
+        gmsh.finalize()
+
+
+def test_the_20_node_mirror_keeps_each_edge_node_between_its_corners():
+    from meshpipeline.engineer import split_hex as SPLIT
+    m = SPLIT.mirror_order(20)
+    assert sorted(m) == list(range(20))
+    for k, (a, b) in enumerate(SPLIT.HEX_EDGE_NODES):
+        old = SPLIT.HEX_EDGE_NODES[m[8 + k] - 8]
+        assert {m[a], m[b]} == set(old)
