@@ -179,6 +179,44 @@ def repair_hint(session_id: str) -> tuple[bool, str]:
     return True, f"The part check found {said}."
 
 
+#: the reading marker's states (application/engineer_part, preread.json) as the page is told them
+_READING_STATE = {"queued": "running", "reading": "running", "waits_check": "running", "lost": "running",
+                  "done": "done", "failed": "failed"}
+
+
+def _reading_marker(session_id: str) -> dict[str, Any] | None:
+    """The marker the part's one reading keeps beside it (application/engineer_part: preread.json), as stored."""
+    import json
+
+    from meshpipeline.artifact_keys import engineer_chat_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    store, key = get_object_store(), engineer_chat_key(str(session_id), "preread.json")
+    if not store.exists(object_key=key):
+        return None
+    got = json.loads(store.get_bytes(object_key=key))
+    return got if isinstance(got, dict) else None
+
+
+def part_reading(session_id: str, *, now: float | None = None) -> dict[str, Any] | None:
+    """WHERE THE PART'S READING STANDS, for the page (GET /chat/card): {"state": "running" | "done" | "failed", "why",
+    "seconds"} - seconds since it began while it runs, how long it took once done. None when no reading was begun (no
+    upload yet, or nobody else can read it). Never raises."""
+    try:
+        m = _reading_marker(str(session_id))
+    except Exception:  # noqa: BLE001 - not known now; the page asks again
+        logger.info("card press: the part's reading was not looked up - session=%s", session_id, exc_info=True)
+        return None
+    state = _READING_STATE.get(str((m or {}).get("state") or ""))
+    if state is None:
+        return None
+    since = float(m.get("since") or 0.0)
+    if state == "running":
+        seconds = round(max(0.0, (now if now is not None else time.time()) - since), 1) if since else None
+    else:
+        seconds = round(float(m["seconds"]), 1) if isinstance(m.get("seconds"), (int, float)) else None
+    return {"state": state, "why": str(m.get("why") or "") if state == "failed" else "", "seconds": seconds}
+
+
 async def _row(session: Any) -> dict[str, Any] | None:
     if not await asyncio.to_thread(_engineer, session):
         await asyncio.to_thread(sync_plan, session)
@@ -409,4 +447,4 @@ _STARTS: dict[str, Callable[[_Ask, Any, dict[str, Any]], Awaitable[dict[str, Any
     "change": _start_change}
 
 __all__ = ["NO_CARD", "OLD_CARD", "Pressed", "REPAIR_FIXED", "Refused", "choose_repair", "current", "missing", "press",
-           "repair_hint", "sync_plan"]
+           "part_reading", "repair_hint", "sync_plan"]

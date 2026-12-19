@@ -17,8 +17,23 @@ from meshpipeline.persistence.session import get_db
 router = APIRouter()
 
 
+class PartReading(BaseModel):
+    """Where the part's reading stands: it begins at the upload. Proceed stays off until it is done."""
+    state: Literal["running", "done", "failed"]
+    why: str = ""
+    seconds: float | None = None   # since it began while it runs; how long it took once done
+
+
 class CardOut(BaseModel):
     card: LiveCard | None = None
+    part_reading: PartReading | None = None
+
+
+async def _out(session_id: uuid.UUID, card: Any) -> CardOut:
+    import asyncio
+
+    from meshpipeline.application import card_press as CP
+    return CardOut(card=card, part_reading=await asyncio.to_thread(CP.part_reading, str(session_id)))
 
 
 class PressIn(BaseModel):
@@ -60,7 +75,7 @@ async def read_card(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
         session = await SessionRepository().get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     if session is None:
         raise HTTPException(404, "Session not found")
-    return CardOut(card=await CP.current(session, db_factory=get_db))
+    return await _out(session_id, await CP.current(session, db_factory=get_db))
 
 
 @router.post("/card/{session_id}/approve", response_model=PressOut,
@@ -94,4 +109,4 @@ async def choose_repair(session_id: uuid.UUID, body: RepairIn, owner_id: str = D
         raise HTTPException(404, "Session not found")
     if not got.ok:
         raise HTTPException(409, {"message": got.reply, "card": got.card})
-    return CardOut(card=got.card)
+    return await _out(session_id, got.card)
