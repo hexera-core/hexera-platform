@@ -1,5 +1,5 @@
 """INT-tmp7: an internal step-aside is the run's reason (never the empty case's "polyMesh is incomplete"), and its
-sentence never promises another mesher when the user named the hex core."""
+sentence never promises another mesher (nothing meshes after Opus)."""
 from __future__ import annotations
 
 from meshpipeline.contracts.failure_cause import FailureCause
@@ -20,10 +20,10 @@ def test_the_step_aside_is_written_as_the_runs_refusal_with_its_own_words(tmp_pa
     assert r.facts["reason"] == WHY and r.facts["code"] == "two_fluids"
 
 
-def test_a_named_hex_core_never_promises_the_standard_mesher():
+def test_a_stop_on_the_engineers_route_never_promises_another_mesher():
     words = f"{FS.ASIDE_LEAD}{WHY}. {FS.ASIDE_TAIL}"
-    said = I.aside_said(words, {"engine_source": "user_direct"})
-    assert FS.ASIDE_TAIL not in said and said.endswith(FS.PINNED_TAIL) and WHY in said
-    assert I.aside_said(words, {"engine_source": "system"}) == words
+    said = I.plain_stop_words(words)
+    assert FS.ASIDE_LEAD not in said and "standard mesher" not in said and FS.PINNED_TAIL not in said
+    assert WHY[1:] in said and said.endswith("Nothing was meshed.")
     wrap = f"{FS.ASIDE_LEAD}{WHY}. The standard mesher tries the part as it was staged."
-    assert I.aside_said(wrap, {"engine_source": "user_direct"}).endswith(f"{WHY}. {FS.PINNED_TAIL}")
+    assert I.plain_stop_words(wrap) == f"{WHY[:1].upper()}{WHY[1:]}. Nothing was meshed."

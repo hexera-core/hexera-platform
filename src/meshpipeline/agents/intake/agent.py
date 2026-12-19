@@ -1501,10 +1501,11 @@ def _case_from_words(state_messages) -> tuple[str, str]:
 
 
 def _engineer_cfd(st) -> bool:
-    """An external CFD session on a CAD body: the AI mesh engineer's (engines/cfd_engineer, engineer_chat.cfd_path)."""
+    """A CFD session (round a body or through a part, CAD or a triangle file): the AI mesh engineer's
+    (engines/cfd_engineer, engineer_chat.cfd_path)."""
     from meshpipeline.engines import cfd_engineer as CE
     case = tuple(getattr(st, "declared_case", None) or ())
-    return bool(case) and CE.applies({"purpose": str(case[0] or "")}) and CE.cad_upload(getattr(st, "source_ref", None))
+    return bool(case) and CE.applies({"purpose": str(case[0] or "")})
 
 
 def _declared_case(state_messages) -> tuple | None:

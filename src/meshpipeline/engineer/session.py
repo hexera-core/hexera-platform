@@ -716,6 +716,9 @@ class EngineerSession:
                 header += (f" The user changed what this mesh is for: it was {str(self.s['changed_from']).upper()}, it is "
                            f"{self.purpose.upper()} now. The old commands and plan are gone; look_record has the "
                            "conversation so far and the old builds.")
+            kind = self._job_words()
+            if kind:
+                header += " " + kind
             named = self._named()
             if named:
                 header += (" Named in this run (the user's own names; the delivered case carries them as they are): "
@@ -1068,6 +1071,14 @@ class EngineerSession:
         rec = self.s["builds"].get(bid) or {}
         await WS.run_hooks_async("after_build", self, {**rec, "id": bid,
                                                        "job_id": str(getattr(self, "job_id", "") or "")})
+
+    def _job_words(self) -> str:
+        """The route's line for what kind of job this is (a CFD route inside a part says so), "" when it has none."""
+        try:
+            route = self._route()
+            return str(route.job_words()) if hasattr(route, "job_words") else ""
+        except Exception:  # noqa: BLE001 - a line of the header, never a reason to stop
+            return ""
 
     def _named(self) -> list[dict[str, Any]]:
         """The route's named walls and openings (a CFD route that has them), [] otherwise or when it cannot say."""

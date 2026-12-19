@@ -63,9 +63,9 @@ def test_the_step_aside_says_where_the_inlets_space_is_and_that_it_is_a_pocket()
     got = I.unfed_spaces(even, rec({"inlet": "inlet", "outlet": "outlet"}))
     assert got is not None and "holds about 500 cm3 near (0, 0, 0) mm" in got["words"]
     assert "far less" not in got["words"] and "largest_space_cm3" not in got["problem"]
-    # the step-aside said when the user named the hex core: the extra sentence stays, the tail is swapped
-    said = I.aside_said(got["words"], {"user_engine": "bodyfit"})
-    assert "holds about 500 cm3" in said
+    # the stop said on the engineer's route: the extra sentence stays, no other mesher is promised
+    said = I.plain_stop_words(got["words"])
+    assert "holds about 500 cm3" in said and "standard mesher" not in said
 
 
 def test_a_piece_with_no_opening_does_not_hide_the_split() -> None:

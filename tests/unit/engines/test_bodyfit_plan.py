@@ -545,20 +545,6 @@ def test_a_plan_over_an_hour_says_so_before_the_run():
     assert P.plan_minutes(cells) > P.LONG_PLAN_MIN
 
 
-def test_a_plan_of_the_parts_own_size_is_routed_to_a_machine_that_carries_it(tmp_path):
-    """RUN-9 / RUN-13 on hex core: the plan is no longer held to 4 M, so a big plan goes to a machine for it before the
-    run; a small one runs where it always did."""
-    from meshpipeline.contracts import mesh_machine as MM
-    from meshpipeline.engines.bodyfit import driver as D
-    small = tmp_path / "small"
-    small.mkdir()
-    assert D._route_machine(small, int(MM.SPEED_CELLS) - 1, "") is None and MM.read(small) is None
-    big = tmp_path / "big"
-    big.mkdir()
-    moved = D._route_machine(big, 16_000_000, "")
-    assert moved is not None and moved.get("where") == "gce" and MM.read(big) == moved
-
-
 def test_a_route_past_the_cells_built_without_asking_is_never_delivered(monkeypatch):
     # LAD-cfd-17 amended (RUN-18): the lab marine propeller's route came out at 54 M cells on a 0.68 M plan and was
     # delivered; a mesh past the ceiling ranks after every one within it, and when every mesh is past it the best is

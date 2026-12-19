@@ -193,7 +193,11 @@ def within(line: dict[str, Any], value: Any) -> bool | None:
     if (line.get("measure") or {}).get("what") == "by_eye" or value is None:
         return None
     if line.get("equals") is not None:
-        return str(value) == str(line["equals"])
+        # a count measured as 5.0 meets "equals 5": numbers are compared as numbers, a word (an engine) as a word
+        try:
+            return abs(float(value) - float(line["equals"])) <= 1e-9 * max(1.0, abs(float(line["equals"])))
+        except (TypeError, ValueError):
+            return str(value) == str(line["equals"])
     v = float(value)
     if line.get("at_most") is not None:
         return v <= float(line["at_most"])

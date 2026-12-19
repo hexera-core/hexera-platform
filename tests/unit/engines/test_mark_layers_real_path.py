@@ -82,10 +82,10 @@ def test_a_declared_payload_with_the_marks_uploads_the_asks(tmp_path):
     assert MRW.FILE in names
 
 
-@pytest.mark.parametrize("module", ["meshpipeline.engines.bodyfit.internal", "meshpipeline.engines.bodyfit.driver",
-                                    "meshpipeline.engines.netgen.driver"])
+@pytest.mark.parametrize("module", ["meshpipeline.engines.netgen.driver"])
 def test_every_route_that_declares_its_payload_sends_the_marks(module):
-    # (snappy declares its members in one function: test_the_snappy_payload_lists_the_asks)
+    # (snappy declares its members in one function: test_the_snappy_payload_lists_the_asks; the hex core's
+    # engineer builds send their whole case)
     import importlib
     src = inspect.getsource(importlib.import_module(module))
     calls = src.split("note_native_payload(ws, ")[1:]

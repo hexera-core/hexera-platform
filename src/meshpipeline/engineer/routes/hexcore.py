@@ -112,6 +112,13 @@ class HexCore(GmshCfd):
                 out.append({"name": name, "is": kind or "a named patch", **extra})
         return out
 
+    #: what the mesh machine's report keeps beside the build (native.json): the route it took and why
+    native_keys: tuple[str, ...] = ("route", "pick", "not_closed", "wrap", "spare")
+
+    def job_extra(self) -> dict[str, Any]:
+        """What a route built on this one adds to a build's job (hexcore_internal: the inside wrap's one try)."""
+        return {}
+
     def _pass(self, run_dir: Path) -> int:
         f = run_dir / "builds" / "native_passes.txt"
         n = int(f.read_text().strip() or 0) + 1 if f.exists() else 1
@@ -124,7 +131,7 @@ class HexCore(GmshCfd):
         out = run_dir / "builds" / build_id
         job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(out), "controls": controls,
                "scene": str(run_dir / "scene" / "scene.json"), "threads": self.threads, "base": self.base,
-               "state": self.state}
+               "state": self.state, **self.job_extra()}
         t0 = time.monotonic()
 
         def failed(why: str) -> BuildResult:
@@ -154,8 +161,7 @@ class HexCore(GmshCfd):
         except Exception as exc:  # noqa: BLE001 - one bad build is reported, never fatal to the run
             return failed(f"the mesh machine did not run the case: {type(exc).__name__}: {exc}")
         write_json(out / "native.json", {k: v for k, v in ran.items() if k in ("rc", "timed_out", "stalled", "log_tail")}
-                   | {"bodyfit": {k: v for k, v in (ran.get("bodyfit") or {}).items()
-                                  if k in ("route", "pick", "not_closed", "wrap", "spare")}})
+                   | {"bodyfit": {k: v for k, v in (ran.get("bodyfit") or {}).items() if k in self.native_keys}})
         if int(ran.get("rc", 1)) != 0 or not (out / "case" / "mesh_quality.json").exists():
             said = _not_built_words(ran)
             return failed(said)
@@ -1770,6 +1776,20 @@ def _checkmesh_aspect(log: str) -> float | None:
     return None
 
 
+def _checkmesh_failed(log_path: Path) -> dict[str, Any]:
+    """checkMesh's own failed checks (its lines starting "***", as it words them) and its worst aspect ratio, for the
+    facts the engineer reads; {} when there is no log."""
+    try:
+        log = log_path.read_text(errors="replace")
+    except OSError:
+        return {}
+    failed = [ln.strip().lstrip("*").strip() for ln in log.splitlines() if ln.strip().startswith("***")]
+    out: dict[str, Any] = {"max_aspect_ratio": _checkmesh_aspect(log)}
+    if failed:
+        out["checkmesh_failed"] = failed[:8]
+    return out
+
+
 def _limits_built(ws: Path, plan: dict[str, Any], q: dict[str, Any], applied: list[dict[str, Any]]) -> dict:
     """Each limit asked, against the built mesh (checkMesh's numbers; the aspect ratio from its log): met or missed
     with the number, on the command's row (a miss turns the row not done, with the nearest option said there)."""
@@ -1886,7 +1906,9 @@ def _measure(job: dict[str, Any]) -> None:
         facts["quality"] = {"metric": "OpenFOAM checkMesh (wall sizes measured on the wall faces)",
                             "min": None, "inverted": len(q.get("fatal") or []),
                             "max_non_ortho": q.get("max_non_ortho"), "max_skewness": q.get("max_skewness"),
-                            "past_limit_faces": q.get("severe_non_ortho_faces"), "mesh_ok": bool(q.get("mesh_ok"))}
+                            "past_limit_faces": q.get("severe_non_ortho_faces"), "mesh_ok": bool(q.get("mesh_ok")),
+                            # 19 Dec, lab: a failed checkMesh told Opus only "fails" - which check, with its number
+                            **_checkmesh_failed(ws / "log.checkMesh")}
         built = (q.get("layer_built") or {}).get("median_built")
         if built is None:
             built = q.get("layers_mean")

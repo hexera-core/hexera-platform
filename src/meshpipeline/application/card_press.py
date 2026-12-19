@@ -85,7 +85,7 @@ def _engineer(session: Any) -> bool:
 
 
 def _plan_rows(session: Any) -> list[list[str]]:
-    """The older routes' plan in a few rows (internal CFD, shell, CFD from triangles): the brief's own fields."""
+    """The older routes' plan in a few rows (the shell route): the brief's own fields."""
     from meshpipeline.agents.intake import approval as ap
     from meshpipeline.contracts.engine_text import without_tool_names
     brief = ap.approved_card(session) or {}

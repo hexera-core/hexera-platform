@@ -671,6 +671,15 @@ class EngineerJob:
         from meshpipeline.cad import triangle_solid as TS
         return TS.stage(ws)
 
+    async def find(self, ws: Path, state: Any, *, publish: Any, job_id: str, source_path: str = "") -> str:
+        """What the job must find before the engineer reads the part (CFD inside a part: the fluid): "" when found
+        or nothing to find, else the plain words the run stops with (a fact about the part the user settles)."""
+        return ""
+
+    def turn_facts(self, ws: Path) -> str:
+        """A line of what this run found (find), put after the run's first words for the engineer; "" for none."""
+        return ""
+
     def staged(self, ws: Path) -> Path | None:
         """The staged part: a CAD solid, or - for a closed triangle file - the triangle surface itself, which the
         engineer reads as the chat read it (its faces split at the surface's folds, the same F numbers the talk used);
@@ -769,6 +778,9 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         return await _stop(kind.triangles_open.format(why=why), "the triangle file does not close")
     if triangles and (said := _triangle_words(ws, triangles)):
         await _tell(said, OP_TRIANGLES)
+    # (CFD inside a part: the fluid is found once, before the part is read; a part with none stops here, said)
+    if missing := await kind.find(ws, state, publish=publish, job_id=str(job_id or ""), source_path=source_path):
+        return await _stop(missing, "what the job needs was not found in the part")
     solid = await asyncio.to_thread(kind.prepare, ws) if kind.staged(ws) is not None else {}
     step = kind.staged(ws)
     if step is None:
@@ -849,6 +861,8 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
     if not words:
         words = ("[The user pressed Proceed: build the plan you told them.]" if session.s.get("chat")
                  else kind.first_words)
+    if found := kind.turn_facts(ws):
+        words += "\n" + found
     if renamed:
         words += ("\n[The part was read again for the run; these face / edge numbers changed and your commands "
                   "were renamed to match: " + ", ".join(f"{a} -> {b}" for a, b in renamed.items()) + "]")

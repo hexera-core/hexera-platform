@@ -143,18 +143,7 @@ def test_the_hex_core_named_or_not_runs_the_same_ladder(tmp_path, monkeypatch):
 
 
 # ----------------------------------------- INT-tmp36: a triangle wall whose passages refuse tries the inside wrap ----
-class _Run:
-    async def fence(self, _what):
-        return None
-
-    def outcome(self, **kw):
-        return type("O", (), {"produced_deliverable": False, "terminal_value": kw.get("failure_marker")})()
-
-    def note_native_run(self, **kw):
-        return None
-
-
-def _drive_after_triangle_wall(tmp_path, monkeypatch, *, wrap_settles: bool):
+def _stage_after_triangle_wall(tmp_path, monkeypatch, *, wrap_settles: bool):
     import asyncio
 
     import numpy as np
@@ -187,26 +176,22 @@ def _drive_after_triangle_wall(tmp_path, monkeypatch, *, wrap_settles: bool):
     lone = "a confirmed opening opens into nothing the mesh can fill: 'inlet': its lid stands on its own"
     monkeypatch.setattr(TW, "split_passages", lambda ws_, rec_, patches: {
         "rec": rec_, "refusal": "" if rec_.get("source") == "inside_wrap" else lone})
-    monkeypatch.setattr(I, "plan_case", lambda *a, **kw: None)          # the run ends at the plan: "no_field"
-    out = asyncio.run(I.drive(ws, {"intake_patches": []}, job_id="t", publish=None,  # type: ignore[arg-type]
-                              run=_Run()))  # type: ignore[arg-type]
+    from meshpipeline.engines.bodyfit import region_sanity as RS
+    monkeypatch.setattr(I, "seed_in_metal", lambda *a, **kw: None)
+    monkeypatch.setattr(RS, "check", lambda *a, **kw: {"ok": True})
+    monkeypatch.setattr(I, "keep_staged", lambda *a, **kw: None)
+    out = asyncio.run(I.stage_fluid(ws, {"intake_patches": []}, job_id="t", publish=None))
     return I, ws, out, said, wrapped
 
 
 def test_a_triangle_walls_opening_into_nothing_is_settled_by_the_inside_wrap(tmp_path, monkeypatch):
-    I, ws, out, said, wrapped = _drive_after_triangle_wall(tmp_path, monkeypatch, wrap_settles=True)
+    I, ws, out, said, wrapped = _stage_after_triangle_wall(tmp_path, monkeypatch, wrap_settles=True)
     assert wrapped == [I.WRAP_AFTER_PASSAGES_WHY] and I.RULE_WRAP_AFTER_PASSAGES == "INT-tmp36"
     assert "bodyfit:inside-wrap" in said and "bodyfit:passages" not in said
-    assert json.loads((ws / I.OUTCOME_FILE).read_text())["stepped_aside"] == "no_field"     # on to the plan
+    assert out["ok"] and out["rec"]["source"] == "inside_wrap"                               # on to Opus's plan
 
 
 def test_when_the_wrap_does_not_settle_it_the_passage_refusal_stands(tmp_path, monkeypatch):
-    I, ws, out, said, wrapped = _drive_after_triangle_wall(tmp_path, monkeypatch, wrap_settles=False)
-    assert len(wrapped) == 1 and "bodyfit:passages" in said and out[1] == I.STAGING_REFUSED
-
-
-def test_the_driver_says_whether_another_mesher_may_follow(monkeypatch):
-    from meshpipeline.engines.bodyfit.internal import engine_named
-    from meshpipeline.pipeline import engine_fallback as EF
-    monkeypatch.setattr(EF, "may_switch_on_its_own", lambda state: not state.get("pinned"))
-    assert engine_named({"pinned": True}) and not engine_named({})
+    I, ws, out, said, wrapped = _stage_after_triangle_wall(tmp_path, monkeypatch, wrap_settles=False)
+    assert len(wrapped) == 1 and "bodyfit:inside-wrap" not in said      # the stop's words are the run's to say
+    assert "opens into nothing" in out["words"] and not out["ok"] and out["why"] == "into_nothing" and out["words"].endswith("Nothing was meshed.")

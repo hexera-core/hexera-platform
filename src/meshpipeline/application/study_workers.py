@@ -605,21 +605,23 @@ def brief_words(study: Mapping[str, Any], brief: Mapping[str, Any], build: int, 
     return "\n".join(lines)
 
 
-def _session_info(session_id: str) -> tuple[dict | None, str]:
-    """The part's upload (the chat's source payload) and its purpose ("fea" or "cfd"), from the session row."""
+def _session_info(session_id: str) -> tuple[dict | None, str, dict]:
+    """The part's upload (the chat's source payload), its purpose ("fea" or "cfd") and a CFD session's flow through a
+    part (engineer_chat.flow_of: {} round a body), from the session row."""
     from concurrent.futures import ThreadPoolExecutor
 
-    async def read() -> tuple[dict | None, str]:
-        from meshpipeline.application.engineer_chat import purpose_of
+    async def read() -> tuple[dict | None, str, dict]:
+        from meshpipeline.application.engineer_chat import flow_of, purpose_of
         from meshpipeline.application.engineer_followup import _own_db
         from meshpipeline.contracts.geometry_source import GeometrySourceRef
         from meshpipeline.persistence.repositories.session_repository import SessionRepository
         async with _own_db() as db:
             row = await SessionRepository().get_internal(db, uuid.UUID(str(session_id)))
             if row is None:
-                return None, "fea"
+                return None, "fea", {}
             src = row.geometry_source            # (loaded with the row: lazy="selectin")
-            return (GeometrySourceRef.from_row(src).to_payload() if src is not None else None), purpose_of(row)
+            return ((GeometrySourceRef.from_row(src).to_payload() if src is not None else None), purpose_of(row),
+                    flow_of(row))
     with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(lambda: asyncio.run(read())).result(timeout=60)
 
@@ -639,7 +641,7 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
     here.mkdir(parents=True, exist_ok=True)
     try:
         doing("Reading the part", step=1, of=STEPS)
-        source, purpose = _session_info(sid)
+        source, purpose, flow = _session_info(sid)
         REC.restore(sid, here)
         n = rework_base(brief)
         base = None
@@ -653,7 +655,7 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
             brief = {**brief, "base_id": base[1]}
         as_worker_record(here, brief, purpose, base)
         shutil.rmtree(here / "_base", ignore_errors=True)
-        part = talk_part(here, sid, source, purpose, lambda w: doing(w, step=1, of=STEPS))
+        part = talk_part(here, sid, source, purpose, lambda w: doing(w, step=1, of=STEPS), flow=flow)
         caps = Caps(rebuilds=0) if brief.get("mode") == "as_set" else Caps()
         # (the seam's handler fields: a worker's tools and hooks know it is a worker of this study, on this part)
         session = EngineerSession(here, purpose=purpose, routes={part.name: part.route},
