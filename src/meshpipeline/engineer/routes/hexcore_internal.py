@@ -189,6 +189,11 @@ def internal_defaults() -> dict[str, Any]:
         "layer_routes": "the layer builders inside a part run in their own order (cell by cell, then grown on the "
                         "wall); the best mesh is kept",
         "shape_mend": "a few badly shaped cells are mended in place after the fill (always on)",
+        "curved_faces": {"cells_a_turn": IM_CURVATURE,
+                         "rule": f"a curved wall gets at least {IM_CURVATURE} cells round a full turn whatever size is "
+                                 "set, so a size coarser than that on a curved wall is not reached there (a 20 mm bore "
+                                 "stays near 3.9 mm); auto_refinement off with what curvature makes the set size the "
+                                 "wall's, points_per_circle changes the count"},
         "not_inside_a_part": "a far-field box, a ground, a flow axis, layers on chosen faces only (layers grow on the "
                              "whole wetted wall: count 0 for none), formula sizes",
     }
@@ -249,6 +254,10 @@ def region_points(r: dict[str, Any], size_m: float):
     except Exception:  # noqa: BLE001 - the region's box then
         pass
     return P, 0.87 * step
+
+
+#: the cells a full turn of a curved wall gets when nothing is set (engines/bodyfit/internal_mesh.CURVATURE_POINTS)
+IM_CURVATURE = 16
 
 
 def commands(controls: list[dict[str, Any]], scene: dict[str, Any], scene_npz: Path,
@@ -361,11 +370,28 @@ def commands(controls: list[dict[str, Any]], scene: dict[str, Any], scene_npz: P
                                                             else "the levers are a gentler growth and finer wall "
                                                                  "cells where it misses"))
         elif op == "auto_refinement":
-            if not c.get("on", True) and "sharp_edges" in {str(k) for k in c.get("what") or ("sharp_edges",)}:
-                cmd["sharp"] = False
-                done("the finer cells along sharp edges are off on the whole wall")
+            if not c.get("on", True):
+                what = {str(k) for k in c.get("what") or ("curvature", "sharp_edges")}
+                off = []
+                if "curvature" in what:
+                    cmd["curvature_points"] = 0
+                    off.append("curved faces")
+                if "sharp_edges" in what:
+                    cmd["sharp"] = False
+                    off.append("sharp edges")
+                if off:
+                    done("the finer cells on " + " and ".join(off) + " are off on the whole wall: the wall cells are "
+                         "the sizes set (a curved face is then as coarse as they are)")
+                else:
+                    done("inside a part only the finer cells on curved faces and sharp edges switch off; the cells "
+                         "across narrow passages are the plan's own (set a size there instead)", ok=False)
             else:
-                done("the hex core refines narrow passages and sharp edges on its own inside a part")
+                ppc = c.get("points_per_circle")
+                if ppc:
+                    cmd["curvature_points"] = max(int(ppc), 0)
+                done(f"curved faces get {int(ppc)} cells round a full circle" if ppc else
+                     f"the hex core refines curved faces ({IM_CURVATURE} cells a turn), sharp edges and narrow "
+                     "passages on its own inside a part")
         elif op == "elements":
             kind = str(c.get("kind") or "")
             if kind in ("hexahedra", "hex_core", "hexahedra_core", "hex_dominant"):

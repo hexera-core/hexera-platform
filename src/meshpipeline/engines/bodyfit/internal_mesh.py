@@ -34,6 +34,16 @@ SURFACE_MSH = "bodyfit_isurface.msh"
 ALGORITHMS_3D = (10, 1, 4)
 #: curved faces: triangles round a full circle (the lab's)
 CURVATURE_POINTS = 16
+
+
+def curvature_points(spec: dict) -> int:
+    """The wall's cells round a full turn of a curved face: the engineer's (spec curvature_points, 0 = off), else
+    CURVATURE_POINTS."""
+    v = spec.get("curvature_points")
+    try:
+        return CURVATURE_POINTS if v is None else max(int(v), 0)
+    except (TypeError, ValueError):
+        return CURVATURE_POINTS
 #: route iA's collision cut (as the external route's, engines/bodyfit/bodyfit_mesh._layer_scale): converging normals
 #: 0.4 of where the tops would meet, a facing wall 0.25 of the gap, never under MIN_SCALE of the stack
 CONVERGE_SHARE = 0.4
@@ -844,7 +854,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=hmax, floor=hmin, local=e_local,
                                              rate=max(float(spec.get("size_growth") or IP.SIZE_GROWTH) - 1.0, 0.05))
         ES.set_background(gmsh, e_ids)
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", curvature_points(spec))
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
         _gate_generate(gmsh, rec, "wall")
         marked: list[dict] = []

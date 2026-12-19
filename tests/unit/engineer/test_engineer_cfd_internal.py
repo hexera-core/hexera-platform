@@ -243,3 +243,19 @@ def test_an_opening_asked_for_by_its_patch_name_is_shown_at_its_measured_centre(
     assert PS.opening_view(mesh, "F12") is None and PS.opening_view(SimpleNamespace(facts={}), "inlet") is None
     items, unknown = PS.resolve(SimpleNamespace(diag=400.0), mesh, ["inlet"], [], None)
     assert items == [got] and unknown == []
+
+
+def test_the_engineer_switches_the_walls_curvature_cells_inside_a_part():
+    """19 Dec lab, pipe family: a 20 mm bore meshed at its curvature cells (16 a turn, about 3.9 mm) whatever size was
+    set, so the coarse (5.2 mm) and medium (4 mm) levels were the same mesh; Opus's auto_refinement off did nothing."""
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    cmd, said = _cmd([{"id": "a", "op": "auto_refinement", "on": False, "what": ["curvature"]}])
+    assert cmd["curvature_points"] == 0 and "sharp" not in cmd and said["auto_refinement"]["done"]
+    cmd, said = _cmd([{"id": "a", "op": "auto_refinement", "on": False}])
+    assert cmd["curvature_points"] == 0 and cmd["sharp"] is False
+    cmd, said = _cmd([{"id": "a", "op": "auto_refinement", "on": False, "what": ["thin"]}])
+    assert "curvature_points" not in cmd and not said["auto_refinement"]["done"]
+    cmd, _said = _cmd([{"id": "a", "op": "auto_refinement", "on": True, "points_per_circle": 24}])
+    assert cmd["curvature_points"] == 24
+    assert IM.curvature_points({}) == IM.CURVATURE_POINTS == HI.IM_CURVATURE
+    assert IM.curvature_points({"curvature_points": 0}) == 0

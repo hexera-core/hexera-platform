@@ -968,6 +968,9 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict, commands: dict | None = N
             "far_m": float(s["ceiling_m"])}
     if cmd.get("layer_route"):
         plan["layer_route"] = str(cmd["layer_route"])
+    if cmd.get("curvature_points") is not None:
+        # the engineer's curvature sizing on the wall (auto_refinement): 0 off, else cells round a full turn
+        plan["curvature_points"] = max(int(cmd["curvature_points"]), 0)
     if cmd.get("cubes"):
         # INT-tmp22, ASKED BY THE ENGINEER: cubes in the passages with room for them (internal_run.cubes_inside)
         plan["internal_cubes"] = True
