@@ -105,7 +105,10 @@ export function createLiveCard(host, deps) {
 
   /* what the slot shows now: one thing at a time */
   function mode() {
-    if (card && card.state === "waiting") return card.missing && !card.can_approve ? "missing" : "card";
+    // (while the part is read, 05 sends the plan with can_approve false and a missing line about the reading: the
+    // card shows then, "Still reading your part…" and its Proceed off, and the one missing thing comes after it)
+    if (card && card.state === "waiting")
+      return card.missing && !card.can_approve && !(reading && reading.state === "running") ? "missing" : "card";
     if (reading && reading.state === "running") return "reading";
     if (doneUntil && reading && reading.state === "done") return "done";
     if (reading && reading.state === "failed") return "failed";

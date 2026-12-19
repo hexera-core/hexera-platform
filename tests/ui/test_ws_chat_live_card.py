@@ -273,6 +273,15 @@ def test_a_plan_while_the_part_is_still_read_waits_for_it(chat):
     _shot(chat, "card_still_reading")
     read = _push(chat, PLAN, {"state": "done", "why": "", "seconds": 40})
     assert read["mode"] == "card" and read["word"] == "" and not read["off"], "the card stays; Proceed comes on"
+    # 05's card while the part is read: can_approve false and its missing line - still the card, "Still reading…"
+    held = {**PLAN, "revision": 2, "can_approve": False, "missing": "The part is still being read. Proceed opens when it is done."}
+    still = _push(chat, held, {"state": "running", "why": "", "seconds": 12})
+    assert still["mode"] == "card" and still["word"] == "Still reading your part…" and still["off"], still
+    done = _push(chat, {**PLAN, "revision": 3}, {"state": "done", "why": "", "seconds": 41})
+    assert done["mode"] == "card" and done["word"] == "" and not done["off"], done
+    # another thing missing once the part is read is said on its own, in the one slot
+    unit = _push(chat, {**PLAN, "revision": 4, "can_approve": False, "missing": "What unit is this file in?"})
+    assert unit["mode"] == "missing", unit
 
 
 def test_the_repair_choice_sits_beside_proceed_closed_and_open(chat):
