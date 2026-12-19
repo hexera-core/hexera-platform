@@ -433,6 +433,15 @@ def fluid_side(vols: list[int], shared: dict[int, list[int]], cap_faces: set[int
 SPLIT_BREP = "bodyfit_fluid_split.brep"
 
 
+def solid_valid(shape) -> bool:
+    """OpenCASCADE's own check of a shape (BRepCheck_Analyzer); True when the check cannot run."""
+    try:
+        from OCP.BRepCheck import BRepCheck_Analyzer
+        return bool(BRepCheck_Analyzer(shape).IsValid())
+    except Exception:  # noqa: BLE001 - no check is no verdict
+        return True
+
+
 def split_closed_faces(src: Path, dst: Path, rec: dict) -> Path:
     """LAD-cfd-25: THE FLUID'S CLOSED FACES SPLIT before gmsh meshes them. A face that closes on itself (a whole
     cylinder or cone on its seam, a sphere) is what gmsh meshes as a periodic surface, and under the planned sizes it
@@ -440,7 +449,7 @@ def split_closed_faces(src: Path, dst: Path, rec: dict) -> Path:
     147264's finer gate wall. ShapeUpgrade_ShapeDivideClosed cuts each into open faces on the same surface, so no
     patch changes: a split face is the same wall (the openings' caps are flat faces, never closed). `dst` when anything
     was split (rec closed_faces_split: faces before, after), else `src` itself - a part with no closed face meshes as
-    before, byte for byte."""
+    before, byte for byte - and `src` too when the split would break a valid solid (rec closed_faces_split_refused)."""
     from OCP.BRep import BRep_Builder
     from OCP.BRepTools import BRepTools
     from OCP.ShapeExtend import ShapeExtend_Status
@@ -466,6 +475,12 @@ def split_closed_faces(src: Path, dst: Path, rec: dict) -> Path:
         out = sd.Result()
         before, after = nfaces(shape), nfaces(out)
         if after <= before:
+            return src
+        if solid_valid(shape) and not solid_valid(out):
+            # a split that breaks a valid solid is not kept: 12_y_manifold's split left edges gmsh could not close
+            # ("The 1D mesh seems not to be forming a closed loop"), and the wall it meshed crossed itself where the
+            # branch joins, so every 3D algorithm stopped; the solid as built meshes in 2 s
+            rec["closed_faces_split_refused"] = [before, after]
             return src
         BRepTools.Write_s(out, str(dst))
         rec["closed_faces_split"] = [before, after]

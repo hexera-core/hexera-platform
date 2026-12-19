@@ -81,11 +81,12 @@ def solid_path(session) -> bool:
 
 def cfd_path(session) -> bool:
     """The AI mesh engineer's CFD: flow round a body or through a part, from CAD or from a triangle file (STL, OBJ,
-    GLB, 3DM) - the sessions engines/cfd_engineer meshes."""
+    GLB, 3DM) - the sessions engines/cfd_engineer meshes. An ECXML thermal model keeps its own pipeline."""
     if session is None or not getattr(session, "id", None):
         return False
     from meshpipeline.engines import cfd_engineer as CE
-    return CE.applies({"purpose": getattr(session, "purpose", None) or ""})
+    return CE.applies({"purpose": getattr(session, "purpose", None) or ""}) \
+        and CE.engineer_upload(getattr(session, "geometry_source", None))
 
 
 def flow_of(session) -> dict:
@@ -1003,7 +1004,8 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     # THE PART, AS FAR AS IT HAS BEEN READ (18 Dec): its reading began at the upload; until it lands, or when it failed,
     # the turn answers now from the facts there are, and says so - it never waits (application/engineer_part)
     began = time.time()
-    part = await asyncio.to_thread(chat_part, here, session_id, owner_id, source, purpose, on_tool, flow=flow)
+    part = await asyncio.to_thread(chat_part, here, session_id, owner_id, source, purpose, on_tool,
+                                   **({"flow": flow} if flow else {}))
     keep_row({"role": "part", "seconds": round(time.time() - began, 2), **part.reading}, here / TIMINGS)
     route, name, check, step = part.route, part.name, part.check, part.upload
     session = EngineerSession(here, purpose=purpose, routes={name: route},

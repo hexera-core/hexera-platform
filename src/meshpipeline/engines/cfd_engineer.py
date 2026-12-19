@@ -36,6 +36,27 @@ def applies(state: Mapping | None) -> bool:
     return purpose in ("external_cfd", "internal_cfd") or (purpose in ("", "cfd") and flow in ("external", "internal"))
 
 
+#: upload formats that keep a pipeline of their own: an ECXML thermal model is the electronics-thermal route's
+OWN_PIPELINE_FORMATS = ("ecxml",)
+
+
+def engineer_upload(ref: Any) -> bool:
+    """A CFD session's upload the engineer meshes: CAD or a triangle file (STL, OBJ, GLB, 3DM ...), by its suffix hint
+    or its file name's suffix - never an ECXML thermal model (its own pipeline), and no upload is not one."""
+    if ref is None:
+        return False
+    from pathlib import PurePath
+
+    from meshpipeline.contracts.intake_formats import format_for_suffix, is_cad, is_surface
+    suffix = str(getattr(ref, "suffix_hint", "") or "") or PurePath(str(getattr(ref, "original_filename", "")
+                                                                         or "")).suffix
+    try:
+        fmt = format_for_suffix(suffix.lower()) if suffix else None
+        return fmt is not None and fmt.key not in OWN_PIPELINE_FORMATS and (is_cad(suffix) or is_surface(suffix))
+    except Exception:  # noqa: BLE001 - an unknown file is not the engineer's
+        return False
+
+
 def internal_flow(state: Mapping | None) -> bool:
     """The run is a flow through a part (its purpose, else the flow's kind the run carries)."""
     s = state or {}

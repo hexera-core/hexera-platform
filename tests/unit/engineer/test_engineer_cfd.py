@@ -419,3 +419,18 @@ def test_a_graded_size_from_the_wall_is_the_fills_own_grading_and_curved_refinem
     assert plan["curvature_points"] == 0
     assert "sharp edges, thin edges" in off[0]["note"]
     assert off[1]["done"] and "sampled" in off[1]["note"], off[1]     # a formula is sampled, and said (16 Dec)
+
+
+def test_an_ecxml_thermal_model_and_a_session_with_no_upload_stay_off_the_engineers_cfd():
+    # ECXML keeps its own electronics-thermal pipeline (it is read as CAD, so the CAD test alone would take it)
+    from types import SimpleNamespace
+
+    from meshpipeline.application import engineer_chat as EC
+    from meshpipeline.engines import cfd_engineer as CE
+    ref = lambda name: SimpleNamespace(suffix_hint="", original_filename=name)  # noqa: E731
+    assert CE.engineer_upload(ref("part.step")) and CE.engineer_upload(ref("part.stl"))
+    assert CE.engineer_upload(ref("part.glb")) and CE.engineer_upload(ref("part.3dm"))
+    assert not CE.engineer_upload(ref("board.ecxml")) and not CE.engineer_upload(ref("board_ec.xml"))
+    assert not CE.engineer_upload(None) and not CE.engineer_upload(ref("notes.txt"))
+    session = SimpleNamespace(id="s", purpose="internal_cfd", geometry_source=ref("board.ecxml"))
+    assert not EC.cfd_path(session) and EC.purpose_of(session) == "fea"

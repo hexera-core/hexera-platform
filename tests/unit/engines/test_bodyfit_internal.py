@@ -674,6 +674,29 @@ def test_closed_faces_are_split_before_gmsh_and_a_part_without_any_is_left_as_it
     assert IM.split_closed_faces(box, tmp_path / "b.brep", rec2) == box and not rec2
 
 
+def test_a_split_that_breaks_a_valid_solid_is_not_kept(tmp_path, monkeypatch):
+    # 12_y_manifold: the split solid failed OpenCASCADE's check, gmsh's wall crossed itself and no 3D algorithm meshed
+    # it; the solid as built meshed. A split that breaks a valid solid is refused and the solid meshes as built
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    cyl = tmp_path / "cyl.brep"
+    BRepTools.Write_s(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0.01, 0.05).Shape(), str(cyl))
+    seen: list = []
+
+    def valid(shape):                       # the solid as built passes, its split does not
+        seen.append(shape)
+        return len(seen) == 1
+    monkeypatch.setattr(IM, "solid_valid", valid)
+    rec: dict = {}
+    assert IM.split_closed_faces(cyl, tmp_path / "s.brep", rec) == cyl
+    assert rec == {"closed_faces_split_refused": [3, rec["closed_faces_split_refused"][1]]}
+    assert rec["closed_faces_split_refused"][1] > 3 and not (tmp_path / "s.brep").exists()
+
+
 def test_the_internal_fill_grows_from_the_layer_top_as_the_hex_core_band_does():
     # LAD-cfd-tmp9: a thin last layer (0.1 mm under a 4 mm wall cell) asks the band's finest cell, half the wall cell;
     # it grows linearly to the wall cell over 1.5 wall cells; past that the plan's own law stands
