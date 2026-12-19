@@ -162,6 +162,12 @@ def _gate_gmsh_region_contract(ctx: GateCtx) -> tuple[bool, str]:
     manifest = ctx.manifest_or_load()
     if not (manifest and ctx.intake_patches):
         return True, ""
+    from meshpipeline.engines.fea_engineer import is_engineer_workspace
+    if is_engineer_workspace(ctx.workspace):
+        # OPUS'S MESH (19 Dec, every mesh goes through Opus): the user's named groups are held to its build inside its
+        # own loop (engines/fea_engineer.named_misses) and a name it could not place is said in its report - one missing
+        # group never throws the delivered mesh away (local fix, never fatal)
+        return True, ""
     # EVERY approved group is held to the deck, a `free` one included: a surface group the user
     # named must exist whatever its role. What is let through is only an UNDECLARED free group -
     # the leftover surfaces gmsh gathers into its default group - which no one approved or named.

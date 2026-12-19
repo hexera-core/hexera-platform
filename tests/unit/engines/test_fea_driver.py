@@ -152,7 +152,8 @@ def test_two_bodies_are_meshed_as_an_assembly_never_stopped(tmp_path, monkeypatc
     ({"purpose": "structural", "dimensionality": "3D", "intake_patches": []}, True),
     ({"purpose": "structural"}, True),
     ({"purpose": "structural", "dimensionality": "2D"}, False),
-    ({"purpose": "structural", "intake_patches": [{"name": "fixed end", "type": "fixed"}]}, False),
+    # a face the user named with a role (a support, a load) is Opus's to place as well (19 Dec)
+    ({"purpose": "structural", "intake_patches": [{"name": "fixed end", "type": "fixed"}]}, True),
     ({"purpose": "internal_cfd", "flow_topology": "internal"}, False),
     ({"purpose": "external_cfd"}, False),
 ])

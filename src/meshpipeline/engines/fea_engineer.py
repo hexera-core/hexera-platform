@@ -272,10 +272,11 @@ def panel_numbers(build: Mapping) -> dict:
 
 
 def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str, floor_check: Mapping | None = None,
-                   panel: Mapping | None = None) -> dict:
+                   panel: Mapping | None = None, named: list[Mapping] | None = None) -> dict:
     """The delivered engineer mesh (millimetres) as the gmsh route's files in the workspace, in metres: mesh.msh on
     the CAD's face tags, the decks (mesh.inp, .bdf, .cdb), quality.json with the figures the gates and the result read,
-    and gmsh_spec.json. Returns quality.json's figures."""
+    and gmsh_spec.json. `named`: the faces the user named with a role (named_roles) - each group of that name carries
+    its role in quality.json's groups, every other group is "free". Returns quality.json's figures."""
     import gmsh
     import numpy as np
 
@@ -385,7 +386,8 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         "sicn_low_fraction": round(low / n_el, 6) if n_el else 1.0,
         # the shape limit and the elements past it (`sicn_floor`: the same value, for old readers)
         "fatal": fatal, "quality_bar": "fea", "shape_limit": floor, "sicn_floor": floor, "elements_under_floor": low,
-        "bounds": bounds, "groups": {"free": "free"}, "default_group": "free", "default_group_used": True,
+        "bounds": bounds, "groups": {"free": "free", **_group_roles(groups, named)}, "default_group": "free",
+        "default_group_used": True,
         "deck": deck, **({"fea_size_jump": jump} if jump else {}),
         **{k: shape.get(k) for k in ("fea_min_scaled_jacobian", "fea_max_jacobian_ratio", "fea_max_aspect_ratio",
                                      "fea_min_dihedral_deg", "fea_max_dihedral_deg", "fea_inverted") if k in shape},
@@ -499,6 +501,69 @@ def _unv_names(groups: dict[str, dict]) -> dict:
     return {"code_aster_names": cut, "note": note}
 
 
+def _group_roles(groups: Mapping[str, Any], named: list[Mapping] | None) -> dict[str, str]:
+    """{group: role} of the delivered face groups: the role the user gave that name, else "free" (a group of Opus's own)."""
+    roles = {deck_name(n.get("name")): str(n.get("role") or "free") for n in named or [] if isinstance(n, Mapping)}
+    return {name: roles.get(name, "free") for name, g in groups.items() if g.get("faces")}
+
+
+def deck_name(raw: Any) -> str:
+    """A group's name as the solver files carry it (letters, digits, _; starting with a letter)."""
+    name = "".join(ch if (ch.isascii() and (ch.isalnum() or ch == "_")) else "_" for ch in str(raw or "").strip())[:60]
+    name = name or "group"
+    return name if name[0].isalpha() else "G_" + name
+
+
+# ------------------------------------------------------------------------------- the faces the user named with a role
+#: THE FACES THE USER NAMED WITH A ROLE (19 Dec, Areen: every mesh goes through Opus): a support, load or contact the
+#: user named in the chat before the plan (the intake's patches: their own name and its role, no faces) is Opus's to
+#: place - it reads their words, picks and the part, and keeps each as a named group in the solver files (set_group).
+#: The roles in the user's words
+ROLE_WORDS = {"fixed": "a support (held fixed)", "load": "a load", "contact": "a contact face", "free": "a free face"}
+
+
+def named_roles(state: Mapping | None) -> list[dict[str, str]]:
+    """The faces the user named with a role, [{"name", "role"}] in the order said, each name once (the run's state or
+    the session's intake_patches)."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for p in (state or {}).get("intake_patches") or []:
+        if not isinstance(p, Mapping):
+            continue
+        name = str(p.get("name") or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            out.append({"name": name, "role": str(p.get("type") or p.get("role") or "").strip()})
+    return out
+
+
+def named_said(named: list[Mapping]) -> str:
+    """The line that tells Opus the user's named faces ("" for none): it places them and keeps each as a group."""
+    if not named:
+        return ""
+    rows = []
+    for n in named:
+        role = str(n.get("role") or "")
+        row = f'"{n["name"]}" - {ROLE_WORDS.get(role, role or "named")}'
+        if deck_name(n["name"]) != n["name"]:
+            row += f" (in the files as {deck_name(n['name'])})"
+        rows.append(row)
+    return ("\n[The user named these places with a role (their own names): " + "; ".join(rows) + ". Keep each as a "
+            "named group in the solver files with set_group under exactly that name, on the faces they mean: their "
+            "words and picks say which - look at the part to find them, and ask in your reply only when you cannot "
+            "tell. Loads and supports are applied by the user in their own solver: never make up a value for one.]")
+
+
+def named_misses(named: list[Mapping], controls: list[Mapping]) -> list[dict]:
+    """The final check's rows for a build that lacks a group the user named: one per name with no set_group of faces or
+    parts under it. [] when every one is there."""
+    have = {deck_name(c.get("name")) for c in controls or []
+            if isinstance(c, Mapping) and c.get("op") == "group" and (c.get("faces") or c.get("parts"))}
+    return [{"what": f'the group the user named "{n["name"]}" is not in the solver files (set_group)',
+             "measured": 0, "floor": 1, "op": ">="}
+            for n in named if deck_name(n["name"]) not in have]
+
+
 def named_groups(controls: list[dict], mesh) -> tuple[dict[str, dict], dict[str, list[str]]]:
     """The engineer's group commands (set_group) as the writers take them: ({name: {"faces": [Face_k...]} or
     {"volumes": [tag...]}}, {name: the deck's element sets of its parts}). A later group of the same name wins; a
@@ -511,10 +576,7 @@ def named_groups(controls: list[dict], mesh) -> tuple[dict[str, dict], dict[str,
     for c in controls:
         if c.get("op") != "group":
             continue
-        name = "".join(ch if (ch.isascii() and (ch.isalnum() or ch == "_")) else "_"
-                       for ch in str(c.get("name") or "").strip())[:60] or "group"
-        if not name[0].isalpha():
-            name = "G_" + name
+        name = deck_name(c.get("name"))
         if c.get("faces"):
             groups[name] = {"faces": [f"Face_{int(str(f)[1:])}" for f in c["faces"]]}
             part_sets.pop(name, None)
@@ -653,6 +715,8 @@ class EngineerJob:
     failure_marker = "fea_build_failed"
     hands_off = True        # a shell read in the user's words goes to the shell route (FEA only)
     picks_engine = True     # the engine is chosen as it designs (FEA); a CFD run's is settled before it starts
+    #: the faces the user named with a role (named_roles; drive_with sets them for the run)
+    named: list[dict[str, str]] = []
     no_part = ("The part's solid did not reach the mesher, so no mesh was made. Please upload the file again.")
     unreadable = ("gmsh could not read this part, so no mesh was made. Re-exporting it from your CAD tool as STEP "
                   "usually fixes this.")
@@ -705,7 +769,7 @@ class EngineerJob:
     def deliver(self, ws: Path, mesh_path: Path, *, build: Mapping, report: str, floor: Mapping,
                 delivered: str) -> None:
         write_delivery(ws, mesh_path, controls=list(build.get("controls") or []), report=report, floor_check=floor,
-                       panel={**panel_numbers(build), "build": delivered})
+                       panel={**panel_numbers(build), "build": delivered}, named=self.named)
         (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "engineer",
                                                         "build": delivered}, indent=1))
 
@@ -838,9 +902,16 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         except Exception as again:  # noqa: BLE001
             return await _stop(kind.unreadable, f"the part was not read: {exc}; nor its surface: {again}")
 
+    # THE FACES THE USER NAMED WITH A ROLE (19 Dec): Opus is told them and places them; a build that lacks one of their
+    # groups is caught by the final check, so Opus adds it before it delivers
+    named = named_roles(state) if str(kind.purpose).startswith("fea") else []
+    kind.named = named
+
+    def checked(rec: Mapping, facts: Mapping) -> list[dict]:
+        return [*kind.final_check(rec, facts), *named_misses(named, list(rec.get("controls") or []))]
     session = EngineerSession(here, purpose=kind.purpose, routes={kind.route_name: route},
                               engineer=router_engineer(job_id, user), checker=router_checker(job_id, user),
-                              final_check=kind.final_check, session_id=sid)
+                              final_check=checked if named else kind.final_check, session_id=sid)
     # (the job this run's builds belong to: the workspace's after_build hook reads it)
     session.job_id = str(job_id or "")
     if read_again:
@@ -849,6 +920,9 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
     if not words:
         words = ("[The user pressed Proceed: build the plan you told them.]" if session.s.get("chat")
                  else kind.first_words)
+    if named and session.s.get("named_told") != named:
+        words += named_said(named)
+        session.s["named_told"] = named
     if renamed:
         words += ("\n[The part was read again for the run; these face / edge numbers changed and your commands "
                   "were renamed to match: " + ", ".join(f"{a} -> {b}" for a, b in renamed.items()) + "]")
@@ -1100,5 +1174,6 @@ def tell_change(ws: Path, state: Mapping | None, turn: Mapping, build: Mapping) 
         (ws / MARKS_FILE).write_text(json.dumps(by_mark, indent=1, default=str))
 
 
-__all__ = ["ENGINEER_DIR", "WORDS_FILE", "carry_over", "drive", "engineer_results", "final_check",
-           "is_engineer_workspace", "mm_factor", "panel_numbers", "tell_change", "turn_input", "write_delivery"]
+__all__ = ["ENGINEER_DIR", "ROLE_WORDS", "WORDS_FILE", "carry_over", "deck_name", "drive", "engineer_results",
+           "final_check", "is_engineer_workspace", "mm_factor", "named_misses", "named_roles", "named_said",
+           "panel_numbers", "tell_change", "turn_input", "write_delivery"]

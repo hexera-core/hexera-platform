@@ -48,7 +48,7 @@ FIRST_ASK = "[The user just set up this job. Their words so far are above. Reply
 # --------------------------------------------------------------------------------------------------- which session
 def applies(session) -> bool:
     """An FEA solid session at the plan step or after a run: structural, a 3D solid (the stage's settled choice, not a
-    shell or shell + solid), no face named with a role - the sessions engines/fea_engineer meshes. And an external
+    shell or shell + solid), faces named with a role or not - the sessions engines/fea_engineer meshes. And an external
     CFD session on a CAD body at the same steps (engines/cfd_engineer)."""
     if not (solid_path(session) or cfd_path(session)):
         return False
@@ -60,7 +60,8 @@ def applies(session) -> bool:
 
 def solid_path(session) -> bool:
     """The AI mesh engineer's FEA solid from the part check on, the plan step not yet reached included: structural, a
-    3D solid as things stand (not a shell or shell + solid), no face named with a role. What the panel and the stage
+    3D solid as things stand (not a shell or shell + solid), with the faces the user named with a role or without
+    (Opus places them: engines/fea_engineer.named_said). What the panel and the stage
     say on this path is the engineer's to say - no rule estimate or rule verdict beside it (live run 1, 15 Dec)."""
     if session is None or not getattr(session, "id", None):
         return False
@@ -431,9 +432,11 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
                                       **({"context": ctx} if ctx else {}),
                                       **({"job_id": str(job_id)} if running and job_id else {})})
         purpose = purpose_of(session)
+        named = _named_of(session)
         ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
                                    faces=[dict(f) for f in faces or ()], source=source,
                                    **({"purpose": purpose} if purpose != "fea" else {}),
+                                   **({"named": named} if named else {}),
                                    images=_image_rows(images),
                                    **({"running": True, "job_id": str(job_id or "")} if running else {}))
     except Exception:  # noqa: BLE001 - not queued: the caller answers plainly
@@ -443,6 +446,15 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
         _not_queued(str(session.id), key)
         return ""
     return key
+
+
+def _named_of(session) -> list[dict]:
+    """The faces the user named with a role on an FEA session (the intake's patches), for Opus to place: [] on any
+    other session, or with none."""
+    if purpose_of(session) == "cfd":
+        return []
+    from meshpipeline.engines.fea_engineer import named_roles
+    return named_roles({"intake_patches": list(getattr(session, "intake_patches", None) or [])})
 
 
 def _not_queued(session_id: str, key: str) -> None:
@@ -465,9 +477,11 @@ def _ask_unasked(session, *, owner_id: str, text: str, kind: str, key: str, ctx:
     try:
         CX.mark_unasked(str(session.id), key, kind, context=ctx)
         purpose = purpose_of(session)
+        named = _named_of(session)
         ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
                                    faces=[], source=source, images=[],
-                                   **({"purpose": purpose} if purpose != "fea" else {}))
+                                   **({"purpose": purpose} if purpose != "fea" else {}),
+                                   **({"named": named} if named else {}))
     except Exception:  # noqa: BLE001 - not queued: the caller is told
         logger.warning("engineer chat: an unasked turn was not queued - session=%s", session.id, exc_info=True)
         return ""
@@ -740,7 +754,7 @@ def _where_it_goes(session_id: str, note_id: str, job_id: str) -> str:
 
 def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list | None = None,
              source: dict | None = None, images: list | None = None, running: bool = False,
-             job_id: str = "", purpose: str = "fea", behind_own_s: float = 0.0) -> dict:
+             job_id: str = "", purpose: str = "fea", behind_own_s: float = 0.0, named: list | None = None) -> dict:
     """THE WORKER'S STEP: the record brought back, the part read (once per conversation), one talk turn, the record
     stored again and the reply owed written. `behind_own_s`: how long it waited for this chat's own earlier message
     (kept with the timings). Never raises: a turn that fails owes the plain NO_ANSWER line."""
@@ -835,7 +849,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
                      faces=list(faces or []), source=source, images=pictures,
                      running=running, on_tool=doing, into=into, on_reply=shown,
                      on_live=lambda p: chat_push.publish_live(str(session_id), key, p),
-                     purpose=purpose, context=context)
+                     purpose=purpose, context=context, named=list(named or []))
         reply, plan, note, proceed = asyncio.run(asyncio.wait_for(turn, timeout=TURN_STOP_S))
         if reply:
             row.update(status="done", reply=reply, plan=plan if not running else "",
@@ -983,7 +997,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
                 source: dict | None, images: list | None = None,
                 running: bool = False, on_tool=None, into: str = "",
                 on_reply=None, purpose: str = "fea", on_live=None,
-                context: dict | None = None) -> tuple[str, str, dict | None, bool]:
+                context: dict | None = None, named: list | None = None) -> tuple[str, str, dict | None, bool]:
     from meshpipeline.application.build_ledger import read_builds
     from meshpipeline.application.engineer_part import chat_part
     from meshpipeline.engineer.ports import TIMINGS, keep_row, router_checker, router_engineer
@@ -1025,6 +1039,10 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     from meshpipeline.contracts.user_notes import without_lead
     words = without_lead(text).strip() or FIRST_ASK     # (the app's own marks are never the user's words to Opus)
+    if named and session.s.get("named_told") != list(named):
+        # THE FACES THE USER NAMED WITH A ROLE (19 Dec): told once, and again when they change; Opus places them
+        words += FE.named_said(list(named))
+        session.s["named_told"] = list(named)
     # (the message's context: what the workspace's chip said it is about, kept in the turn as session.t["context"])
     ctx = {"context": context} if context else {}
     out = await session.talk(words, picks=_picks(faces, text), images=images, running=running, into=into, **ctx)
