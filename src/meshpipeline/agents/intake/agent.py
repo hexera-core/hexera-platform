@@ -1679,6 +1679,13 @@ async def node_intake(state: PipelineState) -> dict:
     _prev_run = state.get("previous_run")
     _exec_state.delivered_job = str(_prev_run.get("job_id") or "") if isinstance(_prev_run, Mapping) else ""
     _exec_state.earlier_job = str(_prev_run.get("earlier_job_id") or "") if isinstance(_prev_run, Mapping) else ""
+    # ...unless a family's or study's build delivered the part's newest mesh (no job: application/build_mesh, 19 Dec):
+    # that one is read, and the run's own mesh is the one before it
+    if _ctx.session_id:
+        from meshpipeline.application import build_mesh as _BM
+        _newest = await _BM.adelivered_ref(str(_ctx.session_id), _exec_state.delivered_job)
+        if _newest != _exec_state.delivered_job:
+            _exec_state.delivered_job, _exec_state.earlier_job = _newest, _exec_state.delivered_job
     # CHAT-llm13: the faces this message carries on the delivered mesh - where a change asked in words would go
     _exec_state.change_faces = list(_change_faces)
     _executor = IntakeToolExecutor(

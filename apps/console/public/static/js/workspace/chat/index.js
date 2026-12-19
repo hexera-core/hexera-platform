@@ -46,8 +46,20 @@ function hideProceed(list) {
     if (said && by && said.textContent.trim() === PROCEED && by.dataset.cardState === "approved") el.classList.add("lc-said");
   }
 }
+/* A FINISHED FAMILY'S MESHES: its table names the build that stands for each member, after any rebuild ("Coarse",
+ * "#5 · 18 k cells · ..."; version_service.family_card_done writes the rows from the record). Its link compares those,
+ * never the first round's builds; a card still to approve names no build and shows the study. */
+const MEMBER = /^(coarse|medium|fine)$/i;
+const familyBuilds = (card) => (card.rows || [])
+  .filter((r) => MEMBER.test(String(r[0] || "")))
+  .map((r) => /^#(\d+)\b/.exec(String(r[1] || "")))
+  .filter(Boolean).map((m) => Number(m[1]));
 const LINKS = {
-  family: (card) => ({ text: "Show the study", open: () => openWindow("study", { study: card.ref }) }),
+  family: (card) => {
+    const builds = familyBuilds(card);
+    return builds.length >= 2 ? { text: "Compare the meshes", open: () => openWindow("compare", { builds }) }
+      : { text: "Show the study", open: () => openWindow("study", { study: card.ref }) };
+  },
   version: (card) => ({ text: "Open in Versions", open: () => openWindow("versions", { version: card.ref }) }),
 };
 const record = { render: (el, card) => drawRecord(el, card, { link: (c) => (c.ref != null && LINKS[c.kind] ? LINKS[c.kind](c) : null) }) };

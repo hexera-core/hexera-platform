@@ -52,7 +52,7 @@ LOOK = [
     _tool("look_picture", "A picture of the part, or of a built mesh coloured by element size, with numbered labels. "
           "Label 'parts', 'faces', 'edges' or a list of numbers; highlight places in red.",
           {"show": {"type": "string", "enum": ["part", "mesh"]},
-           "build": {"type": "string", "description": "which build's mesh: 'latest', 'best', 'delivered' or an id"},
+           "build": {"type": "string", "description": "which build's mesh: 'latest', 'best', 'delivered', an id, or a build of the part by its number ('#5', a family's or study's too)"},
            "camera": _CAMERA,
            "label": {"description": "'parts' | 'faces' | 'edges' | a list such as ['parts', 'E7', 'F3']"},
            "highlight": {"type": "array", "items": {"type": "string"}},
@@ -71,7 +71,7 @@ LOOK = [
                                       "radius_mm": {"type": "number"}}}}, []),
     _tool("look_mesh_sizes", "Measured element size (mean edge length per element, mm) of a built mesh on parts, "
           "faces, edges or regions, and at points; with the count, kinds and quality.",
-          {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
+          {"build": {"type": "string", "description": "'latest', 'best', 'delivered', an id, or a build of the part by its number ('#5')"},
            "where": _PLACES,
            "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}}, []),
     _tool("look_bad_elements", "The worst-shaped elements of a built mesh and every one under the product's "
@@ -79,7 +79,7 @@ LOOK = [
           "ideal), kind, size, shortest edge, the part, "
           "the CAD faces / edges it touches (or the nearest face and how deep when it is inside), coordinates and "
           "the size of the elements round it; with close-up pictures of the worst spots, faces and edges labelled.",
-          {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
+          {"build": {"type": "string", "description": "'latest', 'best', 'delivered', an id, or a build of the part by its number ('#5')"},
            "count": {"type": "integer", "description": "how many to list (20 unless set)"},
            "closeups": {"type": "integer", "description": "close-up pictures of the worst spots (3 unless set)"}},
           []),
@@ -95,7 +95,7 @@ LOOK = [
           "gaps, thin walls short of elements, places where the size missed the ask). Show the ones you want to see, "
           "the places the user named, the places this part needs (holes, fillets, sharp edges, tips, trailing edges, "
           "gaps) and a whole view or two (a whole view of a fine mesh is mostly colour: judge the close-ups).",
-          {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
+          {"build": {"type": "string", "description": "'latest', 'best', 'delivered', an id, or a build of the part by its number ('#5')"},
            "show": {"type": "array", "description": "in order, at most 12: a spot id ('S2'); a face or edge ('F12', "
                     "'E7'); a whole view ('user', 'opposite', 'front', 'back', 'left', 'right', 'top', 'bottom', "
                     "'iso', 'iso_back'); or {why, where: [faces / edges] or at_mm: [x, y, z], radius_mm}; or, on a "

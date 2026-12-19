@@ -550,6 +550,41 @@ def base_folder(session_id: str, n: int, dest: Path) -> tuple[Path, str]:
     raise BaseMissing(f"build #{int(n)} has no mesh yet")
 
 
+#: the record entry of a build fetched for the chat, beside its files (ledger_entry)
+LEDGER_ENTRY = "entry.json"
+
+
+def ledger_entry(session_id: str, n: int, root: Path) -> dict[str, Any] | None:
+    """BUILD #n OF THE PART FOR THE CHAT'S ENGINEER (19 Dec): the record entry of its delivered mesh, its files on this
+    machine - a family or study build's from what its worker kept (base_folder), a chat build's from its job's folder -
+    so the chat's looks read any build of the part, not only the ones its own record made. Fetched once, into
+    root/b<n>/. None when the build kept no mesh to read here."""
+    here = Path(root) / f"b{int(n)}"
+    done = here / LEDGER_ENTRY
+    if done.exists():
+        return json.loads(done.read_text(encoding="utf-8"))
+    try:
+        folder, bid = base_folder(str(session_id), int(n), here)
+    except BaseMissing as exc:
+        logger.info("study workers: build #%s of %s is not readable here: %s", n, session_id, exc)
+        return None
+    rec = folder / "session.json"
+    if not rec.exists():
+        rec = folder / BASE_RECORD
+    src = json.loads(rec.read_text(encoding="utf-8")) if rec.exists() else {}
+    entry = dict((src.get("builds") or {}).get(bid) or {})
+    for k in ("mesh_path", "facts_path", "arrays_path"):
+        if entry.get(k):
+            entry[k] = _repoint(entry[k], folder)
+    if not entry.get("ok") or not entry.get("facts_path") or not Path(str(entry["facts_path"])).exists():
+        logger.info("study workers: build #%s of %s kept no measured mesh", n, session_id)
+        return None
+    entry["part_build"] = int(n)
+    here.mkdir(parents=True, exist_ok=True)
+    done.write_text(json.dumps(entry, default=str), encoding="utf-8")
+    return entry
+
+
 def keep_base(here: Path, bid: str, study: Mapping[str, Any], build: int) -> str:
     """The delivered build's whole folder and its record entry kept under the study, so a later trial or joining build
     can rework it. '' when not kept (that later worker then says the base could not be read)."""
@@ -1053,4 +1088,5 @@ def picture_url(study: Mapping[str, Any], build: int, name: str) -> str:
 
 __all__ = ["COMMANDS_FILE", "MODE_WORDS", "STEPS", "as_worker_record", "brief_words", "engineer_runner",
            "facts_of_record", "held_to_ceiling", "keep_commands", "keep_mesh", "keep_view", "kept_commands",
-           "picture_url", "remake_view", "run_worker", "study_key", "use_runner", "view_key", "worker_dir"]
+           "ledger_entry", "picture_url", "remake_view", "run_worker", "study_key", "use_runner", "view_key",
+           "worker_dir"]

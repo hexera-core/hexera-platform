@@ -1381,6 +1381,19 @@ async def _members(session_id: str, pay: Mapping) -> list[dict]:
     return out
 
 
+async def family_members(study_id: str) -> list[int]:
+    """THE FAMILY'S OWN MESHES: the build that stands for each member now (coarse, medium, fine), after any rebuild -
+    not the first round's - the delivered ones only. What its compare shows. [] when this study is no started or
+    finished family."""
+    found = [p for p in await store().find_proposals(study_id=str(study_id), kind="family")
+             if p["status"] in ("started", "done")]
+    if not found:
+        return []
+    p = found[-1]
+    return [int(m["build"]) for m in await _members(p["session_id"], p["payload"])
+            if m["build"] is not None and m["build_obj"] is not None and _delivered(m["build_obj"])]
+
+
 async def family_facts(study_id: str) -> str:
     """WHAT THE FAMILY'S BUILDS CAME TO, for Opus when a round ends: every member's real cells, the real ratios against
     the wanted one, and what can be done inside the family. "" when this study is no started family."""
@@ -1749,8 +1762,8 @@ async def flush_offers(session_id: str) -> list[tuple[str, dict]]:
 
 __all__ = ["FIELDS", "LINK_LIFE", "PROPOSALS", "ROLES", "VERSIONS", "Item", "MemoryStore", "NotFound", "SqlStore",
            "VersionError", "available_items", "bundle_link", "bundle_prefix", "count_words", "delete", "diff",
-           "family_budget_words", "family_facts", "family_fix_briefs", "fix_card_words", "fix_words", "level_fix",
-           "shared_fix",
-           "with_fix", "family_fix_started", "family_table", "family_targets", "finish_family", "flush_offers", "get_record", "get_version",
-           "list_versions", "make", "next_minor", "parse_number", "propose", "propose_family", "shape",
-           "start_family", "store", "study_ended", "value_words", "version_card"]
+           "family_budget_words", "family_facts", "family_fix_briefs", "family_fix_started", "family_members",
+           "family_table", "family_targets", "finish_family", "fix_card_words", "fix_words", "flush_offers",
+           "get_record", "get_version", "level_fix", "list_versions", "make", "next_minor", "parse_number", "propose",
+           "propose_family", "shape", "shared_fix", "start_family", "store", "study_ended", "value_words",
+           "version_card", "with_fix"]

@@ -678,6 +678,18 @@ def _family_words(study_id: str) -> list[str]:
     return [got or "The family's ratios could not be read: compare the cell counts above yourself."]
 
 
+def _family_members(study_id: str) -> list[int]:
+    """The builds that stand for the family's members now, coarse to fine (version_service.family_members). [] when
+    they cannot be read: the closing then names none."""
+    from meshpipeline.application import version_service as VS
+    from meshpipeline.application.engineer_part import _in_own_loop
+    try:
+        return list(_in_own_loop(lambda: VS.family_members(study_id)) or [])
+    except Exception:  # noqa: BLE001 - said: no compare is named
+        logger.warning("study lead: the family's members were not read - study=%s", study_id, exc_info=True)
+        return []
+
+
 def _best_words(best: dict[str, Any], aim: dict[str, Any] | None) -> str:
     aim = _dict(aim) if aim else {}
     field = str(aim.get("field") or "")
@@ -936,9 +948,16 @@ def end(session: Any, study: dict[str, Any], best: Any, why: str) -> dict[str, A
         facts["not_delivered"] = picks["not_delivered"]
     varied = [str(_dict(v).get("field")) for v in study.get("vary") or []]
     if study.get("kind") == "family":
+        # THE FAMILY'S OWN MESHES are compared, after any rebuild - not the best two by aim, and not the first round's
+        # (live run 19 Dec: the closing named coarse #5, the grid showed #1, #2, #3)
+        members = _family_members(str(study["id"]))
+        facts["compare"] = members
         facts["next"] = ("The three meshes are saved together and the family card shows the real cells, sizes and "
                          "ratios. Write ONE lean closing message from these numbers, and offer the convergence check "
-                         "(compute_gci) once the user has one solver result per mesh.")
+                         "(compute_gci) once the user has one solver result per mesh."
+                         + (" Then call compare_builds with " + ", ".join(f"#{x}" for x in members)
+                            + " - the family's own meshes, coarse to fine - never builds it replaced."
+                            if len(members) >= 2 else ""))
         return facts
     facts["next"] = (
         "Now write ONE lean closing message: a headline with the best build, its number and its key figures from "
