@@ -1002,9 +1002,10 @@ class EngineerSession:
     def _lead_waits_for_report(self) -> bool:
         """A study worker about to write its report without having sent its lead report_to_lead (asked once only)."""
         brief = getattr(self, "brief", None)
-        if self.role != "worker" or not (isinstance(brief, dict) and brief.get("study_id")):
+        if getattr(self, "role", "lead") != "worker" or not (isinstance(brief, dict) and brief.get("study_id")):
             return False
-        if self.t.get("reported_to_lead") or self.t.get("lead_report_asked"):
+        turn = getattr(self, "t", None) or {}
+        if turn.get("reported_to_lead") or turn.get("lead_report_asked"):
             return False
         return WS.registered("report_to_lead") is not None
 
