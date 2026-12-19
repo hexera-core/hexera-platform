@@ -22,6 +22,7 @@ from meshpipeline.agents.intake import flow
 from meshpipeline.agents.intake import step_ack as SA
 from meshpipeline.application import geometry_hold as gh
 from meshpipeline.contracts import flow_conditions as FC
+from meshpipeline.contracts import user_notes as un
 
 CAR = [("say", "external aero over this car"), ("stage", EXTERNAL_DECL)]
 THROUGH, AROUND = (send for _label, send in flow.FLOW_KIND_CHOICES)
@@ -100,7 +101,7 @@ async def test_a_typed_flow_kind_answer_is_said_back_before_the_stage_line(monke
     world = await _run(monkeypatch, [("say", "CFD please"), ("named", BAR), ("say", "the water flows through it")])
     out = world.answers[-1]
     assert out.stage_flow["flow"] == "internal"
-    assert out.reply == f"{gh.DRAWING_MARK} Okay, flow through the part. Checking your part. It goes on by itself once the check " \
+    assert out.reply == "Okay, flow through the part. Checking your part. It goes on by itself once the check " \
                         "is done; anything I need from you, I'll ask here."
     assert flow.steps(world.session.messages)[-1] == flow.STAGE
 
@@ -110,7 +111,7 @@ async def test_a_typed_flow_kind_answer_is_said_back_before_the_stage_line(monke
 async def test_a_flow_kind_button_stays_the_stage_line(monkeypatch, button):
     calls = _model_says(monkeypatch, "Okay, flow through the part.")
     world = await _run(monkeypatch, [("say", "CFD please"), ("named", BAR), ("say", button)])
-    assert world.answers[-1].reply == gh.HOLD_REPLY
+    assert world.answers[-1].reply == un.without_lead(gh.HOLD_REPLY)
     # (the typed first answer was said back once; the click asked nothing more)
     assert len(calls) == 1
 
@@ -119,7 +120,7 @@ async def test_a_flow_kind_button_stays_the_stage_line(monkeypatch, button):
 async def test_the_models_sentence_is_said_when_it_holds_the_stored_flow(monkeypatch):
     calls = _model_says(monkeypatch, "Right, the flow goes through the part.")
     world = await _run(monkeypatch, [("say", "CFD please"), ("named", BAR), ("say", "the water flows through it")])
-    assert world.answers[-1].reply.startswith(f"{gh.DRAWING_MARK} Right, the flow goes through the part. Checking")
+    assert world.answers[-1].reply.startswith("Right, the flow goes through the part. Checking")
     assert calls
 
 
@@ -131,7 +132,7 @@ async def test_the_models_sentence_is_said_when_it_holds_the_stored_flow(monkeyp
 async def test_a_wrong_flow_sentence_is_refused_and_the_plain_one_said(monkeypatch, wrong):
     _model_says(monkeypatch, wrong)
     world = await _run(monkeypatch, [("say", "CFD please"), ("named", BAR), ("say", "the water flows through it")])
-    assert world.answers[-1].reply.startswith(f"{gh.DRAWING_MARK} Okay, flow through the part. Checking")
+    assert world.answers[-1].reply.startswith("Okay, flow through the part. Checking")
 
 
 # --------------------------------------------------------------------------- 4. the purpose ----
@@ -150,7 +151,7 @@ async def test_a_typed_purpose_is_said_back_before_the_stage_line(monkeypatch, s
     reply = world.answers[-1].reply
     # an FEA solid is the AI mesh engineer's: the sentence is the whole line, no stage words after it (live run 1)
     solid = "FEA" in ack and "shell" not in ack
-    assert (reply == f"{gh.DRAWING_MARK} {ack}") if solid else reply.startswith(f"{gh.DRAWING_MARK} {ack} "), reply
+    assert (reply == f"{ack}") if solid else reply.startswith(f"{ack} "), reply
     assert flow.steps(world.session.messages)[-1] == flow.STAGE
 
 
@@ -160,7 +161,7 @@ async def test_a_purpose_button_stays_the_stage_line(monkeypatch):
     world = await _run(monkeypatch, [("say", "mesh this please"), ("say", pm.DOMAIN_CHOICES[1][1])])
     # the vague words got the one question (nothing taken: nothing said back); the click got the stage line alone
     assert world.answers[0].reply == pm.DOMAIN_QUESTION
-    assert world.answers[-1].reply == f"{gh.DRAWING_MARK} {pm.FEA_SOLID_HOLD}"      # the engineer's FEA solid
+    assert world.answers[-1].reply == un.without_lead(f"{pm.FEA_SOLID_HOLD}")      # the engineer's FEA solid
 
 
 @pytest.mark.asyncio
@@ -169,7 +170,7 @@ async def test_a_purpose_button_stays_the_stage_line(monkeypatch):
 async def test_a_wrong_purpose_sentence_is_refused(monkeypatch, wrong):
     _model_says(monkeypatch, wrong)
     world = await _run(monkeypatch, [("say", "CFD, external aero over this car")])
-    assert world.answers[-1].reply.startswith(f"{gh.DRAWING_MARK} Okay, a CFD mesh with the flow around the part. ")
+    assert world.answers[-1].reply.startswith("Okay, a CFD mesh with the flow around the part. ")
 
 
 # ------------------------------------------------------------------------------ 5. the analysis ----

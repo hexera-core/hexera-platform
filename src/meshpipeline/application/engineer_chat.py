@@ -503,9 +503,15 @@ def _went_on(row) -> str:
     from meshpipeline.application import check_by_itself as CB
     from meshpipeline.application.engineer_part import _in_own_loop
     org = getattr(row, "organization_id", None)
-    got = _in_own_loop(lambda: CB.confirm_if_free(row.id, str(row.owner_id), str(org) if org else "", go_on=True),
-                       timeout=CONFIRM_WAIT_S)
-    return str(((got or {}).get("next") or {}).get("engineer_reply") or "")
+    try:
+        got = _in_own_loop(lambda: CB.confirm_if_free(row.id, str(row.owner_id), str(org) if org else "",
+                                                      go_on=True), timeout=CONFIRM_WAIT_S)
+        nxt = got.get("next") if isinstance(got, dict) else None
+        return str(nxt.get("engineer_reply") or "") if isinstance(nxt, dict) else ""
+    except Exception:  # noqa: BLE001 - not confirmed now: Opus is told the part, as before
+        logger.warning("engineer chat: the check did not go on by itself - session=%s", getattr(row, "id", ""),
+                       exc_info=True)
+        return ""
 
 
 #: the most a confirmation by the server waits (the route waits up to ten seconds for a full reading, then its turn)

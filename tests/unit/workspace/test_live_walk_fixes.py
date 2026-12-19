@@ -205,37 +205,15 @@ def test_the_proceed_reply_is_plain_words_with_no_job_id():
 
 
 # ------------------------------------------------------------------- (5) a change carries only what the user asked
-def _talk_after_delivery(mode="talk", delivered="b1"):
-    return SimpleNamespace(t={"mode": mode}, s={"delivered": delivered})
-
-
-@pytest.mark.parametrize(("control", "unasked"), [
-    ({"op": "size", "where": ["rib_edges"], "size_mm": 1.2,
-      "sources": {"size_mm": {"from": "derived", "how": "a third of the wall"}}}, True),
-    ({"op": "size", "where": ["hole_rings"], "size_mm": 0.8,
-      "sources": {"size_mm": {"from": "user", "quote": "about 0.8 mm"}}}, False),
-    ({"op": "graded_size", "from": ["hole_rings"], "near_mm": 0.8, "far_mm": 3.0, "over_mm": 6.0,
-      "sources": {"near_mm": {"from": "user", "quote": "about 0.8 mm"}, "far_mm": {"from": "measured", "look": "L2"},
-                  "over_mm": {"from": "derived", "how": "x"}}}, False),
-    ({"op": "growth", "rate": 1.2, "sources": {"from": "measured", "look": "L1"}}, True),
-    ({"op": "group", "name": "rib_edges", "faces": ["F3"]}, False),
-])
-def test_after_a_delivery_a_command_none_of_the_user_s_words_backs_is_not_set(control, unasked):
-    from meshpipeline.engineer.session import EngineerSession
-    assert EngineerSession._unasked_change(_talk_after_delivery(), control) is unasked
-
-
-def test_the_first_plan_and_a_build_turn_keep_the_engineer_s_own_choices():
-    from meshpipeline.engineer.session import EngineerSession
-    own = {"op": "size", "where": ["rib_edges"], "size_mm": 1.2, "sources": {"size_mm": {"from": "derived", "how": "x"}}}
-    assert EngineerSession._unasked_change(_talk_after_delivery(delivered=None), own) is False
-    assert EngineerSession._unasked_change(_talk_after_delivery(mode="build"), own) is False
-
-
-def test_the_refusal_tells_opus_to_suggest_it_in_words():
+def test_after_a_delivery_every_talk_turn_says_to_set_only_what_was_asked():
     from meshpipeline.engineer import session as S
-    assert "Suggest it in your reply" in S.UNASKED_CHANGE and "only once they agree" in S.UNASKED_CHANGE
-    assert "if self._unasked_change(control):" in inspect.getsource(S.EngineerSession._add)
+    assert "sets only what the user's words ask for" in S.ONLY_WHAT_WAS_ASKED
+    assert "you suggest in your reply, in words, and do not set" in S.ONLY_WHAT_WAS_ASKED
+    assert "Set it once they agree" in S.ONLY_WHAT_WAS_ASKED
+    src = inspect.getsource(S.EngineerSession)
+    assert 'if self.s.get("delivered"):\n                text += ONLY_WHAT_WAS_ASKED' in src
+    # (no source check: "twice as coarse" is derived from the delivered size, as an extra of Opus's own would be)
+    assert "_unasked_change" not in src
 
 
 # -------------------------------------------------------------- (6) a message sent while Opus answers waits for it

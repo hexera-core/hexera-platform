@@ -84,10 +84,14 @@ DOING = {"look_parts": "Looking at the part…", "look_faces_edges": "Looking at
          "state_plan": "Writing the plan…", "decide": "Checking the mesh against your request…",
          "ask_user": "Writing a question…", "reply": "Checking the answer…", "report": "Checking the report…"}
 #: where a change run started for messages sent during the last run begins (review 4: never a mesh that was not made)
-#: why a command the user did not ask for is not set on a change to a delivered mesh (Session._unasked_change)
-UNASKED_CHANGE = ("not set: a change to the delivered mesh carries only what the user asked, and none of this command's "
-                  "numbers comes from their words. Suggest it in your reply, in words, and set it only once they agree "
-                  "(its source is then their words agreeing, quoted)")
+#: A CHANGE CARRIES ONLY WHAT THE USER ASKED (live walk, 19 Dec: asked only for a finer ring round both holes, the
+#: change card also carried "all 12 rib edges about 1.2 mm", and the build did): said in every talk turn once a mesh was
+#: delivered. Which words ask for what is Opus's to read - a source check cannot tell "twice as coarse" (derived from
+#: the delivered size) from an extra of its own.
+ONLY_WHAT_WAS_ASKED = ("\nA MESH WAS DELIVERED: a change sets only what the user's words ask for. Anything else you would "
+                       "change - a fix you saw on the delivered mesh, an extra refinement - you suggest in your reply, in "
+                       "words, and do not set; the card carries only what they asked. Set it once they agree, and quote "
+                       "their words agreeing as its source.")
 
 FOLLOWUP_FROM = {
     "delivered": "That run's mesh was handed over as its own version: start from it.",
@@ -747,6 +751,8 @@ class EngineerSession:
             urls = more + urls
             text += ("\nThis is the conversation about the plan (no build now): look, set the commands you would "
                      "build with, and answer with reply.")
+            if self.s.get("delivered"):
+                text += ONLY_WHAT_WAS_ASKED
         text += self._reading_said(sc)
         if mode == "talk":
             # THE WORKSPACE'S TURN CONTEXT (ws_registry hook turn_context): what each package adds to this turn's input
@@ -1280,19 +1286,7 @@ class EngineerSession:
         sc = self._ensure_scene()
         return Checker(sc.exists, sc.diag, self.s["said"], set(self.s["looks"]), CAT.ENGINES)
 
-    def _unasked_change(self, control: dict[str, Any]) -> bool:
-        """A command set in the talk after a mesh was delivered that none of the user's words backs (19 Dec: asked only
-        for a finer ring round the holes, the change card also carried "all 12 rib edges about 1.2 mm"): no number of
-        it has the user as its source. A command without sources (a group, the engine) is never one."""
-        if not self.t or self.t.get("mode") != "talk" or not self.s.get("delivered") or "sources" not in control:
-            return False
-        src = control.get("sources")
-        found = [src] if isinstance(src, dict) and "from" in src else list(src.values()) if isinstance(src, dict) else []
-        return not any(isinstance(s, dict) and s.get("from") == "user" for s in found)
-
     def _add(self, control: dict[str, Any]) -> dict[str, Any]:
-        if self._unasked_change(control):
-            return {"refused": UNASKED_CHANGE}
         if self.s.get("engine") == "shell" and control.get("op") != "engine":
             # (clean-out E11, 18 Dec: a shell build dropped every set_* command without a word)
             return {"refused": "the shell route takes the job from the user's words and runs its own tools; set_* "

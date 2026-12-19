@@ -155,7 +155,7 @@ async def test_a_live_approval_creates_one_job_and_dispatches_once(wired, monkey
     out = await _confirm(wired)
     assert out.status is ap.ConfirmStatus.dispatched and out.dispatched
     assert wired.jobs == 1 and wired.dispatches == 1 and len(wired.links) == 1
-    assert "wing.step" in out.message and str(out.job_id) in out.message
+    assert out.message == "Started the mesh of wing.step." and str(out.job_id) not in out.message  # (plain words)
 
 
 async def test_the_job_is_stamped_with_the_callers_organisation(wired, monkeypatch):
