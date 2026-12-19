@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 // THE PROJECTS LISTS are one plain module the console and the page share (static/js/projects/elements.js): the
 // Projects page's <hexera-projects> and the sidebar's <hexera-recent>. They read on the client, so a waking API shows
@@ -20,10 +20,10 @@ declare module "react" {
   }
 }
 
+// false while the server renders and while hydrating, true on the client after that: no state set in an effect
+const never = () => () => {};
 function useMounted() {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  return mounted;
+  return useSyncExternalStore(never, () => true, () => false);
 }
 
 /** The Projects page's list: one row per project, a search, a runs menu on each row. */
