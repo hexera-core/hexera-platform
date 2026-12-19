@@ -226,3 +226,20 @@ def test_a_local_size_lowers_the_plans_floor_so_gmsh_can_reach_it(tmp_path):
                        {"id": "r", "op": "size", "where": [{"sphere": [0, 22, 0, 25]}], "size_mm": 1.5}],
                       {"faces": [], "parts": []}, tmp_path / "none.npz", applied)
     assert cmd["wall_m"] == pytest.approx(3e-3) and cmd["min_m"] == pytest.approx(1.5e-3)
+
+
+def test_an_opening_asked_for_by_its_patch_name_is_shown_at_its_measured_centre():
+    # r8 tpipe_stl: the review asked for 'inlet', 'outlet_x', 'outlet_y', was told not_found, and failed the openings
+    # line the measured openings met
+    from types import SimpleNamespace
+
+    from meshpipeline.engineer import picture_set as PS
+    mesh = SimpleNamespace(facts={"cfd": {"fluid": {"openings": [
+        {"name": "inlet", "centre_mm": [-150.0, 0.0, 0.0], "hydraulic_diameter_mm": 51.78, "area_mm2": 2105.9}]},
+        "openings": [{"name": "outlet_y", "faces": 176, "area_mm2": 999.4}]}})
+    got = PS.opening_view(mesh, "inlet")
+    assert got["at_mm"] == [-150.0, 0.0, 0.0] and got["radius_mm"] == 51.78 and got["kind"] == "chosen"
+    assert PS.opening_view(mesh, "outlet_y") is None          # no centre measured: not guessed
+    assert PS.opening_view(mesh, "F12") is None and PS.opening_view(SimpleNamespace(facts={}), "inlet") is None
+    items, unknown = PS.resolve(SimpleNamespace(diag=400.0), mesh, ["inlet"], [], None)
+    assert items == [got] and unknown == []

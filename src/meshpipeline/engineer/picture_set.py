@@ -253,11 +253,26 @@ def whole(scene, name: str, camera: dict[str, Any] | None) -> dict[str, Any]:
     return {"kind": "whole", "why": basis["source"], "basis": basis}
 
 
+def opening_view(mesh, name: str) -> dict[str, Any] | None:
+    """A flow mesh's opening by its patch name ('inlet', 'outlet_x'): a close-up at its measured centre, framed by its
+    size; None when the mesh has no opening of that name with a centre. (A run's reviewer asked to see the openings by
+    name, was told 'not_found', and failed a line the measured openings met.)"""
+    cfd = (getattr(mesh, "facts", None) or {}).get("cfd") or {}
+    for row in [*((cfd.get("fluid") or {}).get("openings") or []), *(cfd.get("openings") or [])]:
+        if not isinstance(row, dict) or str(row.get("name") or "") != name or row.get("centre_mm") is None:
+            continue
+        d = float(row.get("hydraulic_diameter_mm") or 0.0) or 2.0 * float(np.sqrt(float(row.get("area_mm2") or 0.0)
+                                                                                     / np.pi))
+        return {"kind": "chosen", "why": f"the opening {name}", "at_mm": [float(x) for x in row["centre_mm"]],
+                "radius_mm": round(max(d, 1e-6), 4), "highlight": [], "label": [], "mark": False}
+    return None
+
+
 def resolve(scene, mesh, show: list[Any], candidates: list[dict[str, Any]],
             camera: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[str]]:
     """The views asked for, in order: a candidate id ('S3'), a face or edge ('F12'), a whole view ('user', 'opposite',
-    'front' ... 'iso_back'), or {why, where: [faces / edges] or at_mm, radius_mm}. (views, what could not be
-    shown)."""
+    'front' ... 'iso_back'), a flow mesh's opening by name ('inlet'), or {why, where: [faces / edges] or at_mm,
+    radius_mm}. (views, what could not be shown)."""
     by_id = {c["id"]: c for c in candidates}
     items: list[dict[str, Any]] = []
     unknown: list[str] = []
@@ -270,6 +285,8 @@ def resolve(scene, mesh, show: list[Any], candidates: list[dict[str, Any]],
                 items.append(dict(by_id[s]))
             elif s in NAMED_VIEWS or s in ("user", "opposite", "overall"):
                 items.append(whole(scene, s, camera))
+            elif opening_view(mesh, s) is not None:
+                items.append(opening_view(mesh, s))
             else:
                 got = _face_view(scene, mesh, "place", s, s)
                 (items.append(got) if got else unknown.append(s))
