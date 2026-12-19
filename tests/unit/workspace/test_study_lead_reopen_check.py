@@ -73,7 +73,11 @@ async def _cfd(monkeypatch, turn=None):
         "size_bytes": 10, "original_filename": "car.step", "suffix_hint": ".step", "detected_format": "step"})
     monkeypatch.setattr(GeometrySourceRef, "from_row", classmethod(lambda cls, row: part))
     opus = OpusChat(world, monkeypatch, None, reply="Here is the plan.")
+    # (this plan step is reached the intake's way: before it, Opus would answer from the upload on - 18 Dec)
+    early = EC.early_route
+    monkeypatch.setattr(EC, "early_route", lambda s: None)
     await world.proceed_on_stage(EXTERNAL_DECL)
+    monkeypatch.setattr(EC, "early_route", early)
     assert EC.applies(world.session) and EC.purpose_of(world.session) == "cfd"
     opus.turn, opus.reply = turn, "Opening the part check again."
     return world, opus
@@ -267,7 +271,8 @@ async def test_the_plan_after_the_new_check_is_opus_s_on_the_new_route(monkeypat
     await opus.poll()
     opus.turn, n = None, len(opus.asked)
     out = await world.proceed_on_stage(FEA_DECL)
-    assert EC.applies(world.session) and EC.purpose_of(world.session) == "fea"
+    # (Opus from the upload on, 18 Dec: the new route's plan is Opus's before the plan step; its press makes the record)
+    assert EC.early_route(world.session) == EC.EARLY_FEA and EC.purpose_of(world.session) == "fea"
     assert out.reply_later and out.engineer_reply == opus.key and len(opus.asked) == n + 1
     assert opus.asked[-1].get("purpose", "fea") == "fea"                # the turn runs on the new job
     assert not (await _history())["restage"]

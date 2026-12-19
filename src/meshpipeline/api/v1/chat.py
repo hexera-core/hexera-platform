@@ -546,9 +546,42 @@ async def _history_brief(session, owner_id: str, card: dict | None = None) -> di
     return ap.dispatched_card(getattr(session, "intake_gate", None))
 
 
+#: the turns the authority settles that stay its own before the plan step: the plan step's and a run's are Opus's
+#: by their own path below
+_NOT_EARLY = ("not_found", "requirement", "plan_question", "already_dispatched")
+
+
+async def _early_reply(outcome, body, session_repo, owner_id: str, session_id, organization_id, faces):
+    """OPUS FROM THE UPLOAD ON (Areen, 18 Dec): before the plan step, on a route that has the Opus chat, every message
+    goes to Opus at once - the authority has done its bookkeeping (the part check queued, a unit recorded) and its own
+    line for the turn (a holding line, the purpose question) is taken back. Opus answers from what is known; nothing
+    starts. None when the message is not Opus's this way (then the old path answers, as when Opus is unreachable)."""
+    import asyncio
+
+    from meshpipeline.application import engineer_chat as EC
+    status = getattr(getattr(outcome, "status", None), "value", None)
+    if status is None or status in _NOT_EARLY or getattr(outcome, "restage", False) \
+            or getattr(outcome, "stage_flow", None):
+        return None
+    async with get_db() as db:
+        session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    if session is None:
+        return None
+    route = await asyncio.to_thread(EC.early_route, session)
+    if route is None or not await asyncio.to_thread(msg._opus_reachable, str(session_id)):
+        return None
+    said = str(getattr(outcome, "reply", "") or "")
+    if said and not getattr(outcome, "write_reply", ""):
+        await msg.take_back_turn_reply(session_id, (said,), session_repo=session_repo, db_factory=get_db)
+    logger.info("chat: before the plan step, to Opus at once (route %r) - session=%s", route, session_id)
+    return await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content, faces=faces,
+                                 session=session, attachments=getattr(body, "attachments", None) or (),
+                                 context=getattr(body, "context", None), early=route)
+
+
 async def _engineer_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str, faces=(),
                           session=None, first: bool = False, attachments=(), job_id=None,
-                          context: dict | None = None) -> ChatResponse | None:
+                          context: dict | None = None, early: str | None = None) -> ChatResponse | None:
     """ADDENDUM 1: an FEA solid's message at the plan step or after a run goes to the AI mesh engineer, who answers
     from the job record on the geometry worker; the send answers at once with the key the console polls. What it
     then plans goes on the part's card (engineer_chat._plan_card); nothing is started here. None when this is not the engineer's session (or,
@@ -559,8 +592,10 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
     if session is None:
         async with get_db() as db:
             session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
-    if session is None or not await asyncio.to_thread(EC.applies, session):
+    if session is None or not (early is not None or await asyncio.to_thread(EC.applies, session)):
         return None
+    # (the route this turn is asked on, for the turn: before the plan step, or at it and after - 18 Dec)
+    await asyncio.to_thread(EC.mark_early, str(session_id), early)
     if first:
         spoken = await asyncio.to_thread(EC.owed, str(session_id))
         if spoken is not None:
@@ -888,6 +923,9 @@ async def _chat_turn(body: ChatMessageWithContext, owner_id: str, organization_i
 
     if outcome.status is msg.MessageStatus.not_found:
         raise HTTPException(404, "Session not found")
+    early = await _early_reply(outcome, body, session_repo, owner_id, session_id, organization_id, faces)
+    if early is not None:
+        return early
     if outcome.status in (msg.MessageStatus.requirement, msg.MessageStatus.plan_question):
         # ADDENDUM 1: an FEA solid's words at the plan step are the AI mesh engineer's to answer
         mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content,

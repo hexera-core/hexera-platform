@@ -85,7 +85,7 @@ def test_the_second_looks_reply_is_never_empty_and_passes_the_guard():
     said = CR.plain_reply(f)
     assert said == ("I'll take a second look at the spot you marked on the round face, Ø12 mm. If nothing there is "
                     "past a limit, I'll rebuild with a finer mesh at that spot and keep everything else you asked for. "
-                    "The last run took 9 min.")
+                    "It's on the card: press Proceed to start it; the last run took 9 min.")
     assert change_reply.check(said, f.as_dict()) == ""
     assert change_reply.check("Got it, I'll rebuild it finer.", f.as_dict()) != "", "no second look said"
     assert change_reply.check("The mesh looks fine, I'll take a second look and rebuild.", f.as_dict()) != ""

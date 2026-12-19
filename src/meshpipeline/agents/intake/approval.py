@@ -159,6 +159,51 @@ def create(*, owner_id: str, session_id: str, selection_id: str, token_id: str,
     }
 
 
+#: (18 Dec) what a plan made by Opus before the intake's plan step runs as: the engineer's own route. The run builds the
+#: plan Opus told (engines/fea_engineer, engines/cfd_engineer); these only route it there.
+ENGINEER_REQUEST = ("The mesh the AI mesh engineer planned with the user in the chat, as on the card the user pressed "
+                    "Proceed on. The engineer builds that plan from its own record of the conversation.")
+ENGINEER_BRIEF = ("Acceptance: a valid mesh of the uploaded part as planned, the engineer's own checks passed, no "
+                  "fatal defects.")
+
+
+def engineer_payload(route: str, *, domain: str = "", patches: list | None = None) -> dict:
+    """THE PAYLOAD OF A PLAN MADE BEFORE THE INTAKE'S PLAN STEP: the FEA solid ("fea") or flow round a CAD body
+    ("cfd") - the engineer's route, with the platform's defaults."""
+    base = {"domain": str(domain or "the uploaded part")[:120], "request_txt": ENGINEER_REQUEST,
+            "review_brief_txt": ENGINEER_BRIEF, "dimensionality": "3D", "mesh_fidelity": "standard",
+            "engine_source": "suggested_confirmed"}
+    if route == "cfd":
+        return {**base, "purpose": "external_cfd", "input_kind": "body-surface", "mesh_engine": "bodyfit",
+                "engine_params": {}, "patches": list(patches or []), "requirements_strict": False}
+    return {**base, "purpose": "structural", "input_kind": "solid-body", "mesh_engine": "gmsh",
+            "engine_params": {"element_order": "2"}, "patches": []}
+
+
+def create_for_engineer(*, owner_id: str, session_id: str, payload: dict, source_ref, revision: str,
+                        proposal_msg_count: int) -> tuple[dict, dict]:
+    """The approval record and its confirmed engine selection for `payload` (engineer_payload), made exactly as the
+    intake's submit_requirements makes them, so the approval authority verifies and dispatches it unchanged."""
+    from meshpipeline.agents.intake import admission_token as at
+    from meshpipeline.agents.intake import engine_selection as es
+    sel = es.select_from_structured_input(payload["mesh_engine"], session_id=str(session_id), owner_id=str(owner_id),
+                                          revision=str(revision))
+    canon = at.canonical_payload(payload["mesh_engine"], payload["purpose"], payload["input_kind"],
+                                 payload["dimensionality"], payload["patches"], payload["engine_params"])
+    intent = at.approved_intent_canonical(
+        engine=payload["mesh_engine"], purpose=payload["purpose"], input_kind=payload["input_kind"],
+        dimensionality=payload["dimensionality"], patches=payload["patches"], engine_params=payload["engine_params"],
+        requested_mesh_fidelity=payload["mesh_fidelity"], requested_extents=payload.get("requested_extents"),
+        reference_length_m=payload.get("reference_length_m"), flow_axis=payload.get("flow_axis"),
+        requirements_strict=bool(payload.get("requirements_strict") or False),
+        request_txt=payload["request_txt"], source_ref=source_ref)
+    snap = create(owner_id=str(owner_id), session_id=str(session_id), selection_id=sel["id"], token_id="engineer",  # noqa: S106 - a label, not a secret
+                  canonical=canon, fingerprint=at.fingerprint(canon), intent_canonical=intent,
+                  intent_fingerprint=at.fingerprint(intent), payload=dict(payload), summary=at.CONFIRM_REQUIREMENTS_ASK,
+                  proposal_revision=str(revision), proposal_msg_count=int(proposal_msg_count))
+    return snap, sel
+
+
 def is_live(approval: dict | None) -> bool:
     if not approval:
         return False

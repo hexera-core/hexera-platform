@@ -625,8 +625,6 @@ CASES = {
                                          "", [P, S, C, PL, ST]),
     "repair_only_fea": ([("say", "FEA"), ("stage", REPAIR_FEA_DECL), ("press", "")], "", [P, S, C, PL, ST]),
     # NO WORDS START IT (Areen, 18 Dec): a go typed at the plan is answered at the plan; the card's Proceed starts it
-    "fea_go_in_words": ([("say", "FEA"), ("stage", FEA_DECL), ("say", "Proceed"), ("say", "yes"), ("press", "")],
-                        "", [P, S, C, PL, PL, PL, ST]),
     "cfd_go_in_words": ([("say", "water flowing through this elbow"), ("stage", INTERNAL_DECL), ("say", "OK"),
                          ("say", "okay go"), ("press", "")], "", [P, S, C, PL, F, PL, PL, ST]),
 }
@@ -894,9 +892,29 @@ async def test_a_spec_pasted_early_is_kept_word_for_word_on_the_plan(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_words_at_the_plan_start_nothing_and_the_reply_points_to_proceed(monkeypatch):
+    """ONLY THE CARD'S PROCEED STARTS ANYTHING (Areen, 18 Dec): "go", "yes", "looks good" at an FEA solid's plan start
+    nothing, and what answers them points to Proceed on the card; the press then starts the run."""
+    import time as _time
+    world = await _run(monkeypatch, [("say", "FEA"), ("stage", FEA_DECL)])
+    opus_plan_up(_time.time())               # (Opus's first turn puts its plan on the card: no Opus in this world)
+    for words in ("Proceed", "yes", "okay go", "looks good"):
+        n = len(world.session.messages)
+        await world.say(words)
+        said = [m["content"] for m in world.session.messages[n:] if m.get("role") == "assistant"]
+        assert not world.dispatched, words
+        assert said and "Proceed" in said[-1], (words, said)
+    await world.press()
+    assert world.dispatched
+
+
+@pytest.mark.asyncio
 async def test_the_plan_card_carries_its_proceed_and_the_history_never_shows_the_stages_turn(monkeypatch):
+    import time as _time
+
     from meshpipeline.api.v1 import chat as chatmod
     world = await _run(monkeypatch, [("say", "FEA"), ("stage", FEA_DECL)])
+    opus_plan_up(_time.time())               # (the plan is on the card from Opus's turn: no Opus in this world)
     brief = await chatmod._brief(world.session, "alice")
     assert brief["proceed_ask"] == ap.PROCEED_ASK            # the card's Proceed button is drawn from it
     assert gh.CONTINUE_TEXT in [m["content"] for m in world.session.messages]   # the model still reads it
