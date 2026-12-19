@@ -1404,6 +1404,10 @@ FAR_SHARE = 0.5
 
 #: a region holds its size when at most this share of its cells is coarser than asked (cells straddling its edge)
 REGION_OVER_PCT = 1.0
+#: A CELL AT THE ASK IS NOT COARSER THAN IT: the cubes are fitted to the domain, so a 4 mm level builds 4.003 mm
+#: cubes; past the ask by more than this share is coarser (18 Dec, a 4 mm cone: "38.78% coarser" were all 4.003 mm
+#: cubes, the largest cell inside 4.003 mm)
+REGION_SIZE_TOL = 0.02
 
 
 def _depth_inside(ref: dict[str, Any], C) -> Any:
@@ -1487,21 +1491,21 @@ def _air_cells(ws: Path, plan: dict[str, Any]):
         asked = float(r["m"]) * m
         # coarser than asked for certain: a cell whose cube-equivalent size alone is past the ask (a tetrahedron's
         # edge is about twice its cube-equivalent size, so this never calls a cell coarse that is not)
-        over = float((inside > asked).mean() * 100.0) if len(inside) else 0.0
+        coarse = inside > asked * (1.0 + REGION_SIZE_TOL)
+        over = float(coarse.mean() * 100.0) if len(inside) else 0.0
         row = {"id": r.get("id"), **ref, "asked_mm": round(asked, 5), "built": got,
-               "over_asked_pct": round(over, 2), "over_asked_cells": int((inside > asked).sum()),
+               "over_asked_pct": round(over, 2), "over_asked_cells": int(coarse.sum()),
                "held": bool(len(inside)) and over <= REGION_OVER_PCT}
         cube = region_cube_mm(plan, asked)
         if cube is not None:
             row["cube_mm"] = round(cube, 5)
-        if len(inside) and (inside > asked).any():
+        if len(inside) and coarse.any():
             # WHERE THE MISSES SIT (16 Dec): a coarser cell within one asked size of the region's boundary straddles
             # its edge (the cells there are cut from the coarser cubes outside); one deeper in is a real miss
             try:
                 sel = probe._inside(ref, C)
                 depth = _depth_inside(ref, C[sel])
-                big = inside > asked
-                row["over_at_edge_pct"] = round(float((depth[big] <= asked).mean() * 100.0), 1)
+                row["over_at_edge_pct"] = round(float((depth[coarse] <= asked).mean() * 100.0), 1)
             except Exception:  # noqa: BLE001 - where the misses sit is a figure less, never a build less
                 pass
         rows.append(row)
@@ -1631,7 +1635,8 @@ def region_built_words(reg: dict[str, Any]) -> str:
     pct = float(reg.get("over_asked_pct") or 0.0)
     # a few coarser cells read "<0.01%", never "0%" beside a largest cell past the ask (the Ahmed body, 16 Dec: 21.7 mm
     # against 20 mm asked, "0% coarser")
-    share = "<0.01" if pct == 0 and (int(reg.get("over_asked_cells") or 0) > 0 or (asked and big > asked)) \
+    share = "<0.01" if pct == 0 and (int(reg.get("over_asked_cells") or 0) > 0
+                                     or (asked and big > asked * (1.0 + REGION_SIZE_TOL))) \
         else f"{pct:g}"
     words = (f"built in the air: the largest cell inside is {big:.3g} mm against {asked:.3g} mm asked "
              f"(cube-equivalent), {share}% of its {int(b.get('count') or 0):,} cells coarser than asked")

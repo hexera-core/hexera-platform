@@ -219,3 +219,23 @@ def test_a_cone_region_refines_the_cubes_and_the_tetrahedra_inside_it():
         assert len(ids) == CONE_SLICES and {gmsh.model.mesh.field.getType(i) for i in ids} == {"Cylinder"}
     finally:
         gmsh.finalize()
+
+
+def test_a_cube_at_the_asked_size_is_not_coarser_than_asked(tmp_path, monkeypatch):
+    """The cubes are fitted to the domain: a 4 mm level builds 4.003 mm cubes. Those hold the ask (18 Dec, a 4 mm
+    cone said "38.78% coarser" when every one of them was a 4.003 mm cube); an 8 mm cell inside does not."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    from meshpipeline.engineer.routes.hexcore import _air_cells, region_built_words
+
+    C = np.array([[1.0 + i, 5.0, 5.0] for i in range(8)] + [[50.0, 50.0, 50.0]]) * 1e-3
+    h = np.array([4.003] * 8 + [9.0]) * 1e-3
+    monkeypatch.setattr(CM, "read", lambda ws: object())
+    monkeypatch.setattr(CM, "volumes_and_centres", lambda mesh: (h ** 3, C))
+    plan = {"wall_m": 0.002, "body_min": [0, 0, 0], "body_max": [0.001, 0.001, 0.001],
+            "regions": [{"cone": [0, 0.005, 0.005, 0.01, 0.005, 0.005, 0.004, 0.004], "m": 0.004, "id": "C2"}]}
+    reg = _air_cells(tmp_path, plan)[2]["regions"][0]
+    assert reg["built"]["count"] == 8 and reg["over_asked_pct"] == 0 and reg["held"], reg
+    assert " 0% of its 8 cells coarser than asked" in region_built_words(reg)
+    plan["regions"][0]["m"] = 0.0039          # 4.003 mm cubes are 2.6% past a 3.9 mm ask: coarser
+    reg = _air_cells(tmp_path, plan)[2]["regions"][0]
+    assert reg["over_asked_pct"] == 100.0 and not reg["held"]
