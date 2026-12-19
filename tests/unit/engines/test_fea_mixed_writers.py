@@ -241,7 +241,9 @@ def test_every_file_carries_every_kind_the_right_way_out(tmp_path, case, order):
     els, sets, surfs = _read_inp(tmp_path / "mesh.inp")
     assert Counter(_kind_of(c) for _t, c in els.values()) == want
     types = Counter(t for t, _c in els.values())
-    assert set(types) <= {"C3D8", "C3D20", "C3D6", "C3D15", "C3D4", "C3D10"}
+    assert set(types) <= {"C3D8I", "C3D8", "C3D20", "C3D6", "C3D15", "C3D4", "C3D10"}
+    # a linear brick is C3D8I (C3D8 locks in bending); only a pyramid is a (collapsed) C3D8
+    assert all(len(set(c)) < 8 for t, c in els.values() if t == "C3D8")
     assert sum(deck["element_types"].values()) == len(els)
     if any(k.startswith("pyr") for k in want):
         assert "collapsed" in deck["pyramids"]
@@ -379,3 +381,56 @@ U
                           env={**os.environ, "OMP_NUM_THREADS": "2"})
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0 and "*ERROR" not in out and "Job finished" in out, out[-1500:]
+
+
+def test_a_linear_brick_bends_as_beam_theory_says_in_calculix(tmp_path):
+    """A 100 x 10 x 10 mm steel cantilever of bricks, 4 through its depth, 1 kN on its tip: the deck as written
+    bends within 1.5% of Timoshenko beam theory at both orders (C3D8 locked: 3.8% short; C3D8I and C3D20 come
+    within 1%, as code_aster does on the same mesh)."""
+    if not (CCX and Path(CCX).exists()):
+        pytest.skip("CalculiX (ccx) not installed - set HEXERA_CCX to run")
+    L, h, E, nu, F = 0.1, 0.01, 210e9, 0.3, 1000.0
+    G, A, I = E / (2 * (1 + nu)), h * h, h ** 4 / 12
+    beam = F * L ** 3 / (3 * E * I) + F * L / (5 / 6 * G * A)
+    for order in (1, 2):
+        _start(order)
+        try:
+            gmsh.model.occ.addBox(0, 0, 0, L, h, h)
+            gmsh.model.occ.synchronize()
+            gmsh.option.setNumber("Mesh.MeshSizeMax", h / 4)
+            gmsh.model.mesh.setTransfiniteAutomatic(recombine=True)
+            gmsh.model.mesh.generate(3)
+            mesh = from_gmsh(gmsh, [1], by_tag=True)
+        finally:
+            gmsh.finalize()
+        run = tmp_path / f"o{order}"
+        run.mkdir()
+        write_inp(run / "mesh.inp", mesh)
+        deck = (run / "mesh.inp").read_text()
+        assert ("TYPE=C3D8I" if order == 1 else "TYPE=C3D20") in deck
+        X = {int(i): p for i, p in zip(mesh.node_ids.tolist(), np.asarray(mesh.xyz).tolist(), strict=True)}
+        tip = [i for i, p in X.items() if abs(p[0] - L) < 1e-9]
+        (run / "job.inp").write_text(
+            "*INCLUDE, INPUT=mesh.inp\n*MATERIAL, NAME=STEEL\n*ELASTIC\n210e9, 0.3\n"
+            "*SOLID SECTION, ELSET=solid, MATERIAL=STEEL\n*NSET, NSET=TIPN\n"
+            + "\n".join(", ".join(map(str, tip[i:i + 16])) for i in range(0, len(tip), 16))
+            + "\n*BOUNDARY\n" + "\n".join(f"{i}, 1, 3, 0.0" for i, p in X.items() if abs(p[0]) < 1e-9)
+            + "\n*STEP\n*STATIC\n*CLOAD\n" + "\n".join(f"{i}, 3, {-F / len(tip):.9e}" for i in tip)
+            + "\n*NODE PRINT, NSET=TIPN\nU\n*END STEP\n")
+        proc = subprocess.run([CCX, "job"], cwd=run, capture_output=True, text=True, timeout=1200,
+                              env={**os.environ, "OMP_NUM_THREADS": "2"})
+        assert proc.returncode == 0 and "*ERROR" not in proc.stdout + proc.stderr, (proc.stdout + proc.stderr)[-1500:]
+        uz = [float(p[3]) for ln in (run / "job.dat").read_text().splitlines()
+              if len(p := ln.split()) == 4 and p[0].isdigit()]
+        got = -sum(uz) / len(uz)
+        assert abs(got / beam - 1) < 0.015, (order, got, beam)
+
+
+def test_the_unv_record_names_the_groups_code_aster_cuts():
+    from meshpipeline.engines.fea_engineer import _unv_names
+
+    assert _unv_names({"tip": {}, "fixed": {}}) == {}
+    rec = _unv_names({"fixed_end": {}, "tip": {}})
+    assert rec["code_aster_names"] == {"fixed_end": "fixed_en"} and "fixed_end is fixed_en" in rec["note"]
+    rec = _unv_names({"load_side_a": {}, "load_side_b": {}})
+    assert "read as one group (load_sid)" in rec["note"]

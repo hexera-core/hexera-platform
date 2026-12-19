@@ -470,10 +470,33 @@ def _unv(gmsh, ws: Path, controls: list[dict], groups: dict[str, dict] | None = 
         gmsh.option.setNumber("Mesh.SaveGroupsOfNodes", 1)
         gmsh.option.setNumber("Mesh.SaveAll", 0)
         gmsh.write(str(ws / "mesh.unv"))
-        return {"file": "mesh.unv", "units": "m"}
+        return {"file": "mesh.unv", "units": "m", **_unv_names(groups or {})}
     except Exception as exc:  # noqa: BLE001 - the other files stand
         (ws / "mesh.unv").unlink(missing_ok=True)
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
+
+#: code_aster reads a .unv group name to its first 8 characters ("fixed_end" is "fixed_en" there, with an alarm);
+#: Salome, FEMAP and NX read the whole name. Seen 18 Dec running the delivered mesh.unv in code_aster 17.4.
+ASTER_NAME_CHARS = 8
+
+
+def _unv_names(groups: dict[str, dict]) -> dict:
+    """The .unv record's words on group names code_aster cuts: {} when every name fits, else
+    {"code_aster_names": {name: cut}, "note": words} - and the names that would read as one there."""
+    cut = {n: n[:ASTER_NAME_CHARS] for n in groups if len(n) > ASTER_NAME_CHARS}
+    if not cut:
+        return {}
+    seen: dict[str, list[str]] = {}
+    for n in groups:
+        seen.setdefault(n[:ASTER_NAME_CHARS], []).append(n)
+    clash = [v for v in seen.values() if len(v) > 1]
+    note = ("code_aster reads group names in mesh.unv to 8 characters: "
+            + ", ".join(f"{n} is {c}" for n, c in cut.items()) + " there (Salome, FEMAP and NX read the whole name)")
+    if clash:
+        note += "; " + "; ".join(" and ".join(v) + f" read as one group ({v[0][:ASTER_NAME_CHARS]})" for v in clash) \
+            + " - give them names that differ in the first 8 characters for code_aster"
+    return {"code_aster_names": cut, "note": note}
 
 
 def named_groups(controls: list[dict], mesh) -> tuple[dict[str, dict], dict[str, list[str]]]:
