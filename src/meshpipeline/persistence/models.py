@@ -309,6 +309,8 @@ class ChatSession(Base):
     # DESCRIPTIVE task label from intake ('elbow internal flow') - reviewer
     # context + corpus label; nothing routes on it
     domain:            Mapped[str | None]     = mapped_column(Text, nullable=True)
+    # THE PROJECT'S NAME (0031): what the user renamed the project to from the top bar; null = called after its file
+    name:              Mapped[str | None]     = mapped_column(Text, nullable=True)
     # engine-NATIVE declared parameters (ONE dict, keys = the chosen engine's
     # ParamSpec keys - e.g. snappy's topology). See engine_catalog.ParamSpec.
     engine_params:     Mapped[dict | None]    = mapped_column(JSONB, nullable=True)

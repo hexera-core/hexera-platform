@@ -167,12 +167,20 @@ ENGINEER_BRIEF = ("Acceptance: a valid mesh of the uploaded part as planned, the
                   "fatal defects.")
 
 
-def engineer_payload(route: str, *, domain: str = "", patches: list | None = None) -> dict:
-    """THE PAYLOAD OF A PLAN MADE BEFORE THE INTAKE'S PLAN STEP: the FEA solid ("fea") or flow round a CAD body
-    ("cfd") - the engineer's route, with the platform's defaults."""
+def engineer_payload(route: str, *, domain: str = "", patches: list | None = None, through: bool = False,
+                     input_kind: str = "") -> dict:
+    """THE PAYLOAD OF A PLAN MADE BEFORE THE INTAKE'S PLAN STEP: the FEA solid ("fea") or CFD ("cfd": round a body,
+    or `through` a part with the openings and the input kind the part check confirmed - never assumed: a through
+    payload without them raises) - the engineer's route, with the platform's defaults."""
     base = {"domain": str(domain or "the uploaded part")[:120], "request_txt": ENGINEER_REQUEST,
             "review_brief_txt": ENGINEER_BRIEF, "dimensionality": "3D", "mesh_fidelity": "standard",
             "engine_source": "suggested_confirmed"}
+    if route == "cfd" and through:
+        if not str(input_kind or "").strip():
+            raise ValueError("flow through a part needs the input kind the part check confirmed")
+        return {**base, "purpose": "internal_cfd", "input_kind": str(input_kind),
+                "mesh_engine": "bodyfit", "engine_params": {}, "patches": list(patches or []),
+                "requirements_strict": False}
     if route == "cfd":
         return {**base, "purpose": "external_cfd", "input_kind": "body-surface", "mesh_engine": "bodyfit",
                 "engine_params": {}, "patches": list(patches or []), "requirements_strict": False}

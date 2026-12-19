@@ -1,0 +1,52 @@
+/* Responsibility: THE PRESS (Areen, 19 Dec): every button, link and clickable thing on Hexera shows the click landed -
+     a press-down and a quick colour change while it is held (and for a moment after a fast click, js/core/press.js),
+     and a working state with a small spinner on anything that takes a moment, which cannot be pressed again meanwhile.
+   Boundaries: one shared sheet, loaded last by the page and by every console route, so no button needs its own rule.
+     It sets only what no component sets for itself (scale, filter, outline, cursor): a button's own colours, borders
+     and layout stay its own. Calm and quick: 80-150 ms, no bounce. */
+
+:root{
+  --press-in:80ms;
+  --press-out:140ms;
+  --press-scale:.97;
+  --press-tint:brightness(1.22) saturate(1.05);
+  --press-ring:var(--accent-line, rgba(232,64,61,.55));
+}
+:root[data-theme="light"]{--press-tint:brightness(.9)}
+
+/* what can be pressed: zero specificity, so a component's own transition list still wins where it has one */
+:where(button, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="tab"], [role="option"],
+       summary, a[href], label.chip, input[type="button"], input[type="submit"], input[type="reset"]){
+  transition-property:background-color, border-color, color, box-shadow, filter, scale, outline-color;
+  transition-duration:var(--press-out);
+  transition-timing-function:cubic-bezier(.2,0,0,1);
+  -webkit-tap-highlight-color:transparent;
+}
+
+/* PRESSED: held down (:active), or just released (data-pressing: press.js holds it a moment so a quick click shows).
+   (one compound selector: no space before the second :is) */
+:is(button, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="tab"], [role="option"],
+    summary, a[href], label.chip, input[type="button"], input[type="submit"], input[type="reset"]):is(:active, [data-pressing]):not(:disabled, [aria-disabled="true"], [aria-busy="true"]){
+  scale:var(--press-scale);
+  filter:var(--press-tint);
+  outline:1px solid var(--press-ring);
+  outline-offset:1px;
+  transition-duration:var(--press-in);
+}
+/* a link inside running words keeps its place: the colour answers, nothing moves */
+:is(p, li, .msg, .md) > a[href]:is(:active, [data-pressing]){scale:none;outline:0}
+/* a row link covers its whole row (dashboard.css .row-link): the row answers, not the words */
+.row-link:is(:active, [data-pressing]){scale:none;outline:0;filter:none}
+tr:has(> td > .row-link:is(:active, [data-pressing])){background:var(--surface-2, var(--hover))}
+
+/* WORKING: a press that takes a moment. press.js busy() sets aria-busy and adds the spinner; React sets the same. */
+[aria-busy="true"]:is(button, a, [role="button"], [role="menuitem"]){cursor:progress;pointer-events:none;opacity:.78}
+.press-spin{display:inline-block;flex:none;width:.9em;height:.9em;margin-right:.45em;vertical-align:-.12em;
+  box-sizing:border-box;border-radius:50%;border:1.5px solid currentColor;border-right-color:transparent;opacity:.85;
+  animation:press-spin .7s linear infinite}
+@keyframes press-spin{to{rotate:360deg}}
+
+@media (prefers-reduced-motion:reduce){
+  :root{--press-scale:1}
+  .press-spin{animation-duration:2s}
+}

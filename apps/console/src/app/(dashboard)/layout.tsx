@@ -6,7 +6,7 @@ import { APPEARANCE_SCRIPT } from "@/app/_components/appearance-script";
 import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { SignOutButton } from "@/app/_components/auth-buttons";
 import { DashboardStyles } from "@/app/_components/legacy-styles";
-import { RECENT_LIMIT, type RecentRun } from "@/app/_components/recent-runs";
+import { ConsoleModules } from "@/app/_components/projects-host";
 import { Shell } from "@/app/_components/shell";
 import { SIDEBAR_COOKIE, sidebarHidden } from "@/app/_components/sidebar-state";
 import { Sidebar } from "@/app/_components/sidebar";
@@ -27,10 +27,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
     redirect("/verify-email");
   }
 
-  // read side by side: the sidebar waits on neither alone, and each fails soft to its own row
-  const [credits, recent, jar] = await Promise.all([
+  // read side by side; the credits fail soft to their own row. The recent projects are read by the sidebar's own
+  // list on the client (static/js/projects/elements.js), so a waking API never holds the page.
+  const [credits, jar] = await Promise.all([
     consoleFetch<CreditBalance>("credits", ownerId),
-    consoleFetch<{ items: RecentRun[] }>(`simulation?limit=${RECENT_LIMIT}`, ownerId),
     cookies(),
   ]);
 
@@ -39,11 +39,11 @@ export default async function DashboardLayout({ children }: { children: React.Re
       {/* the saved Settings (Dark / Light, the viewport) on <html> before the shell paints */}
       <script dangerouslySetInnerHTML={{ __html: APPEARANCE_SCRIPT }} id="hexera-appearance" />
       <DashboardStyles />
+      <ConsoleModules />
       <Shell initialHidden={sidebarHidden(jar.get(SIDEBAR_COOKIE)?.value)}>
         <Sidebar
           credits={credits && typeof credits.balance === "number" ? credits.balance : null}
           email={ownerId}
-          recent={recent && Array.isArray(recent.items) ? recent.items : null}
           signOut={<SignOutButton compact />}
         />
         <main className="main">{children}</main>

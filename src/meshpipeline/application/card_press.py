@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 RUN_GOING = "This part's mesh is still being made. Proceed opens when it ends."
 STUDY_GOING = "The study “{name}” is still building. Proceed opens when it ends."
 OPUS_ANSWERING = "Opus is still reading your last message. The card may change."
+#: flow through a part before the plan step: the run needs the openings (and what the file is) the user confirmed
+OPENINGS_FIRST = "Mark where the flow goes in and out on the part first. Proceed opens when the openings are confirmed."
 UNIT_FIRST = "Say what unit the file is in first (mm, cm, m or inches)."
 #: why a press was refused, in plain words; the card as it is now goes with each
 OLD_CARD = "The card has changed since. This is the plan now: check it, then press Proceed."
@@ -130,6 +132,17 @@ async def _run_going(session: Any, db_factory: Callable[[], Any]) -> bool:
     return bool(raw) and is_active(str(getattr(raw, "value", raw)))
 
 
+def _openings_due(session: Any) -> bool:
+    """Flow through a part on Opus's early route (engineer_chat.early_through) that the part check has not confirmed
+    yet (engineer_chat.through_confirmed)."""
+    from meshpipeline.application import engineer_chat as EC
+    try:
+        return EC.early_route(session) == EC.EARLY_CFD and EC.early_through(session) \
+            and not EC.through_confirmed(session)
+    except Exception:  # noqa: BLE001 - unknown holds nothing back (the press checks again)
+        return False
+
+
 def _opus_answering(session_id: str) -> bool:
     from meshpipeline.application import engineer_chat as EC
     row = EC.owed(session_id) or {}
@@ -150,6 +163,8 @@ async def missing(session: Any, row: dict[str, Any] | None, *, db_factory: Calla
             reading = await asyncio.to_thread(part_reading, sid)
             if reading is not None and reading["state"] == "running":
                 return READING_FIRST
+            if await asyncio.to_thread(_openings_due, session):
+                return OPENINGS_FIRST
         if kind not in ("plan", "change"):
             return ""
         if await _run_going(session, db_factory):
@@ -543,5 +558,5 @@ _STARTS: dict[str, Callable[[_Ask, Any, dict[str, Any]], Awaitable[dict[str, Any
     "plan": _start_plan, "study": _start_study, "family": _start_family, "version": _start_version,
     "change": _start_change}
 
-__all__ = ["NO_CARD", "OLD_CARD", "READING_FIRST", "Pressed", "REPAIR_FIXED", "Refused", "choose_repair", "current", "missing", "press",
+__all__ = ["NO_CARD", "OLD_CARD", "OPENINGS_FIRST", "READING_FIRST", "Pressed", "REPAIR_FIXED", "Refused", "choose_repair", "current", "missing", "press",
            "part_reading", "repair_hint", "said_rows", "sync_plan"]

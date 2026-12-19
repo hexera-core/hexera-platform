@@ -265,8 +265,10 @@ function frame() {
       wb.prepend(top);
       ws.part = ws.part || partName(($("file-label") || {}).textContent || "") || (mockOn() && installed() ? installed().part : "");
       mountCrumbs(top.querySelector(".ws-crumbs-host"), {
-        part: ws.part, projectsHref: globalThis.__HEXERA_ROUTED__ ? "/runs" : "",
-        onAsk: askInChat,
+        part: ws.part, sid: () => ws.sid, projectsHref: globalThis.__HEXERA_ROUTED__ ? "/runs" : "",
+        // a menu item that asks Opus sends the words, as if typed and sent (the chat draws them)
+        onSend: (text) => reg.chat.send(text),
+        onRenamed: (title) => { ws.part = title; },
         onNewPart: () => { location.href = globalThis.__HEXERA_ROUTED__ ? "/runs/new" : location.pathname; },
       });
       ws.wins = mountWindows(top.querySelector(".ws-wins"), { sid: ws.sid, windows: () => iconWindows(reg.windows()),

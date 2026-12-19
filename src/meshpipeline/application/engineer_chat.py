@@ -94,10 +94,31 @@ def flow_of(session) -> dict:
     """What the talk's route needs of a CFD session's flow: through a part, its kind and the openings the user
     approved (the run's intake_patches); {} round a body or for anything else."""
     from meshpipeline.engines import cfd_engineer as CE
-    if session is None or not CE.internal_flow({"purpose": getattr(session, "purpose", None) or ""}):
+    if session is None or not (CE.internal_flow({"purpose": getattr(session, "purpose", None) or ""})
+                               or early_through(session)):
         return {}
     patches = [dict(p) for p in getattr(session, "intake_patches", None) or [] if isinstance(p, dict)]
     return {"flow_topology": "internal", "intake_patches": patches}
+
+
+def early_through(session) -> bool:
+    """Before the plan step, with no purpose written yet: the words say the flow goes through the part (the early
+    route's internal CFD). Never raises."""
+    if session is None or str(getattr(session, "purpose", "") or "").strip():
+        return False
+    try:
+        from meshpipeline.application import purpose_map as pm
+        reading = pm.reading_for(list(getattr(session, "messages", None) or []))
+        return reading.route == pm.ROUTE_FLOW and reading.topology == "internal"
+    except Exception:  # noqa: BLE001 - unknown: round a body, as before
+        return False
+
+
+def through_confirmed(session) -> bool:
+    """Through a part: the part check confirmed what the run needs - an inlet and an outlet among the openings
+    (intake_patches) and what the file is (input_kind) - nothing assumed in their place."""
+    kinds = {str(p.get("type") or "") for p in getattr(session, "intake_patches", None) or [] if isinstance(p, dict)}
+    return {"inlet", "outlet"} <= kinds and bool(str(getattr(session, "input_kind", "") or "").strip())
 
 
 def purpose_of(session) -> str:
@@ -150,9 +171,11 @@ def _stage_says_solid(session) -> bool:
 
 def early_route(session) -> str | None:
     """OPUS FROM THE UPLOAD ON (Areen, 18 Dec): a session before its plan step whose every message Opus answers at once
-    - EARLY_FEA (an FEA solid), EARLY_CFD (flow round a CAD body) or EARLY_UNSAID (nothing said yet). None when it is
-    not Opus's this way: the plan step reached (applies), a run going, no upload yet, a whole thermal model or a drawing,
-    a shell, flow through the part, electronics cooling."""
+    - EARLY_FEA (an FEA solid), EARLY_CFD (flow round a body or through a part, from CAD or a triangle file - 19 Dec)
+    or EARLY_UNSAID (nothing said yet). None when it is not Opus's this way: the plan step reached (applies), a run
+    going, no upload yet, a whole thermal model or a drawing, a shell, electronics cooling. (Through a part the intake
+    still asks for the openings on the part check - its stage turns are its own - and Proceed waits for them:
+    card_press.OPENINGS_FIRST.)"""
     if session is None or not getattr(session, "id", None) or getattr(session, "job_id", None):
         return None
     ref = getattr(session, "geometry_source", None)
@@ -169,9 +192,9 @@ def early_route(session) -> str | None:
     if reading.route == pm.ROUTE_FEA:
         return EARLY_FEA if pm.solid_fea(reading, messages) and _stage_says_solid(session) else None
     if reading.route == pm.ROUTE_FLOW:
-        if reading.topology == "internal" or not CE.cad_upload(ref):
+        if not CE.engineer_upload(ref):
             return None
-        return EARLY_CFD if reading.topology == "external" else EARLY_UNSAID
+        return EARLY_CFD if reading.topology in ("external", "internal") else EARLY_UNSAID
     return None if reading.route else EARLY_UNSAID
 
 
