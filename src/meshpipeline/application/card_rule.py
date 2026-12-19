@@ -45,6 +45,19 @@ STARTING_S = 120.0
 BUTTON = "Proceed"
 #: what Opus is told of a go said in words, on every tool and in its prompt
 PRESS_ONLY = "only the Proceed button on the card starts it: say so in one short line"
+#: THE CARD'S REPAIR CHOICE (Areen, 18 Dec): mesh the CAD as it is, or repair it first. Direct is always the default.
+DIRECT, REPAIR = "direct", "repair"
+REPAIR_CHOICES = (DIRECT, REPAIR)
+#: what each choice is in the run (pipeline/repair_goal: "off" is Mesh only, "meshing" is Repair + mesh)
+REPAIR_GOAL = {DIRECT: "off", REPAIR: "meshing"}
+#: the kinds whose repair is shown as text only, and why
+REPAIR_LOCKED = {
+    "version": "A version saves a mesh that is already built.",
+    "change": "A change re-meshes the delivered mesh's part as it was meshed.",
+    # (a study's or family's builds read the uploaded file on the study workers: no repair runs there yet)
+    "study": "Study builds mesh the file as uploaded.",
+    "family": "The family's meshes are built from the file as uploaded.",
+}
 
 
 def title(kind: str, rest: str = "") -> str:
@@ -114,18 +127,28 @@ def waiting(session_id: str, kind: str | None = None, ref: Any = None) -> bool:
 
 
 # --------------------------------------------------------------------------------------------------- a card goes up
+def repair_of(row: dict[str, Any] | None) -> dict[str, Any]:
+    """The card's repair choice as kept: {"choice": "direct" | "repair", "why", "by"}. Direct when none was made."""
+    got = dict((row or {}).get("repair") or {})
+    return {"choice": got.get("choice") if got.get("choice") in REPAIR_CHOICES else DIRECT,
+            "why": str(got.get("why") or ""), "by": str(got.get("by") or "")}
+
+
 def put_up(session_id: str, kind: str, ref: Any, card_title: str, *, rows: Any = (), what: str = "",
-           data: dict[str, Any] | None = None, turn: str = "") -> list[dict[str, Any]]:
+           data: dict[str, Any] | None = None, turn: str = "",
+           repair: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """WHAT WILL BE BUILT IS NOW THIS. The card that waits is changed in place: same id, the next revision; with none
     waiting (none yet, or the last was approved) a new card goes up. The same content again changes nothing. `what`: the
     mark of its content (finger), when its rows do not say all of it; `data`: what its press needs to start exactly
-    this; `turn`: the reply that put it up. Returns the older studies, families or versions it replaced."""
+    this; `turn`: the reply that put it up; `repair`: the repair choice it carries (else the card's own as it was, and
+    direct on a new card). Returns the older studies, families or versions it replaced."""
     sid = str(session_id)
     rows = [[str(x) for x in r] for r in rows or () if isinstance(r, list | tuple) and len(r) == 2]
     mark = finger(kind, ref, card_title, rows, what)
     prev = front(sid)
     live = prev is not None and prev.get("state") in (WAITING, WITHDRAWN)
-    if prev is not None and prev.get("state") == WAITING and prev.get("finger") == mark:
+    same_repair = repair is None or prev is None or repair_of(prev)["choice"] == repair_of({"repair": repair})["choice"]
+    if prev is not None and prev.get("state") == WAITING and prev.get("finger") == mark and same_repair:
         if turn and prev.get("turn") != turn or data is not None and prev.get("data") != data:
             _write(sid, {**prev, "turn": turn or prev.get("turn"), **({"data": data} if data is not None else {})})
         return []
@@ -143,6 +166,7 @@ def put_up(session_id: str, kind: str, ref: Any, card_title: str, *, rows: Any =
            "revision": int(prev.get("revision") or 1) + 1 if live else 1,
            "kind": kind, "ref": ref, "title": card_title, "rows": rows, "finger": mark, "state": WAITING, "at": now,
            "turn": turn, "data": dict(data or {}),
+           "repair": repair_of({"repair": repair}) if repair is not None else repair_of(prev if live else None),
            # (the last plan of Opus's that was on the card: the same plan still kept in its record is not a new one)
            "last_plan": what if kind == "plan" else (prev or {}).get("last_plan") or ""}
     _write(sid, row)
@@ -211,6 +235,58 @@ def withdraw(session_id: str) -> None:
 # ------------------------------------------------------------------------------------------------------ the press
 #: what claim() found
 OK, AGAIN, OLD, BUSY, NONE = "ok", "again", "old", "busy", "none"
+#: what set_repair() found besides those: the card's repair is shown as text only
+LOCKED = "locked"
+
+
+def set_repair(session_id: str, card_id: str | None, revision: int | None, choice: str, *, why: str = "",
+               by: str = "page") -> tuple[str, dict[str, Any] | None]:
+    """THE CARD'S REPAIR CHOICE CHANGED (its own control on the page, or the user's words through Opus): the card waiting
+    now takes it as its next revision, at once - no Opus turn. `card_id`/`revision` None: the card in front, whatever
+    its revision (Opus's set_repair). The same choice again changes nothing. OK, OLD, NONE, BUSY or LOCKED, with the
+    card as it stands."""
+    if choice not in REPAIR_CHOICES:
+        raise ValueError(f"the repair choice is {' or '.join(REPAIR_CHOICES)}, not {choice!r}")
+    row = front(session_id)
+    if row is None or row.get("state") == WITHDRAWN:
+        return NONE, None
+    if card_id is not None and (str(row.get("id")) != str(card_id) or int(row.get("revision") or 0) != int(revision or 0)):
+        return OLD, row
+    if row.get("state") == STARTING:
+        return BUSY, row
+    if row.get("state") != WAITING:
+        return OLD, row
+    if row.get("kind") in REPAIR_LOCKED:
+        return LOCKED, row
+    if repair_of(row)["choice"] == choice:
+        return OK, row
+    row = {**row, "revision": int(row.get("revision") or 1) + 1, "at": time.time(),
+           "repair": {"choice": choice, "why": str(why or ""), "by": str(by or "")}}
+    if not _write(session_id, row):
+        return BUSY, front(session_id)
+    push_changed(session_id)
+    logger.info("card rule: card %s revision %s repair is %s (%s) - session=%s", row["id"], row["revision"], choice, by,
+                session_id)
+    return OK, row
+
+
+def repair_again(session_id: str, why: str, *, job_id: str = "") -> dict[str, Any] | None:
+    """A DIRECT RUN WHOSE CAD COULD NOT BE MESHED: its card comes back waiting, the same card as its next revision, with
+    "repair" chosen and why. Nothing starts: its Proceed does. None when the card in front is no longer that run's."""
+    row = front(session_id)
+    if row is None or row.get("state") != APPROVED or row.get("kind") in REPAIR_LOCKED \
+            or repair_of(row)["choice"] != DIRECT \
+            or (job_id and str((row.get("started") or {}).get("job_id") or "") != str(job_id)):
+        return None
+    row = {**{k: v for k, v in row.items() if k not in ("started", "approved_at", "pressed_at")}, "state": WAITING,
+           "revision": int(row.get("revision") or 1) + 1, "at": time.time(),
+           "repair": {"choice": REPAIR, "why": str(why or ""), "by": "run"}}
+    if not _write(session_id, row):
+        return None
+    push_changed(session_id)
+    logger.info("card rule: card %s is back as revision %s with repair chosen (%s) - session=%s", row["id"],
+                row["revision"], why, session_id)
+    return row
 
 
 def claim(session_id: str, card_id: str, revision: int) -> tuple[str, dict[str, Any] | None]:
@@ -249,17 +325,25 @@ def not_started(session_id: str, card_id: str) -> None:
         _write(session_id, {**{k: v for k, v in row.items() if k != "pressed_at"}, "state": WAITING})
 
 
-def shown(row: dict[str, Any] | None, *, missing: str = "") -> dict[str, Any] | None:
-    """The card as the page draws it (contracts/workspace.LiveCard). None when there is none to show."""
+def shown(row: dict[str, Any] | None, *, missing: str = "",
+          suggest: tuple[bool, str] = (False, "")) -> dict[str, Any] | None:
+    """The card as the page draws it (contracts/workspace.LiveCard). None when there is none to show. `suggest`: whether
+    the part check's findings suggest repairing first, and why."""
     if row is None or row.get("state") == WITHDRAWN:
         return None
     approved = row.get("state") == APPROVED
+    kept = repair_of(row)
+    locked = REPAIR_LOCKED.get(str(row.get("kind")), "")
+    suggested = bool(suggest[0]) and not locked
+    repair = {"choice": DIRECT if locked else kept["choice"], "suggested": suggested,
+              "why": locked or kept["why"] or (str(suggest[1]) if suggested else ""), "locked": bool(locked) or approved}
     return {"id": str(row.get("id")), "revision": int(row.get("revision") or 1), "kind": row.get("kind"),
             "ref": row.get("ref"), "title": str(row.get("title") or title(str(row.get("kind")))),
             "rows": list(row.get("rows") or []), "state": APPROVED if approved else WAITING,
             "can_approve": not approved and not missing, "missing": "" if approved else missing, "button": BUTTON,
             "started": {"job_id": (row.get("started") or {}).get("job_id"),
-                        "study_id": (row.get("started") or {}).get("study_id")} if approved else None}
+                        "study_id": (row.get("started") or {}).get("study_id")} if approved else None,
+            "repair": repair}
 
 
 def said_to_opus(session_id: str) -> str:
@@ -272,10 +356,15 @@ def said_to_opus(session_id: str) -> str:
     if row.get("state") == APPROVED:
         return f"THE CARD: {name} was approved with its Proceed button and has started. The next plan is a new card."
     rows = "; ".join(f"{a}: {b}" for a, b in row.get("rows") or [])
-    return (f"THE CARD IN FRONT, not started: {name}{'. ' + rows if rows else ''}. It starts only when the user presses "
-            "Proceed on it. If this message says go in words, change nothing and answer in one short line that Proceed "
-            "on the card starts it. If it changes what should be built, change the card, and keep in the new plan "
-            "everything on it that the user has not taken back.")
+    kept = repair_of(row)
+    repair = "" if row.get("kind") in REPAIR_LOCKED else (
+        " Repair: " + ("the CAD is repaired first" if kept["choice"] == REPAIR else "direct, the CAD is meshed as it is")
+        + (f" ({kept['why']})" if kept["why"] else "") + "; the user changes it on the card, or in words through "
+        "set_repair.")
+    return (f"THE CARD IN FRONT, not started: {name}{'. ' + rows if rows else ''}.{repair} It starts only when the user "
+            "presses Proceed on it. If this message says go in words, change nothing and answer in one short line that "
+            "Proceed on the card starts it. If it changes what should be built, change the card, and keep in the new "
+            "plan everything on it that the user has not taken back.")
 
 
 # --------------------------------------------------------------------------------------- the user's own words
@@ -328,7 +417,8 @@ def part_reopened(session_id: str, key: str) -> bool:
     return (part_again(session_id, key) or {}).get("state") == DONE
 
 
-__all__ = ["AGAIN", "APPROVED", "BUSY", "BUTTON", "FRONT", "KIND_WORDS", "NONE", "NOT_TYPED", "OK", "OLD",
-           "PRESS_ONLY", "STARTING", "WAITING", "WITHDRAWN", "ask_part_again", "claim", "finger", "front",
-           "not_started", "part_again", "part_again_settled", "part_reopened", "push_changed", "put_up",
-           "quoted", "said_to_opus", "shown", "started", "title", "waiting", "withdraw"]
+__all__ = ["AGAIN", "APPROVED", "BUSY", "BUTTON", "DIRECT", "FRONT", "KIND_WORDS", "LOCKED", "NONE", "NOT_TYPED", "OK",
+           "OLD", "PRESS_ONLY", "REPAIR", "REPAIR_CHOICES", "REPAIR_GOAL", "REPAIR_LOCKED", "STARTING", "WAITING",
+           "WITHDRAWN", "ask_part_again", "claim", "finger", "front", "not_started", "part_again", "part_again_settled",
+           "part_reopened", "push_changed", "put_up", "quoted", "repair_again", "repair_of", "said_to_opus", "set_repair",
+           "shown", "started", "title", "waiting", "withdraw"]

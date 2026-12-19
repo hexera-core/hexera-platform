@@ -35,6 +35,11 @@ OLD_CARD = "The card has changed since. This is the plan now: check it, then pre
 NO_CARD = "There is no plan to start yet. Say what you want to mesh and Opus will put it on a card."
 STILL_STARTING = "It is starting. Give it a moment."
 NOT_STARTED = "It did not start: {why}. Nothing is running. Press Proceed to try again."
+#: why the repair choice was not changed, in plain words
+REPAIR_FIXED = "This card's repair can't be changed: {why}"
+#: THE PART CHECK'S FINDINGS THAT SUGGEST REPAIRING FIRST (the clean check's error codes, cad/edge_health), in words
+_REPAIR_HINTS = (({"open_shell", "open_boundary"}, "open edges"), ({"loose_tolerance"}, "gaps"),
+                 ({"bodies_overlap", "self_intersection"}, "overlapping bodies"))
 #: how long a second press waits for the first one's start
 BUSY_WAIT_S = 30.0
 #: how long a press waits for a requirement typed at the plan step to be read before it starts (the run reads them too)
@@ -104,8 +109,9 @@ def sync_plan(session: Any) -> None:
             return
         notes = [str(n.get("text") or "") for n in getattr(session, "user_notes", None) or [] if isinstance(n, dict)]
         what = CR.finger(a.get("payload"), notes)
-        if row is not None and row.get("kind") != "plan" and row.get("last_plan") == what:
-            return              # (that plan was replaced by the card in front)
+        if row is not None and row.get("last_plan") == what and (row.get("kind") != "plan"
+                                                                  or row.get("state") == CR.APPROVED):
+            return              # (that plan was replaced by the card in front, or its Proceed started it already)
         CR.put_up(sid, "plan", None, CR.title("plan"), rows=_plan_rows(session), what=what)
     except Exception:  # noqa: BLE001 - the card stays as it was
         logger.warning("card press: the plan's card was not brought up to date - session=%s", sid, exc_info=True)
@@ -154,6 +160,63 @@ async def missing(session: Any, row: dict[str, Any] | None, *, db_factory: Calla
     return ""
 
 
+def repair_hint(session_id: str) -> tuple[bool, str]:
+    """WHETHER THE PART CHECK SUGGESTS REPAIRING FIRST: it found open edges, gaps or overlapping bodies. (False, "") when
+    it found none or cannot be read. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        stored = read_check(str(session_id)) or {}
+        validity = ((stored.get("facts") or {}) if isinstance(stored, dict) else {}).get("validity") or {}
+        codes = {str(r.get("code")) for r in validity.get("reasons") or []
+                 if isinstance(r, dict) and str(r.get("severity") or "error") == "error"}
+    except Exception:  # noqa: BLE001 - no suggestion
+        logger.info("card press: the part check's findings were not read - session=%s", session_id, exc_info=True)
+        return False, ""
+    found = [words for keys, words in _REPAIR_HINTS if codes & keys]
+    if not found:
+        return False, ""
+    said = found[0] if len(found) == 1 else ", ".join(found[:-1]) + " and " + found[-1]
+    return True, f"The part check found {said}."
+
+
+#: the reading marker's states (application/engineer_part, preread.json) as the page is told them
+_READING_STATE = {"queued": "running", "reading": "running", "waits_check": "running", "lost": "running",
+                  "done": "done", "failed": "failed"}
+
+
+def _reading_marker(session_id: str) -> dict[str, Any] | None:
+    """The marker the part's one reading keeps beside it (application/engineer_part: preread.json), as stored."""
+    import json
+
+    from meshpipeline.artifact_keys import engineer_chat_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    store, key = get_object_store(), engineer_chat_key(str(session_id), "preread.json")
+    if not store.exists(object_key=key):
+        return None
+    got = json.loads(store.get_bytes(object_key=key))
+    return got if isinstance(got, dict) else None
+
+
+def part_reading(session_id: str, *, now: float | None = None) -> dict[str, Any] | None:
+    """WHERE THE PART'S READING STANDS, for the page (GET /chat/card): {"state": "running" | "done" | "failed", "why",
+    "seconds"} - seconds since it began while it runs, how long it took once done. None when no reading was begun (no
+    upload yet, or nobody else can read it). Never raises."""
+    try:
+        m = _reading_marker(str(session_id))
+    except Exception:  # noqa: BLE001 - not known now; the page asks again
+        logger.info("card press: the part's reading was not looked up - session=%s", session_id, exc_info=True)
+        return None
+    state = _READING_STATE.get(str((m or {}).get("state") or ""))
+    if state is None:
+        return None
+    since = float(m.get("since") or 0.0)
+    if state == "running":
+        seconds = round(max(0.0, (now if now is not None else time.time()) - since), 1) if since else None
+    else:
+        seconds = round(float(m["seconds"]), 1) if isinstance(m.get("seconds"), (int, float)) else None
+    return {"state": state, "why": str(m.get("why") or "") if state == "failed" else "", "seconds": seconds}
+
+
 async def _row(session: Any) -> dict[str, Any] | None:
     if not await asyncio.to_thread(_engineer, session):
         await asyncio.to_thread(sync_plan, session)
@@ -165,7 +228,33 @@ async def current(session: Any, *, db_factory: Callable[[], Any]) -> dict[str, A
     if session is None or not getattr(session, "id", None):
         return None
     row = await _row(session)
-    return CR.shown(row, missing=await missing(session, row, db_factory=db_factory))
+    hint = await asyncio.to_thread(repair_hint, str(session.id)) if row is not None else (False, "")
+    return CR.shown(row, missing=await missing(session, row, db_factory=db_factory), suggest=hint)
+
+
+async def choose_repair(session_id: uuid.UUID, owner_id: str, card_id: str, revision: int, choice: str, *,
+                        organization_id: str = "", session_repo: Any, db_factory: Callable[[], Any]) -> Pressed:
+    """THE CARD'S REPAIR CHOICE, from its own control: taken at once as the card's next revision (no Opus turn), on the
+    revision the user saw. An older revision, a card that started, or one whose repair is text only, is refused in
+    plain words with the card as it is now."""
+    async def held() -> Any:
+        async with db_factory() as db:
+            return await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+
+    session = await held()
+    if session is None:
+        return Pressed(False, None, found=False)
+    await _row(session)
+    from meshpipeline.agents.intake import message as msg
+    got, row = await msg.under_session_lock(
+        session_id, lambda: CR.set_repair(str(session_id), str(card_id), int(revision), str(choice)),
+        session_repo=session_repo, db_factory=db_factory)
+    card = await current(await held(), db_factory=db_factory)
+    if got == CR.OK:
+        return Pressed(True, card)
+    why = {CR.NONE: NO_CARD, CR.OLD: OLD_CARD, CR.BUSY: STILL_STARTING}.get(
+        got, REPAIR_FIXED.format(why=CR.REPAIR_LOCKED.get(str((row or {}).get("kind")), "").rstrip(".").lower()))
+    return Pressed(False, card, reply=why)
 
 
 # ------------------------------------------------------------------------------------------------------ the press
@@ -276,9 +365,11 @@ async def _start_plan(ask: _Ask, session: Any, row: dict[str, Any]) -> dict[str,
     if not await asyncio.to_thread(_engineer, held):
         # (an engineer session's words are Opus's: it read every one of them in the conversation)
         await _read_notes_first(held, ask.owner_id)
+    # PROCEED SENDS WHAT THE CARD SHOWS (18 Dec): its repair choice is the run's; the form's older choice never wins
+    chosen = CR.REPAIR_GOAL[CR.repair_of(row)["choice"]]
     try:
         got = await ap.confirm_pending_approval(held, ask.session_repo, ask.owner_id, ask.session_id, logger=logger,
-                                                organization_id=ask.organization_id)
+                                                organization_id=ask.organization_id, card_repair=chosen)
     except ap.ApprovalTransactionError as exc:
         got = exc.outcome
         if got.status is ap.ConfirmStatus.dispatch_failed and got.job_id:
@@ -355,4 +446,5 @@ _STARTS: dict[str, Callable[[_Ask, Any, dict[str, Any]], Awaitable[dict[str, Any
     "plan": _start_plan, "study": _start_study, "family": _start_family, "version": _start_version,
     "change": _start_change}
 
-__all__ = ["NO_CARD", "OLD_CARD", "Pressed", "Refused", "current", "missing", "press", "sync_plan"]
+__all__ = ["NO_CARD", "OLD_CARD", "Pressed", "REPAIR_FIXED", "Refused", "choose_repair", "current", "missing", "press",
+           "part_reading", "repair_hint", "sync_plan"]

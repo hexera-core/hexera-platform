@@ -803,6 +803,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
             on_reply(text, str(session.s.get("card_plan") or ""), bool(session.s.get("plan_to_build")),
                      bool(session.t.get("corrected")))
         session.on_reply = said
+    read_before = str(session.s.get("part_reading") or "done")      # (where the last turn left it)
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK
@@ -812,6 +813,10 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     session.save()
     if not running:
         _plan_card(session_id, session, began)       # (a turn that ended on a question has changed the plan too)
+    if str(part.reading.get("state") or "done") != read_before:
+        # (the reading moved on since the last turn: the page reads the card and the reading again - GET /chat/card)
+        from meshpipeline.application import card_rule as CR
+        CR.push_changed(session_id)
     if session.part_reading.get("state") != "done":
         shutil.rmtree(here / "scene", ignore_errors=True)      # (a stand-in is never kept as the conversation's part)
     reply = "\n\n".join(m for m in out.messages if m.strip())

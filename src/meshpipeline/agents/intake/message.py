@@ -430,7 +430,10 @@ def _opus_reachable(session_id: str) -> bool:
     since = float(got.get("since") or 0.0)
     status = str(got.get("status") or "")
     if status == "failed" and time.time() - since < OPUS_DOWN_S:
-        return False
+        # (a failed FIRST answer is asked again with the next words, which are the first turn again: nothing of Opus's
+        # is on a card yet - api/v1/chat._no_card_yet)
+        from meshpipeline.application import card_rule as CR
+        return CR.front(str(session_id)) is None
     return not (status == "thinking" and time.time() - since > EC.TALK_LIMIT_S + 120)
 
 

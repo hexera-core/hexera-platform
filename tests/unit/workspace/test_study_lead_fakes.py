@@ -148,7 +148,8 @@ class Lead:
         from meshpipeline.application import card_rule as CR
         from meshpipeline.contracts import start_gate
         row = CR.front(str(self.sid)) or {}
-        on_card = str(row.get("ref") or "") == str(study_id)
+        # (a second press of an approved card claims nothing: the study itself refuses to start twice)
+        on_card = str(row.get("ref") or "") == str(study_id) and row.get("state") == CR.WAITING
         if on_card:
             assert CR.claim(str(self.sid), row["id"], row["revision"])[0] == CR.OK
         with start_gate.pressed(start_gate.CARD, session_id=str(self.sid), card_id="c_1", revision=1, kind="study",
