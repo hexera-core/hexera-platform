@@ -917,7 +917,9 @@ def plan_card_said(session: Any) -> dict:
 #: drawn" under a card made from the finished, confirmed check)
 CHECK_DRAWN = "being drawn on screen: nothing is chosen or set yet"
 CHECK_FAILED = "did not finish"
-CHECK_DONE = "done; shown on the part panel, waiting for the user's OK there"
+# (19 Dec: there is no OK to press - the part goes on by itself once read: viewer/geometry_stage autoGo, and the
+# server's own, application/check_by_itself; Opus told users three times to press one)
+CHECK_DONE = "done; shown on the part panel; it goes on by itself, there is nothing for the user to press or confirm"
 CHECK_PLANNING = "done and confirmed by the user; the plan is being made now"
 CHECK_PLANNED = "done and confirmed by the user; the plan card is on screen"
 
@@ -1954,8 +1956,8 @@ async def while_checking(conversation: Sequence[Any], text: str, *, fallback: st
         facts = {"the_plan_card_on_screen": {"rule": RULE_CARD_SAID, "engine": ENGINE_NOT_CHOSEN},
                  "the_part_check": {"rule": RULE_CARD_SAID, "state": CHECK_DRAWN}}
         b = brief(words=text, stage="the part check is being drawn on screen; nothing is meshed yet",
-                  did=[item(text, NOTHING, why="the part is still being checked: nothing is set until they confirm "
-                                               "the check")],
+                  did=[item(text, NOTHING, why="the part is still being checked; it goes on by itself once the "
+                                               "check is done - there is nothing for the user to press or confirm")],
                   part=part, facts=facts, next_step=said, plain=said)
         got = await write(b, conversation=conversation, fallback="", where="checking", session_id=session_id,
                           user_id=user_id, ask_fn=ask_fn)

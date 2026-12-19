@@ -1032,18 +1032,42 @@ async def get_check_shell_surface(session_id: uuid.UUID, owner_id: str = Depends
     return Response(content=raw, media_type="application/json")
 
 
+#: who confirmed the check: the page (what the user sees on the part, sent by itself) or the server, which goes on by
+#: itself once the part is read and nothing holds it (application/check_by_itself) - no page need be open
+BY_PAGE = "page"
+BY_SERVER = "server"
+
+
 @router.post("/{session_id}/check/confirm")
 async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = Depends(owner_dep),
                         organization_id: str = Depends(org_dep)) -> dict:
     """Record what the user confirmed: the session's declared input kind and patches, a message
     in the conversation the intake treats as declared, and a copy in the check's folder.
 
-    `repair_goal: "off"` meshes the file exactly as uploaded: the run skips CAD repair entirely."""
+    `repair_goal: "off"` meshes the file exactly as uploaded: the run skips CAD repair entirely.
+    The server's own confirmation of this upload stands: the page's, sent after it, is answered as done."""
+    return await confirm_measured(session_id, body, owner_id, organization_id)
+
+
+async def confirm_measured(session_id: uuid.UUID, body: ConfirmIn, owner_id: str, organization_id: str, *,
+                           go_on: bool = True, by: str = BY_PAGE) -> dict:
+    """The confirmation itself (the route's, and the server's own: application/check_by_itself). `go_on`: one chat turn
+    follows it, as the page's does (False when a message of the user's is being answered anyway). `by`: kept on the
+    stored copy, with the upload it was for."""
     if not gcfg.GEOMETRY_CHECK_ENABLED:
         raise HTTPException(404, "The geometry check is not enabled on this deployment")
     session = await _owned_session(session_id, owner_id, organization_id)
     if session.job_id is not None:
         raise HTTPException(409, "This session has already been dispatched")
+    if not body.amend:
+        # THE SERVER WENT ON ALREADY (19 Dec): the page, open meanwhile, sends the same measured part by itself - it is
+        # answered as done, nothing is declared twice and no second turn runs
+        from meshpipeline.application.geometry_check import check_object_key as _ck
+        _before = await asyncio.to_thread(_read_json, _ck(str(session_id), "confirmed.json"))
+        if isinstance(_before, dict) and _before.get("by") == BY_SERVER \
+                and _before.get("source_id") == str(getattr(session, "geometry_source_id", "") or ""):
+            return {"ok": True, "message": str(_before.get("message") or ""), "patches": _before.get("patches") or [],
+                    "already": True, "next": None}
     # THE REVIEW BYPASS IS THE ORGANISATION'S TO ALLOW (CRS v5 beta): asked for without that
     # permission it is refused here, in the same request, rather than silently dropped later
     if body.repair_auto_accept and body.repair_goal != "off":
@@ -1312,7 +1336,8 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # the copy says the scale its sizes are in - the unit in force, which every length above was
     # re-read into - so a later change of unit re-reads it from that, never from a guess
     record = {"confirmed_at": time.time(), "owner_id": owner_id, "message": message,
-              "patches": patches, **body.model_dump(), "scale_to_m": float(scale)}
+              "patches": patches, **body.model_dump(), "scale_to_m": float(scale), "by": by,
+              "source_id": str(getattr(session, "geometry_source_id", "") or "")}
     ours = json.dumps(record).encode()
     _put_bytes(store, key, ours)
 
@@ -1346,6 +1371,8 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     if body.amend:
         # A CHANGE AFTER THE CONFIRMATION moves nothing on: the intake already went on from the first one
         return {"ok": True, "message": message, "patches": patches, "amended": True, "next": None}
+    if not go_on:
+        return {"ok": True, "message": message, "patches": patches, "next": None}
     # THE INTAKE PICKS UP FROM HERE. The hold left the conversation waiting on this button; one
     # ordinary chat turn, in the user's name, lets the intake ask what is still missing. A turn
     # that fails leaves the confirmation in place; the user's next message runs it again.

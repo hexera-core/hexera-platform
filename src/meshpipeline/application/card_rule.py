@@ -60,6 +60,11 @@ REPAIR_LOCKED = {
 }
 
 
+#: a plan card's data when the plan is a change to the delivered mesh (engineer_chat._plan_card): its press names the run
+#: it changes (change_of), as a change card's does
+OF_DELIVERED = "of_delivered"
+
+
 def title(kind: str, rest: str = "") -> str:
     """A card's title: its kind first ("Study · Bracket base size"), then what it is about."""
     head = KIND_WORDS.get(kind, kind.title())

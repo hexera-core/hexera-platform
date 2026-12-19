@@ -33,6 +33,7 @@ from meshpipeline.application import fea_check  # noqa: E402
 from meshpipeline.application import geometry_hold as gh  # noqa: E402
 from meshpipeline.application import purpose_map as pm  # noqa: E402
 from meshpipeline.application.geometry_check import is_fea_purpose  # noqa: E402
+from meshpipeline.contracts.user_notes import without_lead  # noqa: E402
 from meshpipeline.engineer import ws_registry as WR  # noqa: E402
 from meshpipeline.engineer.ws_tools import study_lead as T  # noqa: E402
 
@@ -254,7 +255,8 @@ async def test_a_reload_opens_the_part_check_again_whoever_collected_the_reply(m
     h = await _history()
     assert h["restage"] is True and h["engineer_reply"] is None and world.restaged == 1
     assert h["brief"] is None and h["awaiting_confirmation"] is False
-    assert [m["content"] for m in h["messages"][-2:]] == ["Opening the part check again.", gh.HOLD_REPLY]
+    # (the history the page reads carries no app mark: contracts/user_notes.for_browser)
+    assert [m["content"] for m in h["messages"][-2:]] == ["Opening the part check again.", without_lead(gh.HOLD_REPLY)]
     # read again, and a late poll of the same reply: the stage is open, nothing is done twice
     assert (await _history())["restage"] is True
     assert (await opus.poll())["restage"] is True

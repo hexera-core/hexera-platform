@@ -294,8 +294,8 @@ FLOW = [
           "The list locks at the first build of this turn.",
           {"message": {"type": "string"},
            "expect_elements": {"type": "array", "items": {"type": "integer"}, "description":
-                "your own estimate of the element count, [low, high], kept in the record as an estimate: say it as an "
-                "expectation ('expect about 15k-25k elements'), never as a fact"},
+                "the element count to expect, [low, high]: the last set_* result's expect_elements_now (from the part "
+                "and the sizes), said as an expectation ('expect about 30k-40k elements'), never as a fact"},
            "acceptance": {"type": "array", "items": {"type": "object", "description":
                           "{id, says, kind: asked|quality, measure: {what, ...}, target + tolerance_pct | "
                           "tolerance_abs | at_most | at_least | equals}"}}},
@@ -339,8 +339,9 @@ REPLY = _tool("reply", "Answer the user now, in ONE short chat message: what you
                 "approved card did not say (another size, count, mesher, analysis, a feature to change). question: it "
                 "asks for nothing to be built"},
                "expect_elements": {"type": "array", "items": {"type": "integer"}, "description":
-                "your own estimate of the element count, [low, high], kept in the record as an estimate: say it as an "
-                "expectation ('expect about 15k-25k elements'), never as a fact"}}, ["message"])
+                "the element count to expect, [low, high]: the last set_* result's expect_elements_now (from the part "
+                "and the sizes), said as an expectation ('expect about 30k-40k elements'), never as a fact"}},
+              ["message"])
 TALK = LOOK + ACT + [REPLY] + [t for t in FLOW if t["function"]["name"] == "ask_user"]
 #: while a run is going: look at the record and answer - nothing set, nothing planned (the run cannot change now)
 TALK_RUNNING = LOOK + [REPLY]

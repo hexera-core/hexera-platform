@@ -886,8 +886,9 @@ REPAIR_ONLY_ACCEPTED = "We'll repair your CAD and give you a fixed STEP file."
 
 
 def accepted_line(filename: str, job_id, repair_goal: dict | None) -> str:
-    """The line a dispatched run is answered with: the repair's own for "Repair CAD only", else
-    the mesh's. The job id rides on both."""
+    """The line a dispatched run is answered with, in plain words: the repair's own for "Repair CAD only", else the
+    mesh's. No job id (19 Dec: "accepted and queued ... Job ID: 0aa9..." is the machine talking) - the run's id rides
+    on the answer's job_id field, and the run's box names the run."""
     if (repair_goal or {}).get("goal") == "standalone":
-        return f"{REPAIR_ONLY_ACCEPTED} File: {filename}. Job ID: {job_id}"
-    return f"Mesh generation accepted and queued for {filename}. Job ID: {job_id}"
+        return f"{REPAIR_ONLY_ACCEPTED} File: {filename}."
+    return f"Started the mesh of {filename}."
