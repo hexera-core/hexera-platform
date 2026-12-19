@@ -57,11 +57,11 @@ def env(monkeypatch, fake_ledger):
     monkeypatch.setattr(SW, "_store", lambda: e.objects)
     e.built = []
 
-    def probe(session_id, scaled, *, ratio, guess, engine):
+    def probe(session_id, scaled, *, ratio, guess, engine, at=None):
         def build(commands):
             e.built.append(commands)
             return int(round(part_cells(size_of(commands))))
-        return FP.run(build, scaled, ratio, guess)
+        return FP.run(build, scaled, ratio, guess, at)
     old = VS.use_count_probe(probe)
     yield e
     VS.use_count_probe(old)
@@ -138,7 +138,7 @@ async def test_round_one_of_a_family_steps_by_the_ratio_and_the_card_shows_the_p
 
 
 async def test_a_count_test_that_fails_keeps_the_ratio_plan_and_says_so(env):
-    def broken(session_id, scaled, *, ratio, guess, engine):
+    def broken(session_id, scaled, *, ratio, guess, engine, at=None):
         raise FP.ProbeFailed("the first test mesh did not build")
     VS.use_count_probe(broken)
     got = await VS.propose_family(SID, ratio=1.3, commands=PLAN, name="Block", cells=8_000)
@@ -186,11 +186,11 @@ def _deliver(env, study, build, extra=(), *, under=0):
 async def test_the_rebuild_with_the_shared_fix_is_sized_by_a_count_test_with_that_fix(env, monkeypatch):
     """19 Dec lab shaft: the same-fix rebuild resized from round-1 counts (each level fixed its own way) stepped
     1.34 / 1.23. The count test with the shared fix sizes the rebuilt levels so they step by the ratio."""
-    def probe(session_id, scaled, *, ratio, guess, engine):
+    def probe(session_id, scaled, *, ratio, guess, engine, at=None):
         def build(commands):
             env.built.append(commands)
             return int(round(law(commands)))
-        return FP.run(build, scaled, ratio, guess)
+        return FP.run(build, scaled, ratio, guess, at)
     VS.use_count_probe(probe)
     got = await VS.propose_family(SID, ratio=1.3, commands=PLAN, name="Shaft", cells=8_000)
     b = (await VS.start_family(SID, got["study"]))["builds"]
@@ -199,10 +199,13 @@ async def test_the_rebuild_with_the_shared_fix_is_sized_by_a_count_test_with_tha
     _deliver(env, got["study"], b["medium"], [{"op": "size", "where": ["F12"], "size_mm": 1.0}])
     _deliver(env, got["study"], b["fine"], under=3)
     env.built.clear()
-    said: list[str] = []
-    briefs, roles = await VS.family_fix_briefs(SID, got["study"], ["coarse", "medium", "fine"], said=said)
+    ks = sorted(m["scale"] for m in (await VS._family_of(SID, got["study"]))["payload"]["plan"])
+    test_notes: list[str] = []
+    briefs, roles = await VS.family_fix_briefs(SID, got["study"], ["coarse", "medium", "fine"], notes=test_notes)
     assert len(env.built) == 2 and all(any(c.get("where") == ["F12"] for c in x) for x in env.built)
-    assert "with the shared fix, so the rebuilt levels are sized" in said[0]
+    # the test meshes are at the levels' own finest and coarsest scales, so the levels are read between them
+    assert [size_of(c) for c in env.built] == [pytest.approx(4.0 * ks[0]), pytest.approx(4.0 * ks[-1])]
+    assert "with the shared fix, so the rebuilt levels are sized" in test_notes[0]
     real = [law(x["commands"]) for x in briefs]
     assert steps(real) == [pytest.approx(1.3, abs=0.005)] * 2
     # resized from the round-1 counts alone, the same rebuild misses the ratio
@@ -221,10 +224,51 @@ async def test_a_failed_count_test_in_a_fix_round_resizes_from_the_real_counts_a
     for role in VS.ROLES:
         _deliver(env, got["study"], b[role], under=1)
 
-    def broken(session_id, scaled, *, ratio, guess, engine):
+    def broken(session_id, scaled, *, ratio, guess, engine, at=None):
         raise FP.ProbeFailed("the second test mesh did not build")
     VS.use_count_probe(broken)
-    said: list[str] = []
-    briefs, _ = await VS.family_fix_briefs(SID, got["study"], ["coarse", "medium", "fine"], said=said)
-    assert len(briefs) == 3 and "did not work (the second test mesh did not build)" in said[0]
-    assert "resized from their real counts" in said[0]
+    test_notes: list[str] = []
+    briefs, _ = await VS.family_fix_briefs(SID, got["study"], ["coarse", "medium", "fine"], notes=test_notes)
+    assert len(briefs) == 3 and "did not work (the second test mesh did not build)" in test_notes[0]
+    assert "resized from their real counts" in test_notes[0]
+
+
+# ------------------------------------------------------------------------------------- a level keeps to its count
+def _level_keeper(planned):
+    from types import SimpleNamespace
+
+    from meshpipeline.engineer.session import EngineerSession as E
+    lines = [{"id": "A3", "says": "grading", "kind": "needed", "measure": {"what": "growth", "stat": "max"}},
+             {"id": "V", "says": "volume within 2 %", "kind": "needed", "measure": {"what": "volume_error"}}]
+    first = {"numbers": {"elements": 1_498, "quality": {"under_limit": 0}}, "health": {"inverted": 0.0}}
+    k = SimpleNamespace(role="worker", brief={"mode": "fix", **({"family_cells": planned} if planned else {})},
+                        s={"builds": {"b1": first}}, t={"best": "b1", "lines": lines,
+                                                         "best_scores": {"A3": 0.0, "V": 0.4}})
+    k._nearer_plan = lambda scores, measured: False
+    k._worker_fix_gains = lambda rec, scores: E._worker_fix_gains(k, rec, scores)
+    k._off_family_step = lambda rec: E._off_family_step(k, rec)
+    return k, lambda rec, scores: E._keep_or_undo(k, "b2", rec, scores, {})
+
+
+@pytest.mark.parametrize(("planned", "cells", "kept"), [
+    (1_441, 3_680, False),      # the lab shaft's coarse level: a chamfer size, 2.5 times its planned count
+    (1_441, 1_600, True),       # a fix inside the band is kept as before
+    (None, 3_680, True),        # not a family level: the band is not there
+])
+def test_a_family_levels_try_far_off_its_planned_count_is_not_kept(planned, cells, kept):
+    k, keep = _level_keeper(planned)
+    rec = {"numbers": {"elements": cells, "quality": {"under_limit": 0}}, "health": {"inverted": 0.0}}
+    assert keep(rec, {"A3": 0.0, "V": 0.0}) is kept
+    if not kept:
+        assert "off this family level's planned 1,441" in rec["not_kept"]["worse_on"][0]
+
+
+async def test_each_family_levels_brief_carries_its_planned_count_and_the_band(env):
+    got = await VS.propose_family(SID, ratio=1.3, commands=PLAN, name="Shaft", cells=8_000)
+    await VS.start_family(SID, got["study"])
+    pay = (await VS._family_of(SID, got["study"]))["payload"]
+    planned = {m["role"]: m["cells"] for m in pay["plan"]}
+    for w in env.study_store.rounds(got["study"])[0]["workers"]:
+        role = w["brief"]["note"].split(":")[0].split(", ")[1]
+        assert w["brief"]["family_cells"] == planned[role]
+        assert "keep it within 15%" in w["brief"]["note"]

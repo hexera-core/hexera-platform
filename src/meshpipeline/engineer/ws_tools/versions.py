@@ -209,15 +209,15 @@ async def fix_family(session: Any, args: dict) -> dict:
     sid = str(session.session_id)
     try:
         study = await asyncio.to_thread(LEAD.current_study, sid, args.get("study") or None, kind="family")
-        said: list[str] = []
+        test_notes: list[str] = []
         briefs, roles = await VS.family_fix_briefs(sid, study["id"], args.get("roles") or [], args.get("fix") or [],
-                                                   said=said)
+                                                   notes=test_notes)
         got = await asyncio.to_thread(LEAD.start_round, session, study, briefs, str(args.get("why") or ""))
         await VS.family_fix_started(sid, study["id"], roles, got["builds"])
     except (VS.VersionError, LEAD.Refused) as e:
         return _refused(str(e))
     return {"building": dict(zip(roles, got["builds"], strict=False)), "budget": got["budget"],
-            **({"count_test": " ".join(said)} if said else {}),
+            **({"count_test": " ".join(test_notes)} if test_notes else {}),
             "next": "you are woken when they are done. Say one short line, then stop."}
 
 

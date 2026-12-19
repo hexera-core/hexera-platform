@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 PROBE_CELLS = 20_000
 #: the coarser test mesh is the finer one's sizes x ratio^PROBE_STEPS (the coarse level when the finer is the fine one)
 PROBE_STEPS = 2
+#: a fix round tests at the levels' own finest and coarsest scales while the finer is estimated at no more than this
+PROBE_BRACKET_CELLS = 50_000
 #: a finer test mesh this many times off its aim is built once more at the size its own count says
 PROBE_RETRY = 3.0
 #: the range a fitted level size may take, as a multiple of the reference level's
@@ -122,9 +124,20 @@ def probe_scale(guess: float | None, ratio: float) -> float:
 
 
 def run(build: Builder, scaled: Callable[[float], list[dict[str, Any]]], ratio: float,
-        guess: float | None) -> list[tuple[float, float]]:
+        guess: float | None, at: tuple[float, float] | None = None) -> list[tuple[float, float]]:
     """The two test meshes: (scale, cells) at the finer one's scale and ratio^PROBE_STEPS coarser. A finer one far off
-    its aim (the estimate was off) is built once more at the size its own count says."""
+    its aim (the estimate was off) is built once more at the size its own count says. `at` (a fix round: the finest
+    and coarsest scale the levels are at now) puts the two test meshes there when the finer is no bigger than
+    PROBE_BRACKET_CELLS, so the levels are read between them, not past them (19 Dec lab block: a coarse level read at 1.66
+    from tests at 0.77 and 1.3 came out 18 % over)."""
+    if at is not None:
+        lo, hi = sorted(float(x) for x in at)
+        hi = max(hi, lo * ratio)
+        if lo > 0 and float(guess or 0) * lo ** -3 <= PROBE_BRACKET_CELLS:
+            n1, n2 = build(scaled(lo)), build(scaled(hi))
+            if n1 <= 0 or n2 <= 0:
+                raise ProbeFailed("a test mesh did not build")
+            return [(lo, float(n1)), (hi, float(n2))]
     k1 = probe_scale(guess, ratio)
     n1 = build(scaled(k1))
     if n1 <= 0:
@@ -193,14 +206,14 @@ def _elements_of(res: Any) -> int:
 
 
 def probe(session_id: str, scaled: Callable[[float], list[dict[str, Any]]], *, ratio: float, guess: float | None,
-          engine: str | None) -> list[tuple[float, float]]:
+          engine: str | None, at: tuple[float, float] | None = None) -> list[tuple[float, float]]:
     """THE PROBE ON THE PART: two counts (scale, cells), or ProbeFailed with the plain reason."""
     build, done = part_builder(session_id, engine)
     try:
-        return run(build, scaled, ratio, guess)
+        return run(build, scaled, ratio, guess, at)
     finally:
         done()
 
 
-__all__ = ["PROBE_CELLS", "PROBE_STEPS", "ProbeFailed", "calibrated", "count", "exponent", "fit", "level_plan", "probe",
+__all__ = ["PROBE_BRACKET_CELLS", "PROBE_CELLS", "PROBE_STEPS", "ProbeFailed", "calibrated", "count", "exponent", "fit", "level_plan", "probe",
            "probe_scale", "run", "scale_for"]

@@ -88,6 +88,10 @@ MEDIAN_MOVED = 0.25
 STUCK_STOP = 2
 #: how many times the cells of the try it replaces a study worker's fix of its bad spots may have (_worker_fix_gains)
 WORKER_FIX_CELL_ROOM = 1.25
+#: HOW FAR A FAMILY LEVEL'S COUNT MAY MOVE FROM ITS PLAN (19 Dec lab shaft: the coarse level kept a try with a finer size
+#: on the end chamfers, 3,680 cells against 1,441 planned - more than the medium - and round 1 stepped 0.95 / 1.26):
+#: a try further off than this is not kept over one inside it; a fix that needs more goes on every level (fix_family)
+FAMILY_LEVEL_BAND = 0.15
 #: WHOLE-PART REBUILDS THAT DO NOT BEAT THE BEST (live job 0402ab09, 18 Dec: three full rebuilds of a valve housing,
 #: each worse than the first): after this many in a row a build is refused unless it reworks spots on the best build
 #: (rework_region) - Opus still decides; this only stops endless restarts
@@ -1970,6 +1974,8 @@ class EngineerSession:
         worse = _health_worse(rec.get("health") or {}, best_health) if self.t["best"] else []
         healthier = bool(self.t["best"]) and not worse and bool(_health_worse(best_health, rec.get("health") or {})) \
             and not any(v > (self.t["best_scores"] or {}).get(k, 0.0) + 0.02 for k, v in scores.items())
+        if not worse and self.t["best"]:
+            worse = self._off_family_step(rec)
         if self.t["best"] is None or ((ACC.better(scores, self.t["best_scores"])
                                        or self._nearer_plan(scores, measured) or healthier
                                        or self._worker_fix_gains(rec, scores)) and not worse):
@@ -1978,6 +1984,24 @@ class EngineerSession:
         if worse:
             rec["not_kept"] = {"kept": self.t["best"], "worse_on": worse}
         return False
+
+    def _off_family_step(self, rec: dict[str, Any]) -> list[str]:
+        """Why a family level's try is not kept for its count: it is more than FAMILY_LEVEL_BAND off the level's
+        planned count while the best so far is inside it. [] for any other build."""
+        planned = float((self.brief or {}).get("family_cells") or 0) if self.role == "worker" else 0.0
+        if planned <= 0:
+            return []
+        best = self.s["builds"].get(self.t["best"] or "") or {}
+
+        def off(r: dict[str, Any]) -> float | None:
+            n = (r.get("numbers") or {}).get("elements")
+            return abs(float(n) / planned - 1.0) if n else None
+        new, old = off(rec), off(best)
+        if new is None or old is None or new <= FAMILY_LEVEL_BAND or old > FAMILY_LEVEL_BAND:
+            return []
+        n = int((rec.get("numbers") or {}).get("elements"))
+        return [f"{n:,} cells, more than {FAMILY_LEVEL_BAND:.0%} off this family level's planned {int(planned):,}: "
+                "it would break the family's step. Report the fix instead; the lead puts it on every level"]
 
     def _worker_fix_gains(self, rec: dict[str, Any], scores: dict[str, float]) -> bool:
         """A STUDY WORKER'S FIX OF ITS BAD SPOTS IS KEPT (19 Dec lab block: the fine level's fix took 38 elements under
