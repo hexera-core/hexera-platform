@@ -443,6 +443,7 @@ def _keeper(role="worker", mode="fix"):
                            "best_scores": {"A1": 0.354, "A3": 0.111, "floor": 0.9727, "product_check": 0.9727}})
     k._nearer_plan = lambda scores, measured: False
     k._worker_fix_gains = lambda rec, scores: E._worker_fix_gains(k, rec, scores)
+    k._off_family_step = lambda rec: E._off_family_step(k, rec)
     return k, lambda rec, scores: E._keep_or_undo(k, "b3", rec, scores, {})
 
 
