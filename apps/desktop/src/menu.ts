@@ -5,9 +5,11 @@ import { HEXERA_WEBSITE_URL } from "./config.ts";
 export function installApplicationMenu({
   consoleUrl,
   createWindow,
+  onCommand,
 }: {
   consoleUrl: URL;
   createWindow: () => BrowserWindow;
+  onCommand: (command: string) => void;
 }): void {
   const isMac = process.platform === "darwin";
 
@@ -23,6 +25,11 @@ export function installApplicationMenu({
       label: "File",
       submenu: [
         {
+          label: "New Run Tab",
+          accelerator: "CmdOrCtrl+T",
+          click: () => onCommand("new-run"),
+        },
+        {
           label: "New Window",
           accelerator: "CmdOrCtrl+N",
           click: () => {
@@ -30,7 +37,12 @@ export function installApplicationMenu({
           },
         },
         { type: "separator" },
-        isMac ? { role: "close" } : { role: "quit" },
+        {
+          label: "Close Tab",
+          accelerator: "CmdOrCtrl+W",
+          click: () => onCommand("close-tab"),
+        },
+        ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }]),
       ],
     },
     {
@@ -39,16 +51,30 @@ export function installApplicationMenu({
     {
       label: "View",
       submenu: [
-        { role: "reload" },
-        { role: "forceReload" },
+        {
+          label: "Command Palette",
+          accelerator: "CmdOrCtrl+K",
+          click: () => onCommand("toggle-palette"),
+        },
+        {
+          label: "Toggle Ops Sidebar",
+          accelerator: "CmdOrCtrl+\\",
+          click: () => onCommand("toggle-sidebar"),
+        },
         { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        {
+          label: "Reload Active Tab",
+          accelerator: "CmdOrCtrl+R",
+          click: () => onCommand("reload-tab"),
+        },
         { type: "separator" },
         { role: "togglefullscreen" },
         { type: "separator" },
-        { role: "toggleDevTools" },
+        {
+          label: "Toggle Active Tab DevTools",
+          accelerator: isMac ? "Alt+Cmd+I" : "Ctrl+Shift+I",
+          click: () => onCommand("toggle-devtools"),
+        },
       ],
     },
     {
