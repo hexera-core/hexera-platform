@@ -12,6 +12,7 @@ import { clickIndex } from "./open_ends.js";
 import { b64f32, b64u8, loadVtk } from "./scene/vtk_load.js";
 import { mountCanvas } from "./scene/canvas.js";
 import { makeOverlay } from "./scene/overlay.js";
+import { keepGap } from "./scene/gap.js";
 import { orient } from "./view_controls.js";
 import { onTheme, parseColour, themeRgb } from "./toolbar.js";
 
@@ -57,6 +58,9 @@ export async function mountPartsView(host, payload, opts = {}) {
   const BODY = themeRgb("--part-body", BODY_FALLBACK);
   const canvas = mountCanvas(host, { background: bg, ignore: ".pv-tags" });
   const { ren, rw, apiRW, cam } = canvas;
+  // (the see-through chat lies over the canvas's left in the workspace: the model is framed in the room beside it, as
+  // the CAD stage is - so a face is never drawn where the chat takes the click; the id picture is taken again after)
+  const gap = keepGap(host, cam, apiRW, () => { rw.render(); soon(); });
   // Settings changed Dark / Light: the card under the model changed colour, so the scene's backdrop follows it
   onTheme(host, () => {
     const now = parseColour(getComputedStyle(card).backgroundColor) || themeRgb("--viewer-canvas", bg);
@@ -104,7 +108,7 @@ export async function mountPartsView(host, payload, opts = {}) {
      zoomed past the bounding sphere). Called again whenever the viewer is resized, until the user takes the camera. */
   const MARGIN = 1.06;
   function fit() {
-    const [w, h] = apiRW.getSize(), aspect = w / Math.max(h, 1);
+    const aspect = gap.aspect();                            // the open gap's shape (all of the canvas with no chat over it)
     const dop = cam.getDirectionOfProjection(), up = cam.getViewUp();
     const right = [dop[1] * up[2] - dop[2] * up[1], dop[2] * up[0] - dop[0] * up[2], dop[0] * up[1] - dop[1] * up[0]];
     const rl = Math.hypot(...right) || 1; right.forEach((v, i) => { right[i] = v / rl; });
@@ -417,7 +421,7 @@ export async function mountPartsView(host, payload, opts = {}) {
       if (tagsChanged) place();
     },
     frame: () => { canvas.touched = false; iso(); },
-    dispose: () => { document.removeEventListener("keydown", onKey); detachPick(); overlay.stop(); canvas.dispose(); },
+    dispose: () => { document.removeEventListener("keydown", onKey); detachPick(); gap.stop(); overlay.stop(); canvas.dispose(); },
     // the browser tier and the measurements read these
     debug: { cam: () => cam, render: () => rw.render(), slotAt, tags: () => shown.filter((s) => !s.ring).map((s) => s.el.textContent),
       rings: () => shown.filter((s) => s.ring).length, triangles: nTri, capture, ready: () => !!ids && !stale,
