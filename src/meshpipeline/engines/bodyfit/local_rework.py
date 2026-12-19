@@ -1489,11 +1489,30 @@ def _columns_near(m: dict, kind: np.ndarray, wf: np.ndarray, picked: np.ndarray,
     return C
 
 
+#: the room a cube is taken for, in the band's own cells above the new stack's top (the fill's tetrahedra need it)
+ROOM_CELLS = 1.0
+#: the rooms a layers rework tries, in turn, until the area comes out no worse than it was: the band alone (every
+#: cube kept), one ring of cubes more, every cube within the new stack's reach and two cells more (lab wing R2: only
+#: the last gave 62.6 degrees where the band alone gave 67.9)
+ROOMS = ("band", "ring", "reach")
+#: in each room, the times a fill that leaves a face worse than the area's worst before takes the kept cells round that
+#: spot into the area and is filled again (lab wing R2: one sliver pair at 67.9 degrees where every other new face was
+#: under 61)
+SPOT_ROUNDS = 2
+#: the cells taken round such a spot: within this many of the new cells' own edges of it
+SPOT_REACH = 3.0
+
+
 def layer_area(m: dict, kind: np.ndarray, patches: list[dict], picked: np.ndarray, stack_mm: float,
-               cc: np.ndarray | None = None, C: dict | None = None) -> dict:
+               cc: np.ndarray | None = None, C: dict | None = None, room: str = "band") -> dict:
     """The wall faces whose stacks the area holds, their columns, and the cells the rework redoes: the stacks, the
-    fill above them as far as the new stack reaches (with room for the fill), and the picked fill cells. `cc`: the
-    cell centres when known; `C`: the columns an earlier call walked (they do not depend on stack_mm)."""
+    band above them (the cells that are neither layer nor cube: the join's tetrahedra and polyhedra) as far as the
+    new stack reaches and two band cells more, and a cube only where the new stack's top comes within one band cell
+    of it. Every other cube stays as the base build has it: the octree's cubes are what a hex core is, and the fill
+    takes the band's space only (lab missile rw_4: taking every cube in reach left a wide blob of tetrahedra).
+    `room` (ROOMS): "band" as above; "ring": the cubes that touch that area join it too; "reach": every cube within
+    the new stack's reach and two of the picked cells more joins it, and every picked cube.
+    `cc`: the cell centres when known; `C`: the columns an earlier call walked (they do not depend on stack_mm)."""
     walls = [p for p in patches if p["type"] == "wall"]
     wf = np.concatenate([np.arange(p["startFace"], p["startFace"] + p["nFaces"]) for p in walls]) if walls \
         else np.zeros(0, np.int64)
@@ -1507,20 +1526,86 @@ def layer_area(m: dict, kind: np.ndarray, patches: list[dict], picked: np.ndarra
     col_cells = np.array(sorted({c for f in WA.tolist() for c in C["cells"][f]}), np.int64)
     area = np.zeros(m["n_cells"], bool)
     area[col_cells] = True
-    # the fill above the stacks, as far as the new stack reaches and two of its cells more
+    rec = {"band_cells": 0, "cubes_taken": 0, "cubes_kept": 0}
     if len(WA):
         from scipy.spatial import cKDTree
+
+        from meshpipeline.engines.bodyfit import cube_split as CS
         P = m["points"]
         fc = np.array([P[_face(m, f)].mean(axis=0) for f in WA.tolist()])
-        h_cell = np.median(edge_size(m, np.flatnonzero(picked & (kind != PRISM)))) if (picked & (kind != PRISM)).any() \
-            else np.median(edge_size(m, col_cells)) * 3
-        reach = stack_mm / 1000.0 * 1.2 + 2.0 * h_cell
-        lo, hi = fc.min(axis=0) - reach, fc.max(axis=0) + reach
-        box = np.flatnonzero(np.all((cc >= lo) & (cc <= hi), axis=1) & (kind != PRISM))
-        d, _ = cKDTree(fc).query(cc[box], k=1)
-        area[box[d <= reach]] = True
-    area |= picked & (kind != PRISM)
-    return {"wall_faces": WA, "columns": C, "area": area, "col_cells": col_cells}
+        tree = cKDTree(fc)
+        stack = stack_mm / 1000.0 * 1.2
+        span = float(np.median(edge_size(m, col_cells))) * 3 + stack
+        lo, hi = fc.min(axis=0) - span * 4, fc.max(axis=0) + span * 4
+        near = np.flatnonzero(np.all((cc >= lo) & (cc <= hi), axis=1) & (kind != PRISM))
+        cube_ok = CS.boxes(m, near, triangles=True)
+        is_cube = cube_ok["ok"]
+        cubes, band = near[is_cube], near[~is_cube]
+        d_band = tree.query(cc[band], k=1)[0] if len(band) else np.zeros(0)
+        # the band's own size, from its cells nearest the stacks (the join's tetrahedra at the layer top)
+        h_band = float(np.median(edge_size(m, band[d_band <= span]))) if (d_band <= span).any() \
+            else float(np.median(edge_size(m, col_cells))) * 3
+        reach = stack + 2.0 * h_band
+        area[band[d_band <= reach]] = True
+        rec["band_cells"] = int((d_band <= reach).sum())
+        if len(cubes):
+            # a cube's nearest point to the wall faces nearest its centre (its box, not its centre: a big cube
+            # beside the stack is near however far its middle is)
+            k = min(8, len(fc))
+            j = np.asarray(tree.query(cc[cubes], k=k)[1]).reshape(len(cubes), k)
+            blo, bhi = cube_ok["lo"][is_cube], cube_ok["hi"][is_cube]
+            gap = np.maximum(np.maximum(blo[:, None, :] - fc[j], fc[j] - bhi[:, None, :]), 0.0)
+            d_cube = np.linalg.norm(gap, axis=2).min(axis=1)
+            take = d_cube < stack_mm / 1000.0 + ROOM_CELLS * h_band       # the new top, not its slack
+            area[cubes[take]] = True
+            rec["cubes_taken"] = int(take.sum())
+        is_c = np.zeros(m["n_cells"], bool)
+        is_c[cubes] = True
+        area |= picked & (kind != PRISM) & ~is_c
+        # a band cell on a square face of a cell that stays (the pyramids under the cubes) stays too: the fill would
+        # cut that face into triangles, and the cube beside it would no longer be a cube
+        is_col = np.zeros(m["n_cells"], bool)
+        is_col[col_cells] = True
+        ni = len(m["neighbour"])
+        o, nb = m["owner"][:ni], m["neighbour"]
+        rec["band_kept_on_cubes"] = 0
+        for _ in range(3):
+            sq = np.flatnonzero((m["size"][:ni] >= 4) & (area[o] != area[nb]))
+            stay = np.unique(np.r_[o[sq], nb[sq]])
+            stay = stay[area[stay] & ~is_c[stay] & ~is_col[stay]]
+            if not len(stay):
+                break
+            area[stay] = False
+            rec["band_kept_on_cubes"] += int(len(stay))
+        if room == "reach":
+            h_cell = np.median(edge_size(m, np.flatnonzero(picked & (kind != PRISM)))) \
+                if (picked & (kind != PRISM)).any() else float(np.median(edge_size(m, col_cells))) * 3
+            area[band[d_band <= stack + 2.0 * h_cell]] = True
+            if len(cubes):
+                far = tree.query(cc[cubes], k=1)[0] <= stack + 2.0 * h_cell
+                more = cubes[(far | picked[cubes]) & ~area[cubes]]
+                rec["cubes_taken"] += int(len(more))
+                area[more] = True
+        if room in ("ring", "reach") and len(cubes):
+            from meshpipeline.engines.bodyfit.hexcore_block import point_cells
+            pcs, ptr = point_cells(m)
+            pts = np.unique(np.concatenate([_face(m, f) for f in _faces_of(m, area).tolist()]))
+            touch = np.unique(np.concatenate([pcs[ptr[p]:ptr[p + 1]] for p in pts.tolist()]))
+            ring = touch[is_c[touch] & ~area[touch]]
+            rec["cubes_taken"] += int(len(ring))
+            area[ring] = True
+        rec["cubes_kept"] = int(len(cubes) - area[cubes].sum())
+        # what a later round may never take: the cubes that stay and the band cells on their square faces
+        never = is_c & ~area
+        ni = len(m["neighbour"])
+        o, nb = m["owner"][:ni], m["neighbour"]
+        sq = np.flatnonzero((m["size"][:ni] >= 4) & (never[o] ^ never[nb]))
+        on = np.unique(np.r_[o[sq], nb[sq]])
+        never[on[~is_c[on] & ~is_col[on]]] = True
+    else:
+        never = np.zeros(m["n_cells"], bool)
+        area |= picked & (kind != PRISM)
+    return {"wall_faces": WA, "columns": C, "area": area, "col_cells": col_cells, "kept": rec, "never": never}
 
 
 def CM_volumes(m: dict):
@@ -1848,6 +1933,29 @@ def _keyv(v) -> tuple:
     return tuple(sorted(int(x) for x in v))
 
 
+def _round_spots(m: dict, kind: np.ndarray, area: np.ndarray, cc: np.ndarray, mm: dict, v1: np.ndarray,
+                 faces: np.ndarray) -> np.ndarray:
+    """bool per cell of `m`: the kept cells (not layer cells, not in `area`: the caller puts the cubes there too, and
+    the cells on their square faces)
+    within SPOT_REACH of the new cells' own edge of each face in `faces` (faces of the stitched mesh `mm`, `v1` its
+    cell volumes)."""
+    out = np.zeros(int(m["n_cells"]), bool)
+    if not len(faces):
+        return out
+    from scipy.spatial import cKDTree
+    ni = len(mm["neighbour"])
+    free = np.flatnonzero(~area & (kind != PRISM))
+    if not len(free):
+        return out
+    tree = cKDTree(cc[free])
+    for f in np.asarray(faces, np.int64).tolist():
+        x = mm["points"][_face(mm, f)].mean(axis=0)
+        cs = [int(mm["owner"][f])] + ([int(mm["neighbour"][f])] if f < ni else [])
+        h = 2.0 * float(np.cbrt(max(abs(float(v1[c])) for c in cs)))       # a tetrahedron's edge from its volume
+        out[free[tree.query_ball_point(x, SPOT_REACH * h)]] = True
+    return out
+
+
 def rework_layers(case_dir, where: dict, args: dict, *, wall_points_mm: np.ndarray | None = None,
                   reach_mm: float | None = None, limit_deg: float = 65.0, threads: int = 1) -> dict:
     """The layers redone in the area: args n (count), first_mm, growth (each defaults to what the area's stacks
@@ -1893,92 +2001,125 @@ def rework_layers(case_dir, where: dict, args: dict, *, wall_points_mm: np.ndarr
         H = ladder(n, first, growth)
         rec["layers"] = {"had": have, "asked": {"n": n, "first_mm": first, "growth": round(growth, 4),
                                                 "total_mm": round(float(H[-1]), 6)}}
-        la = layer_area(m, kind, patches, picked, float(H[-1]), cc=cc, C=probe["columns"])
-        area, reg = regular_area(m, la["area"], (kind == PRISM) & ~np.isin(np.arange(m["n_cells"]), la["col_cells"]),
-                                 patches)
-        if reg.get("pinched_left"):
-            rec["why"] = "the area touches itself at points no cell round them could take out"
-            return rec
-        if not np.all(area[la["col_cells"]]):
-            rec["why"] = "making the area regular would cut a stack halfway"
-            return rec
-        rec["area"] = {"cells_picked": int(picked.sum()), "wall_faces": int(len(la["wall_faces"])),
-                       "layer_cells_redone": int(len(la["col_cells"])), "cells_redone": int(area.sum()),
-                       "regular": reg}
-        no0 = BM.face_non_ortho(m, P, cc)
-        touch = _faces_of(m, area)
-        rec["before"] = {"cells": int(m["n_cells"]), "area_worst_non_ortho": round(float(no0[touch].max()), 3),
-                         "worst_non_ortho": round(float(no0.max()), 3)}
-        lo, hi = cc[area].min(axis=0) * 1000.0, cc[area].max(axis=0) * 1000.0
-        rec["area"]["box_mm"] = [round(float(x), 3) for x in (*lo, *hi)]
-        aim = min(float(limit_deg), max(float(rec["before"]["area_worst_non_ortho"]), TET_FLOOR_DEG))
-        rec["aim_non_ortho"] = round(aim, 3)
-        inner = cc[area] * 1000.0
-        inner_size = edge_size(m, np.flatnonzero(area)) * 1000.0
+        # the band above the stacks first, every cube kept; more room in turn while the area would come out worse
         best = None
-        scale = 1.0
-        for _try in range(LOWER_TRIES + 1):
-            NC = new_columns(m, la, area, n, first, growth, scale)
-            Pn = NC["points_mm"] / 1000.0
-            P_ext = np.vstack([P, Pn])
-            lay_cells, tops = column_cells(NC)
-            lay_cells = _orient_cells(P_ext, lay_cells)
-            T_fill = fill_surface(m, area, patches, la, NC, lay_cells, tops, P_ext)
-            for growth_f, algo in FILL_TRIES:
-                t1 = time.monotonic()
-                try:
-                    size_at = graded_size(T_fill, P_ext, None, inner, inner_size, growth=growth_f)
-                    F = fill(P_ext, T_fill, size_at, optimise=True, threads=threads, algorithm=algo)
-                    Pf = np.vstack([Pn, np.asarray(F["points_mm"], float).reshape(-1, 3) / 1000.0])
-                    # the fill numbered its new points after P_ext: they follow the new column points
-                    tet_cells = _orient_cells(np.vstack([P, Pf]), [[t[[1, 2, 3]], t[[0, 3, 2]], t[[0, 1, 3]],
-                                                                    t[[0, 2, 1]]] for t in F["tets"]])
-                    M = stitch_cells(m, patches, area, Pf, lay_cells + tet_cells)
-                except Exception as exc:  # noqa: BLE001 - the next fill is tried; a stack too tall is lowered
-                    rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f,
-                                                        "algorithm": algo,
-                                                        "why": f"{type(exc).__name__}: {exc}"[:200]})
-                    continue
-                mm = {"points": M["points"], "verts": M["verts"], "start": M["start"], "size": M["size"],
-                      "owner": M["owner"], "neighbour": M["neighbour"][:M["n_internal"]], "n_cells": M["n_cells"]}
-                new_cells = np.zeros(mm["n_cells"], bool)
-                new_cells[M["kept_cells"]:] = True
-                v1, c1, ring = _after(vol, cc, int(M["kept_cells"]), np.flatnonzero(~area), mm, new_cells)
-                if np.any(v1[ring] <= 0):
-                    rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f,
-                                                        "algorithm": algo, "why": "a new cell turned inside out"})
-                    continue
-                # the fill's own inner points moved where a face is past the aim (the kept cells and every new
-                # layer point pinned: the layers are as built)
-                k3 = np.full(mm["n_cells"], HEX, np.int64)
-                k3[M["kept_cells"] + len(lay_cells):] = TET
-                k3[M["kept_cells"]:M["kept_cells"] + len(lay_cells)] = PRISM
-                fnew = _faces_of(mm, new_cells)
-                only3 = np.zeros(len(mm["neighbour"]), bool)
-                only3[fnew] = True
-                over = int((BM.non_ortho_faces(mm, mm["points"], c1, fnew) > aim).sum())
-                if 0 < over <= MEND_FACES_MAX:
-                    X3, r3 = BM.mend_points(mm, aim, kind=k3, faces=only3, local=True)
-                    if r3.get("changed"):
-                        M["points"] = mm["points"] = X3
-                        v1, c1, ring = _after(vol, cc, int(M["kept_cells"]), np.flatnonzero(~area), mm, new_cells)
-                w = float(BM.non_ortho_faces(mm, mm["points"], c1, fnew).max())
-                rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f, "algorithm": algo,
-                                                    "area_worst_non_ortho": round(w, 3),
-                                                    "seconds": round(time.monotonic() - t1, 2)})
-                if best is None or w < best[0]:
-                    best = (w, M, mm, NC, len(lay_cells), v1, c1)
-                ws = [t["area_worst_non_ortho"] for t in rec["tries"] if "area_worst_non_ortho" in t]
-                if w <= aim or (len(rec["tries"]) >= ENOUGH_TRIES and best[0] <= float(limit_deg)) or _stale(ws):
+        for room in ROOMS:
+            la = layer_area(m, kind, patches, picked, float(H[-1]), cc=cc, C=probe["columns"], room=room)
+            grown = np.zeros(m["n_cells"], bool)
+            for _spot_round in range(SPOT_ROUNDS + 1):
+                area, reg = regular_area(m, la["area"] | grown,
+                                         (kind == PRISM) & ~np.isin(np.arange(m["n_cells"]), la["col_cells"]), patches)
+                if reg.get("pinched_left"):
+                    rec["why"] = "the area touches itself at points no cell round them could take out"
                     break
-            if best is not None:
+                if not np.all(area[la["col_cells"]]):
+                    rec["why"] = "making the area regular would cut a stack halfway"
+                    break
+                rec["area"] = {"cells_picked": int(picked.sum()), "wall_faces": int(len(la["wall_faces"])),
+                               "layer_cells_redone": int(len(la["col_cells"])), "cells_redone": int(area.sum()),
+                               "regular": reg, **la["kept"], "room": room, "spot_cells": int(grown.sum())}
+                no0 = BM.face_non_ortho(m, P, cc)
+                touch = _faces_of(m, area)
+                rec["before"] = {"cells": int(m["n_cells"]), "area_worst_non_ortho": round(float(no0[touch].max()), 3),
+                                 "worst_non_ortho": round(float(no0.max()), 3)}
+                lo, hi = cc[area].min(axis=0) * 1000.0, cc[area].max(axis=0) * 1000.0
+                rec["area"]["box_mm"] = [round(float(x), 3) for x in (*lo, *hi)]
+                aim = min(float(limit_deg), max(float(rec["before"]["area_worst_non_ortho"]), TET_FLOOR_DEG))
+                rec["aim_non_ortho"] = round(aim, 3)
+                inner = cc[area] * 1000.0
+                inner_size = edge_size(m, np.flatnonzero(area)) * 1000.0
+                scale = 1.0
+                got = False
+                abest = None
+                t_from = len(rec.get("tries", []))
+                for _try in range(LOWER_TRIES + 1):
+                    NC = new_columns(m, la, area, n, first, growth, scale)
+                    Pn = NC["points_mm"] / 1000.0
+                    P_ext = np.vstack([P, Pn])
+                    lay_cells, tops = column_cells(NC)
+                    lay_cells = _orient_cells(P_ext, lay_cells)
+                    T_fill = fill_surface(m, area, patches, la, NC, lay_cells, tops, P_ext)
+                    for growth_f, algo in FILL_TRIES:
+                        t1 = time.monotonic()
+                        try:
+                            size_at = graded_size(T_fill, P_ext, None, inner, inner_size, growth=growth_f)
+                            F = fill(P_ext, T_fill, size_at, optimise=True, threads=threads, algorithm=algo)
+                            Pf = np.vstack([Pn, np.asarray(F["points_mm"], float).reshape(-1, 3) / 1000.0])
+                            # the fill numbered its new points after P_ext: they follow the new column points
+                            tet_cells = _orient_cells(np.vstack([P, Pf]), [[t[[1, 2, 3]], t[[0, 3, 2]], t[[0, 1, 3]],
+                                                                            t[[0, 2, 1]]] for t in F["tets"]])
+                            M = stitch_cells(m, patches, area, Pf, lay_cells + tet_cells)
+                        except Exception as exc:  # noqa: BLE001 - the next fill is tried; a stack too tall is lowered
+                            rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f,
+                                                                "algorithm": algo,
+                                                                "why": f"{type(exc).__name__}: {exc}"[:200]})
+                            continue
+                        mm = {"points": M["points"], "verts": M["verts"], "start": M["start"], "size": M["size"],
+                              "owner": M["owner"], "neighbour": M["neighbour"][:M["n_internal"]], "n_cells": M["n_cells"]}
+                        new_cells = np.zeros(mm["n_cells"], bool)
+                        new_cells[M["kept_cells"]:] = True
+                        v1, c1, ring = _after(vol, cc, int(M["kept_cells"]), np.flatnonzero(~area), mm, new_cells)
+                        if np.any(v1[ring] <= 0):
+                            rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f,
+                                                                "algorithm": algo, "why": "a new cell turned inside out"})
+                            continue
+                        # the fill's own inner points moved where a face is past the aim (the kept cells and every new
+                        # layer point pinned: the layers are as built)
+                        k3 = np.full(mm["n_cells"], HEX, np.int64)
+                        k3[M["kept_cells"] + len(lay_cells):] = TET
+                        k3[M["kept_cells"]:M["kept_cells"] + len(lay_cells)] = PRISM
+                        fnew = _faces_of(mm, new_cells)
+                        only3 = np.zeros(len(mm["neighbour"]), bool)
+                        only3[fnew] = True
+                        over = int((BM.non_ortho_faces(mm, mm["points"], c1, fnew) > aim).sum())
+                        if 0 < over <= MEND_FACES_MAX:
+                            X3, r3 = BM.mend_points(mm, aim, kind=k3, faces=only3, local=True)
+                            if r3.get("changed"):
+                                M["points"] = mm["points"] = X3
+                                v1, c1, ring = _after(vol, cc, int(M["kept_cells"]), np.flatnonzero(~area), mm, new_cells)
+                        w = float(BM.non_ortho_faces(mm, mm["points"], c1, fnew).max())
+                        rec.setdefault("tries", []).append({"scale": round(scale, 3), "growth": growth_f, "algorithm": algo,
+                                                            "area_worst_non_ortho": round(w, 3),
+                                                            "seconds": round(time.monotonic() - t1, 2)})
+                        got = True
+                        if abest is None or w < abest[0]:
+                            abest = (w, mm, v1, fnew, c1)
+                        if best is None or w < best[0]:
+                            best = (w, M, mm, NC, len(lay_cells), v1, c1, area, dict(rec["area"]), dict(rec["before"]),
+                                    aim)
+                        mine = rec["tries"][t_from:]
+                        ws = [t["area_worst_non_ortho"] for t in mine if "area_worst_non_ortho" in t]
+                        if w <= aim or (len(mine) >= ENOUGH_TRIES and min(ws) <= float(limit_deg)) or _stale(ws):
+                            break
+                    if got:
+                        break
+                    scale *= LOWER_FACTOR
+                # the spots aim at the area's own worst before, not just the limit (lab Ahmed R2: 58.0 -> 62.7 degrees
+                # with the band alone, inside the limit, where the old wide area gave 57.3)
+                bar = float(rec["before"]["area_worst_non_ortho"])
+                if abest is None or abest[0] <= bar + 1e-9:
+                    break
+                # the faces past the bar: the kept cells round each (not the layers) join the area, filled again
+                _w, amm, av1, afnew, ac1 = abest
+                bad = afnew[BM.non_ortho_faces(amm, amm["points"], ac1, afnew) > bar]
+                more = _round_spots(m, kind, area | grown | la["never"], cc, amm, av1, bad)   # never a cube
+                rec.setdefault("spots", []).append({"room": room, "faces": int(len(bad)),
+                                                     "cells_taken": int(more.sum())})
+                if not more.any():
+                    break
+                grown |= more
+            # the band alone is enough when the area comes out no worse than it was (or within the limit); else more
+            # room, and the best of all is kept
+            if best is not None and best[0] <= max(float(limit_deg), float(best[9]["area_worst_non_ortho"])) + 1e-9:
                 break
-            scale *= LOWER_FACTOR
         if best is None:
-            rec["why"] = "the new layers could not be built in the room the area gives: " + "; ".join(
-                t.get("why", "") for t in rec.get("tries", []))
+            if rec.get("tries") or not rec.get("why"):
+                rec["why"] = "the new layers could not be built in the room the area gives: " + "; ".join(
+                    t.get("why", "") for t in rec.get("tries", []))
             return rec
-        w, M, mm, NC, n_lay, v1, c1 = best
+        rec.pop("why", None)
+        w, M, mm, NC, n_lay, v1, c1, area, rec["area"], rec["before"], aim = best
+        rec["aim_non_ortho"] = round(aim, 3)
         new_cells = np.zeros(mm["n_cells"], bool)
         new_cells[M["kept_cells"]:] = True
         fnew = _faces_of(mm, new_cells)
@@ -2379,8 +2520,8 @@ def run_reworks(workspace, *, bashrc: str) -> dict:
     # this build's own clock (the copied case carried the base build's)
     (ws / R.TIMING_FILE).write_text(json.dumps({
         "rework_s": {str(r["id"]): (r.get("record") or {}).get("seconds") for r in rows},
-        "total_s": round(time.monotonic() - t0, 1)}))
+        "total_s": round(time.monotonic() - t0, 2)}))                    # to the rows' own 0.01 s
     out = describe_native_result(returncode=0, args=[R.MODULE], stage="bodyfit",
                                  output="\n".join(r["note"] for r in rows))
-    out.update(quality=q, bodyfit=record, timing={"total_s": round(time.monotonic() - t0, 1)})
+    out.update(quality=q, bodyfit=record, timing={"total_s": round(time.monotonic() - t0, 2)})
     return out
