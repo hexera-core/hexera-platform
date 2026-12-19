@@ -30,6 +30,11 @@ export let SEED = null;
 /** The demo part's conversation id and the page's switch. */
 export const MOCK_SESSION = "mock-wing";
 export const MOCK_FILE = "wing_v3.step";
+/** A file's display name, as the server titles a project ("wing_v3.step" -> "Wing v3"). */
+const MOCK_TITLE = (file) => {
+  const base = String(file || "").replace(/\.[a-z0-9_]+$/i, "").replace(/[_-]+/g, " ").trim();
+  return base ? base.charAt(0).toUpperCase() + base.slice(1) : "Untitled project";
+};
 export function mockOn() {
   try { return new URLSearchParams(globalThis.location.search).get("mock") === "1"; } catch { return false; }
 }
@@ -426,7 +431,37 @@ export function install({ seed = null, now = Date.now() } = {}) {
       { role: "assistant", content: "The study is running: a map of 8, then more near the best. #14 is the best so far.",
         ...clone(useSeed.history_message) },
     ] };
+  /* THE PROJECTS (GET /api/v1/projects, application/projects.py): the demo part is one project, its builds its runs;
+     a test can add more rows as window.__WS_PROJECTS__ (read at each request). A rename is kept on the part. */
+  const RUN_MARK = { passed: ["ok", "Ready"], notes: ["warn", "Ready"], not_delivered: ["bad", "Failed"],
+                     building: ["live", "Running"], stopped: ["", "Cancelled"] };
+  const runOf = (b) => {
+    const [tone, words] = RUN_MARK[b.status] || ["", STATUS_WORDS[b.status] || b.status];
+    return { id: b.job_id, status: b.status === "building" ? "running" : b.status === "not_delivered" ? "failed" : "succeeded",
+             tone, status_words: words, verdict: STATUS_WORDS[b.status] || words, kind_words: "CFD external",
+             created_at: b.started_at, ended_at: b.ended_at || null, build_number: b.number, is_rerun: false };
+  };
+  const titleOf = () => part.name || MOCK_TITLE(part.file);
+  const projectOf = () => {
+    const runs = part.builds.slice().sort((a, b) => b.number - a.number).map(runOf);
+    return { id: sid, session_id: sid, title: titleOf(), name: part.name || null, file: part.file,
+             created_at: runs.length ? runs[runs.length - 1].created_at : null,
+             updated_at: runs.length ? runs[0].created_at : null, status: runs[0] ? runs[0].status : null,
+             tone: runs[0] ? runs[0].tone : "", status_words: runs[0] ? runs[0].status_words : "No run yet",
+             verdict: runs[0] ? runs[0].verdict : "No run yet", kind_words: "CFD external",
+             latest_run_id: runs[0] ? runs[0].id : null, run_count: runs.length, runs };
+  };
+  const nameOf = () => ({ id: sid, session_id: sid, title: titleOf(), name: part.name || null, file: part.file });
   const routes = [
+    [/^\/api\/v1\/projects$/, () => json({ items: [projectOf(), ...clone(globalThis.__WS_PROJECTS__ || [])], more: false })],
+    [new RegExp(`^/api/v1/projects/${sid}$`), (m, u, o) => {
+      if (o && String(o.method || "").toUpperCase() === "PATCH") {
+        let body = {};
+        try { body = JSON.parse(o.body || "{}"); } catch { body = {}; }
+        part.name = String(body.name || "").replace(/\s+/g, " ").trim().slice(0, 120) || null;
+        part.renames = (part.renames || []).concat([part.name]);
+      }
+      return json(nameOf()); }],
     [/^\/api\/v1\/parts\/[^/]+\/builds\/(\d+)\/grid-surface$/, (m) => { const b = byN(m[1]); return b ? json(surfaceFor(b, true)) : missing(); }],
     [/^\/api\/v1\/parts\/[^/]+\/builds\/(\d+)\/surface$/, (m) => { const b = byN(m[1]); return b ? json(surfaceFor(b, false)) : missing(); }],
     [/^\/api\/v1\/parts\/[^/]+\/builds\/(\d+)\/outputs$/, (m) => { const b = byN(m[1]); return b ? json({ outputs: outputsOf(b, useSeed) }) : missing(); }],
