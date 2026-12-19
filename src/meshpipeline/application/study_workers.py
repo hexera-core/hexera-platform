@@ -399,7 +399,11 @@ def as_worker_record(here: Path, brief: Mapping[str, Any], purpose: str = "fea",
     s = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     keep = {"purpose": purpose, "engine": CAT.default_engine(str(s.get("purpose") or purpose))}
     keep.update({k: s[k] for k in ("purpose", "engine", "scene_from", "unit", "named", "groups") if k in s})
-    commands = [dict(c) for c in brief.get("commands") or [] if isinstance(c, Mapping) and c.get("op") != "engine"]
+    from meshpipeline.application import build_commands as BC
+    read, bad = BC.as_commands(brief.get("commands") or [])
+    if bad:
+        logger.warning("study worker: brief commands not read, left out: %s", json.dumps(bad, default=str)[:400])
+    commands = [c for c in read if c.get("op") != "engine"]
     builds: dict[str, Any] = {}
     next_build = 1
     if base is not None:

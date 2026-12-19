@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from meshpipeline.application import build_commands as BC
 from meshpipeline.application import study_lead as LEAD
 from meshpipeline.engineer import ws_registry as REG
 
@@ -36,7 +37,7 @@ _STUDY = {"type": "string", "description": "the study's id; left out, this part'
 
 
 _POINT = {"type": "object", "properties": {
-    "commands": {"type": "array", "items": {"type": "object"}},
+    "commands": {"type": "array", "items": BC.ITEM},
     "mode": {"type": "string", "enum": list(LEAD.MODES)}, "parent": {"type": "integer"},
     "report": {"type": "array", "items": {"type": "string"}}, "note": {"type": "string"}}, "required": ["commands"]}
 

@@ -15,6 +15,7 @@ import logging
 import threading
 from typing import Any
 
+from meshpipeline.application import build_commands as BC
 from meshpipeline.application import gci as G
 from meshpipeline.application import version_service as VS
 from meshpipeline.engineer import ws_registry as R
@@ -59,7 +60,7 @@ PROPOSE_FAMILY = _tool(
     "words. When the builds are done you are woken with the real counts, each level's bad spots and its fix.",
     {"base_build": {"type": "integer", "description": "only when a delivered build is to be one of the three"},
      "ratio": {"type": "number", "description": "refinement ratio per direction, e.g. 1.3"},
-     "commands": {"type": "array", "items": {"type": "object"},
+     "commands": {"type": "array", "items": BC.ITEM,
                   "description": "the full commands of the base_as member: on a fresh part your plan's own, with its "
                                  "size; with base_build, that build's, as look_build shows them"},
      "cells": {"type": "integer", "description": "on a fresh part: about how many cells the base_as member will have"},
