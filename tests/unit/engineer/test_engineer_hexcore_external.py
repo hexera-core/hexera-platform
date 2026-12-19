@@ -1,4 +1,4 @@
-# Responsibility: The hex core's external-flow settings the engineer can command: the far-field box (each side, in mm or body lengths, the far cells, its own inlet and outlet), the ground under the body, the y+ first layer, several refinement regions (box, sphere, cylinder) measured in the air, layer growth per face group, and the sharp-edge / thin-edge refinement switched off.
+# Responsibility: The hex core's external-flow settings the engineer can command: the far-field box (each side, in mm or body lengths, the far cells, its own inlet and outlet), the ground under the body, the y+ first layer, several refinement regions (box, sphere, cylinder, cone) measured in the air, layer growth per face group, and the sharp-edge / thin-edge refinement switched off.
 # Boundaries: the real hex core planner on a staged synthetic wing (no meshing); pure mapping and drawing elsewhere.
 # Collaborates with: meshpipeline.engineer.routes.hexcore, meshpipeline.engines.bodyfit (driver, hexcore, hexcore_block, edge_sizing), meshpipeline.engineer.mesh_facts.
 from __future__ import annotations
@@ -169,3 +169,53 @@ def test_a_group_growing_gentler_than_the_stack_keeps_its_own_first_layer_and_gr
     assert np.allclose(dz[1:] / dz[:-1], 1.1, atol=2e-3)
     thin = PL.respaced(H[None, :], np.array([0.25]))[0]                   # a thinner first layer still as before
     assert abs(np.diff(thin)[0] - 0.025) < 1e-9 and thin[-1] <= H[-1] + 1e-9
+
+
+def test_a_cone_region_refines_the_cubes_and_the_tetrahedra_inside_it():
+    """A cone round a nose or a jet: the command check takes [x1, y1, z1, x2, y2, z2, r1, r2]; the hex core makes it a
+    region (snappyHexMesh's searchableCone for the cubes, cylinder slices for the tetrahedra); its volume, its words,
+    how deep a point is in it and which cells it holds are the cone's."""
+    from meshpipeline.engineer.controls import _region_problem
+    from meshpipeline.engineer.mesh_facts import MeshFacts
+    from meshpipeline.engineer.routes.hexcore import _depth_inside, cone_volume, region_cells
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    from meshpipeline.engines.bodyfit import hexcore_block as HB
+
+    assert _region_problem({"cone": [0, 0, 0, 100, 0, 0, 20, 0]}) == ""
+    assert "a cone is" in _region_problem({"cone": [0, 0, 0, 100, 0, 0, 0, 0]})
+    assert "a cone is" in _region_problem({"cone": [5, 5, 5, 5, 5, 5, 2, 1]})
+    assert "a cone is" in _region_problem({"cone": [0, 0, 0, 100, 0, 0, 20]})
+    applied: list = []
+    scene = {"parts": [{"id": "P1"}], "faces": [{"id": "F1", "parts": ["P1"]}], "edges": []}
+    plan = HC.plan_overrides({"wall_m": 0.002, "far_m": 0.128, "min_m": 1e-4, "layers": 0, "first_m": 0.0},
+                             [{"id": "C1", "op": "size", "size_mm": 8.0,
+                               "where": [{"cone": [0, 0, 0, 200, 0, 0, 30, 5]}]}], scene, applied)
+    assert [list(r)[0] for r in plan["regions"]] == ["cone"] and applied[0]["done"]
+    assert "the cone from 30 mm radius" in applied[0]["note"] and "to 5 mm" in applied[0]["note"]
+    assert plan["regions"][0]["cone"] == pytest.approx([0, 0, 0, 0.2, 0, 0, 0.03, 0.005])
+    # pi L (r1^2 + r1 r2 + r2^2) / 3
+    assert cone_volume([0, 0, 0, 200, 0, 0, 30, 5]) == pytest.approx(3.141592653589793 * 200 * 1075 / 3)
+    assert cone_volume([0, 0, 0, 10, 0, 0, 2, 2]) == pytest.approx(3.141592653589793 * 4 * 10)
+    assert abs(region_cells(plan["regions"]) - cone_volume([0, 0, 0, 0.2, 0, 0, 0.03, 0.005]) / 0.008 ** 3) <= 1
+    spec = {**plan, "domain_min": [-1, -1, -1], "domain_max": [2, 1, 1], "growth_rate": 0.3}
+    core = HX.plan_core(spec)
+    assert core["region_levels"] == [4]
+    text = HB.castellate_dict(spec, core)
+    assert ("type searchableCone; point1 (0 0 0); radius1 0.03; innerRadius1 0; point2 (0.2 0 0); radius2 0.005; "
+            "innerRadius2 0;") in text and "engineer_region_0 { mode inside; levels ((1e15 4)); }" in text
+    # depth inside (mm): on the axis at the middle the radius is 17.5; half way out it is 8.75 radially, less along
+    # the slanted side's normal
+    C = np.array([[100.0, 0, 0], [100.0, 8.75, 0], [100.0, 30.0, 0], [-1.0, 0, 0]])
+    d = _depth_inside({"cone": [0, 0, 0, 200, 0, 0, 30, 5]}, C)
+    assert d[0] == pytest.approx(17.5 * 200 / np.hypot(200, 25)) and 0 < d[1] < 8.75 and d[2] < 0 and d[3] < 0
+    mf = MeshFacts.__new__(MeshFacts)
+    inside = mf._inside({"cone": [0, 0, 0, 200, 0, 0, 30, 5]}, np.array([[10, 25, 0], [190, 25, 0], [100, 0, 0.]]))
+    assert inside.tolist() == [True, False, True]
+    gmsh = pytest.importorskip("gmsh")
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import CONE_SLICES, region_fields
+    gmsh.initialize()
+    try:
+        ids = region_fields(gmsh.model.mesh.field, spec, 128.0)
+        assert len(ids) == CONE_SLICES and {gmsh.model.mesh.field.getType(i) for i in ids} == {"Cylinder"}
+    finally:
+        gmsh.finalize()

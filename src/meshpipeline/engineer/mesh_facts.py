@@ -60,6 +60,16 @@ class MeshFacts:
         return _stats(H[self._inside(ref, C)]) if len(C) else {"count": 0}
 
     def _inside(self, ref: dict[str, Any], C: np.ndarray) -> np.ndarray:
+        if "cone" in ref:
+            c = np.asarray([float(v) for v in ref["cone"]])
+            a, b, r1, r2 = c[:3], c[3:6], c[6], c[7]
+            ax = b - a
+            t = ((C - a) @ ax) / max(float(ax @ ax), 1e-30)
+            r = r1 + (r2 - r1) * np.clip(t, 0.0, 1.0)
+            inside = (t >= 0) & (t <= 1) & (np.linalg.norm(C - a - np.outer(t, ax), axis=1) <= r)
+            if not inside.any():
+                inside[np.argsort(np.linalg.norm(C - (a + b) / 2, axis=1))[:8]] = True
+            return inside
         if "cylinder" in ref:
             c = np.asarray([float(v) for v in ref["cylinder"]])
             a, b, r = c[:3], c[3:6], c[6]

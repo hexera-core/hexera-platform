@@ -3296,9 +3296,14 @@ def _box_entities(gmsh, ws: Path, pts: np.ndarray, used: np.ndarray) -> dict[str
 FILL_GRADED = True
 
 
+#: a cone region as this many gmsh Cylinder fields along its axis (gmsh has no cone field)
+CONE_SLICES = 8
+
+
 def region_fields(field, spec: dict, hfar: float) -> list[int]:
     """The engineer's refinement regions as gmsh fields (mm): a Box, a Ball or a Cylinder holding its size inside and
-    the far size outside, so the tetrahedra between the layers and the cubes keep it too."""
+    the far size outside, so the tetrahedra between the layers and the cubes keep it too. A cone is CONE_SLICES
+    Cylinders along its axis, each as wide as its slice's wider end (it covers the cone, a little more at its side)."""
     out = []
     for r in spec.get("regions") or []:
         size = float(r.get("m") or 0.0) * MM
@@ -3325,6 +3330,22 @@ def region_fields(field, spec: dict, hfar: float) -> list[int]:
                 for key, val in zip(("XCenter", "YCenter", "ZCenter", "XAxis", "YAxis", "ZAxis", "Radius"),
                                     [*mid, *half, c[6]], strict=True):
                     field.setNumber(f, key, val)
+            elif r.get("cone"):
+                c = [float(x) * MM for x in r["cone"]]
+                for k in range(CONE_SLICES):
+                    s0, s1 = k / CONE_SLICES, (k + 1) / CONE_SLICES
+                    p0 = [c[i] + (c[i + 3] - c[i]) * s0 for i in range(3)]
+                    p1 = [c[i] + (c[i + 3] - c[i]) * s1 for i in range(3)]
+                    rad = max(c[6] + (c[7] - c[6]) * s0, c[6] + (c[7] - c[6]) * s1)
+                    f = field.add("Cylinder")
+                    for key, val in zip(("XCenter", "YCenter", "ZCenter", "XAxis", "YAxis", "ZAxis", "Radius"),
+                                        [*((p0[i] + p1[i]) / 2 for i in range(3)),
+                                         *((p1[i] - p0[i]) / 2 for i in range(3)), rad], strict=True):
+                        field.setNumber(f, key, val)
+                    field.setNumber(f, "VIn", size)
+                    field.setNumber(f, "VOut", hfar)
+                    out.append(f)
+                continue
             else:
                 continue
             field.setNumber(f, "VIn", size)

@@ -317,7 +317,7 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
                 plan["min_m"] = min(float(plan.get("min_m") or size * m), size * m)
                 done(f"wall cells {size:g} mm on the whole body")
             elif place == "region":
-                # REFINEMENT REGIONS: each box, sphere, cylinder or point-with-radius its own region (cubes at the
+                # REFINEMENT REGIONS: each box, sphere, cylinder, cone or point-with-radius its own region (cubes at the
                 # level that fits the size, the tetrahedra round them held to it); the planner's wake box stays
                 said = []
                 for r in (x for x in c["where"] if isinstance(x, dict)):
@@ -330,8 +330,8 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
                     done(f"cells of {size:g} mm in " + "; ".join(said) + " (the cubes there at the level that fits, "
                          "the tetrahedra round them held to it)")
                 else:
-                    done("no region the hex core can refine was given (a box, sphere, cylinder or point with a "
-                         "radius)", ok=False)
+                    done("no region the hex core can refine was given (a box, sphere, cylinder, cone or point "
+                         "with a radius)", ok=False)
             else:
                 # VER-mark7's face sizing (bodyfit/mark_sizing): the faces get the size, growing back to the wall's
                 # cells at the wall stage's own rate; the cubes follow the finer wall (hexcore_block.fine_classes).
@@ -571,8 +571,8 @@ def _with_ground(state: dict[str, Any], c: dict[str, Any] | None, dom: dict[str,
 
 
 def _region_m(r: dict[str, Any]) -> dict[str, Any] | None:
-    """A region in metres, as the hex core's regions take it: box, sphere (a point with a radius is a sphere), or
-    cylinder."""
+    """A region in metres, as the hex core's regions take it: box, sphere (a point with a radius is a sphere),
+    cylinder or cone."""
     m = 1e-3
     try:
         if r.get("box"):
@@ -583,6 +583,8 @@ def _region_m(r: dict[str, Any]) -> dict[str, Any] | None:
             return {"sphere": [float(v) * m for v in r["point"]] + [float(r["radius_mm"]) * m]}
         if r.get("cylinder"):
             return {"cylinder": [float(v) * m for v in r["cylinder"]]}
+        if r.get("cone"):
+            return {"cone": [float(v) * m for v in r["cone"]]}
     except (TypeError, ValueError):
         return None
     return None
@@ -590,6 +592,14 @@ def _region_m(r: dict[str, Any]) -> dict[str, Any] | None:
 
 #: above this many cells planned the engineer is told before the build (the CFD cell ceiling: 20 M without asking)
 CELLS_SAY_ABOVE = 20_000_000
+
+
+def cone_volume(c) -> float:
+    """A cone's (a frustum's) volume from [x1, y1, z1, x2, y2, z2, r1, r2]: pi L (r1^2 + r1 r2 + r2^2) / 3."""
+    import math
+
+    c = [float(v) for v in c]
+    return math.pi * math.dist(c[:3], c[3:6]) * (c[6] ** 2 + c[6] * c[7] + c[7] ** 2) / 3.0
 
 
 def region_cells(regions: list[dict[str, Any]]) -> int:
@@ -610,6 +620,8 @@ def region_cells(regions: list[dict[str, Any]]) -> int:
         elif r.get("cylinder"):
             c = [float(v) for v in r["cylinder"]]
             vol = math.pi * c[6] ** 2 * math.dist(c[:3], c[3:6])
+        elif r.get("cone"):
+            vol = cone_volume(r["cone"])
         else:
             continue
         n += vol / h ** 3
@@ -660,6 +672,8 @@ def region_cubes(plan: dict[str, Any]) -> int:
         elif r.get("cylinder"):
             c = [float(v) for v in r["cylinder"]]
             vol = math.pi * c[6] ** 2 * math.dist(c[:3], c[3:6])
+        elif r.get("cone"):
+            vol = cone_volume(r["cone"])
         else:
             continue
         n += vol / h ** 3
@@ -858,6 +872,10 @@ def _region_words(r: dict[str, Any]) -> str:
         return f"the sphere of {float(r['sphere'][3]):g} mm round ({', '.join(f'{float(v):g}' for v in r['sphere'][:3])})"
     if r.get("point"):
         return f"{float(r['radius_mm']):g} mm round ({', '.join(f'{float(v):g}' for v in r['point'])})"
+    if r.get("cone"):
+        c = [float(v) for v in r["cone"]]
+        return (f"the cone from {c[6]:g} mm radius at ({', '.join(f'{v:g}' for v in c[:3])}) to {c[7]:g} mm at "
+                f"({', '.join(f'{v:g}' for v in c[3:6])})")
     return f"the cylinder of {float(r['cylinder'][6]):g} mm radius"
 
 
@@ -1399,6 +1417,16 @@ def _depth_inside(ref: dict[str, Any], C) -> Any:
     if "sphere" in ref:
         x, y, z, r = (float(v) for v in ref["sphere"])
         return r - np.linalg.norm(C - np.array([x, y, z]), axis=1)
+    if "cone" in ref:
+        c = np.asarray([float(v) for v in ref["cone"]])
+        a, b, r1, r2 = c[:3], c[3:6], c[6], c[7]
+        ax = b - a
+        L = float(np.linalg.norm(ax)) or 1e-30
+        t = ((C - a) @ ax) / L
+        radial = np.linalg.norm(C - a - np.outer(t / L, ax), axis=1)
+        r = r1 + (r2 - r1) * np.clip(t / L, 0.0, 1.0)
+        # to the slanted side: the radial gap times the cosine of the half angle
+        return np.minimum(np.minimum(t, L - t), (r - radial) * L / float(np.hypot(L, r2 - r1)))
     c = np.asarray([float(v) for v in ref["cylinder"]])
     a, b, r = c[:3], c[3:6], c[6]
     ax = b - a
@@ -1453,7 +1481,7 @@ def _air_cells(ws: Path, plan: dict[str, Any]):
     probe = MeshFacts.__new__(MeshFacts)
     rows = []
     for r in plan.get("regions") or []:
-        ref = {k: [float(v) * m for v in r[k]] for k in ("box", "sphere", "cylinder") if r.get(k)}
+        ref = {k: [float(v) * m for v in r[k]] for k in ("box", "sphere", "cylinder", "cone") if r.get(k)}
         inside = Hc[probe._inside(ref, C)]
         got = _stats(inside)
         asked = float(r["m"]) * m
