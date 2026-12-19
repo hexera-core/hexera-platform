@@ -425,3 +425,65 @@ def test_a_fix_read_back_at_another_level_is_the_same_fix_whatever_its_number_ty
     coarse = {"op": "size", "where": ["F2", "F4"], "size_mm": 3.89019 / 1.29673}
     assert VS._rounded(med) == VS._rounded(coarse)
     assert VS._rounded({"op": "small_features", "merge": True}) != VS._rounded({"op": "small_features", "merge": 1})
+
+
+# ------------------------------------------------------------------ a worker's builds keep their fix and their size
+def _keeper(role="worker", mode="fix"):
+    from types import SimpleNamespace
+
+    from meshpipeline.engineer.session import EngineerSession as E
+    lines = [{"id": "A1", "says": "no more than 8,788 elements", "kind": "asked", "measure": {"what": "element_count"},
+              "at_most": 8788},
+             {"id": "A3", "says": "grading", "kind": "needed", "measure": {"what": "growth", "stat": "max"}},
+             {"id": "floor", "says": "scaled Jacobian at least 0.1", "measure": {"what": "min_quality"},
+              "at_least": 0.1, "kind": "quality", "product_floor": True}]
+    first = {"numbers": {"elements": 11_898}, "health": {"inverted": 0.0}}
+    k = SimpleNamespace(role=role, brief={"mode": mode}, s={"builds": {"b1": first}},
+                        t={"best": "b1", "lines": lines,
+                           "best_scores": {"A1": 0.354, "A3": 0.111, "floor": 0.9727, "product_check": 0.9727}})
+    k._nearer_plan = lambda scores, measured: False
+    k._worker_fix_gains = lambda rec, scores: E._worker_fix_gains(k, rec, scores)
+    return k, lambda rec, scores: E._keep_or_undo(k, "b3", rec, scores, {})
+
+
+@pytest.mark.parametrize(("role", "mode", "cells", "kept"), [
+    ("worker", "fix", 12_562, True),            # the lab block's fine level: its fix is kept
+    ("worker", "as_set", 12_562, False),        # untouched builds: nothing to fix
+    ("lead", "fix", 12_562, False),             # the chat's own rule stays as it was
+    ("worker", "fix", 16_000, False),           # a fix may add at most a quarter more cells
+])
+def test_a_workers_fix_of_its_bad_spots_is_kept_though_its_count_grew(role, mode, cells, kept):
+    """Lab block 19 Dec: the fine level's fix took 38 elements under the floor to 22 and its worst shape 0.003 -> 0.030;
+    its count line (from the brief's ceiling, already missed) grew, so the first try was delivered."""
+    k, keep = _keeper(role, mode)
+    rec = {"numbers": {"elements": cells}, "health": {"inverted": 0.0}}
+    got = keep(rec, {"A1": 0.429, "A3": 0.0, "floor": 0.698, "product_check": 0.698})
+    assert got is kept and (k.t["best"] == "b3") is kept
+
+
+def test_a_workers_fix_that_loses_elsewhere_is_not_kept():
+    k, keep = _keeper()
+    rec = {"numbers": {"elements": 12_562}, "health": {"inverted": 0.0}}
+    assert keep(rec, {"A1": 0.429, "A3": 0.5, "floor": 0.698, "product_check": 0.698}) is False
+    assert keep(rec, {"A1": 0.354, "A3": 0.111, "floor": 0.9727, "product_check": 0.9727}) is False   # no gain
+
+
+def test_a_study_build_says_the_size_it_was_built_at():
+    by_part = SW.facts_of_record({"controls": [{"op": "size", "where": ["P1"], "size_mm": 6.0},
+                                               {"op": "size", "where": ["F9"], "size_mm": 2.0}]}, [])
+    assert by_part["facts"]["base_size_mm"] == 6.0
+    whole = SW.facts_of_record({"controls": [{"op": "size", "where": ["all"], "size_mm": 9.0},
+                                             {"op": "size", "where": ["P1"], "size_mm": 12.0}]}, [])
+    assert whole["facts"]["base_size_mm"] == 9.0, "a whole-part size is the base size"
+    assert "base_size_mm" not in SW.facts_of_record({"controls": [{"op": "size", "where": ["F9"], "size_mm": 2}]},
+                                                    [])["facts"]
+
+
+def test_the_lead_is_told_when_a_rounds_builds_came_out_the_same_mesh():
+    """Plate study 19 Dec: 6, 9 and 12 mm gave one 2,064-cell mesh three times (automatic refinement at half the
+    wall, finer than every size asked)."""
+    def b(n, size, cells=2_064, median=3.013):
+        return {"number": n, "facts": {"base_size_mm": size, "cells": cells, "size_median_mm": median}}
+    got = LEAD.same_mesh_words([b(1, 6.0), b(2, 9.0, 2_065, 3.012), b(3, 12.0, 2_064, 3.012), b(4, 2.0, 9_000, 1.8)])
+    assert len(got) == 1 and "#2, #3" in got[0] and "9, 12 mm" in got[0] and "auto_refinement" in got[0]
+    assert LEAD.same_mesh_words([b(1, 6.0, 411, 5.4), b(2, 9.0, 283, 6.3)]) == []

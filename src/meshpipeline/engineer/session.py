@@ -86,6 +86,8 @@ REPORT_SENDBACKS = 2
 MEDIAN_MOVED = 0.25
 #: the same complaint on the same line with no gain this many times in a row: no more rebuilds, deliver with a note
 STUCK_STOP = 2
+#: how many times the cells of the try it replaces a study worker's fix of its bad spots may have (_worker_fix_gains)
+WORKER_FIX_CELL_ROOM = 1.25
 #: WHOLE-PART REBUILDS THAT DO NOT BEAT THE BEST (live job 0402ab09, 18 Dec: three full rebuilds of a valve housing,
 #: each worse than the first): after this many in a row a build is refused unless it reworks spots on the best build
 #: (rework_region) - Opus still decides; this only stops endless restarts
@@ -1958,12 +1960,37 @@ class EngineerSession:
         healthier = bool(self.t["best"]) and not worse and bool(_health_worse(best_health, rec.get("health") or {})) \
             and not any(v > (self.t["best_scores"] or {}).get(k, 0.0) + 0.02 for k, v in scores.items())
         if self.t["best"] is None or ((ACC.better(scores, self.t["best_scores"])
-                                       or self._nearer_plan(scores, measured) or healthier) and not worse):
+                                       or self._nearer_plan(scores, measured) or healthier
+                                       or self._worker_fix_gains(rec, scores)) and not worse):
             self.t["best"], self.t["best_scores"] = bid, scores
             return True
         if worse:
             rec["not_kept"] = {"kept": self.t["best"], "worse_on": worse}
         return False
+
+    def _worker_fix_gains(self, rec: dict[str, Any], scores: dict[str, float]) -> bool:
+        """A STUDY WORKER'S FIX OF ITS BAD SPOTS IS KEPT (19 Dec lab block: the fine level's fix took 38 elements under
+        the floor to 22 and its worst shape 0.003 -> 0.030, but had 12,562 cells against 11,898 and a count line from
+        the brief's ceiling, which the first try already missed - so the first try was delivered and the bad spots
+        stayed). In a worker that fixes (not "as_set"): a try that gains on the product's floor (fewer or milder
+        elements under it, or the final check nearer) and is no worse on any other floor or line is kept, though its
+        count grew, when it has at most WORKER_FIX_CELL_ROOM times the cells of the try it replaces."""
+        if self.role != "worker" or str((self.brief or {}).get("mode") or "fix") == "as_set" or not self.t["best"]:
+            return False
+        best = self.s["builds"].get(self.t["best"] or "") or {}
+        old = self.t["best_scores"] or {}
+        lines = {str(ln.get("id")): ln for ln in self.t.get("lines") or []}
+        floor = [k for k, ln in lines.items() if ln.get("product_floor")] + ["product_check"]
+        count = {k for k, ln in lines.items() if (ln.get("measure") or {}).get("what") == "element_count"}
+        if not any(scores.get(k, 0.0) < old.get(k, 0.0) - 1e-9 for k in floor):
+            return False
+        if any(scores.get(k, 0.0) > old.get(k, 0.0) + 1e-9 for k in floor):
+            return False
+        if any(v > old.get(k, 0.0) + 0.02 for k, v in scores.items() if k not in count and k not in floor):
+            return False
+        n_new = (rec.get("numbers") or {}).get("elements")
+        n_old = (best.get("numbers") or {}).get("elements")
+        return bool(n_new and n_old) and float(n_new) <= float(n_old) * WORKER_FIX_CELL_ROOM
 
     async def _t_build(self, a, out):
         if not self.t["echo"]:

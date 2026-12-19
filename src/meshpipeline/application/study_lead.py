@@ -655,6 +655,34 @@ def _build_line(b: dict[str, Any], keys: list[str], j: dict[str, Any],
     return line
 
 
+def same_mesh_words(builds: list[dict[str, Any]]) -> list[str]:
+    """BUILDS THAT CAME OUT THE SAME MESH though their base sizes differ (19 Dec, a 5 mm plate study at 6, 9 and 12 mm:
+    one 2,064-cell mesh three times - the gmsh route's automatic refinement put half the wall, 2.5 mm, on the faces
+    that are nearly the whole plate, finer than every size asked). Said to the lead with the usual reason and the way
+    to vary it; the lead decides."""
+    groups: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    for b in builds:
+        f = b.get("facts") or {}
+        if f.get("cells") is not None and f.get("size_median_mm") is not None and f.get("base_size_mm") is not None:
+            key = (int(f["cells"]) // 10, round(float(f["size_median_mm"]), 2))
+            groups.setdefault(key, []).append(b)
+    out = []
+    for same in groups.values():
+        sizes = sorted({float(b["facts"]["base_size_mm"]) for b in same})
+        if len(sizes) < 2:
+            continue
+        f = same[0]["facts"]
+        out.append(
+            f"Builds {', '.join('#' + str(b.get('number')) for b in same)}"
+            f" came out as the same mesh ({int(f['cells']):,} cells, median size {float(f['size_median_mm']):g} mm) "
+            f"though their base sizes differ ({', '.join(f'{x:g}' for x in sizes)} mm): something finer than every "
+            "base size sets the size there. Usually it is the mesher's automatic refinement (curved faces and half "
+            "the wall of a thin part, said in each record's applied notes - look_worker). To vary the size, switch it "
+            "off on those points (an auto_refinement command with on false) or vary the size it sets; say this to "
+            "the user rather than counting these as different points.")
+    return out
+
+
 def round_facts(study: dict[str, Any], round_n: int | None = None) -> str:
     """THE LEAD'S TURN INPUT after a round: a table of the round's builds with the study's numbers, whether each passes
     every check, its summary and everything its worker found (worker_records.listing); then best so far by aim, the
@@ -677,6 +705,7 @@ def round_facts(study: dict[str, Any], round_n: int | None = None) -> str:
         lines.append("No build of this round could be read.")
     for b in sorted(builds, key=lambda x: x.get("number") or 0):
         lines.append("  " + _build_line(b, keys, PICK.judge(b, limits), limits))
+    lines.extend(same_mesh_words(builds))
     every = study_builds(study)
     best = PICK.best_by_aim(every, aim, limits, keys)
     lines.append("")
@@ -1073,6 +1102,6 @@ def notice(session_id: str, study: dict[str, Any]) -> None:
         logger.warning("study lead: the phone notice failed - session=%s", session_id, exc_info=True)
 
 
-__all__ = ["DEFAULT_MODE", "MODES", "Refused", "as_set_refused", "budget_said", "say_words", "WAKE_KIND", "current_study", "retire", "end", "get_study", "notice", "on_round_done",
+__all__ = ["DEFAULT_MODE", "MODES", "Refused", "as_set_refused", "budget_said", "say_words", "same_mesh_words", "WAKE_KIND", "current_study", "retire", "end", "get_study", "notice", "on_round_done",
            "on_study_ended", "on_turn_end", "adopt", "propose", "start_first_round", "round_facts", "start_round", "study_card",
            "study_meta", "turn_context"]

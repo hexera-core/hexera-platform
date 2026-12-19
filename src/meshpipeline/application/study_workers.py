@@ -778,6 +778,12 @@ def _put(out: dict[str, Any], key: str, v: Any) -> None:
 _WHOLE = (None, "", "all", "everywhere", "part", "whole")
 
 
+def _on_parts(where: Any) -> bool:
+    """A command placed only on parts by id ("P1", ["P1", "P2"])."""
+    items = where if isinstance(where, list | tuple) else [where]
+    return bool(items) and all(isinstance(w, str) and len(w) > 1 and w[0] == "P" and w[1:].isdigit() for w in items)
+
+
 def _whole(where: Any) -> bool:
     """A command placed on the whole part: no place, "all", or a list of only that (["all"])."""
     if isinstance(where, list | tuple):
@@ -791,15 +797,22 @@ def facts_of_record(rec: Mapping[str, Any], controls: list[Mapping[str, Any]]) -
     """The build's flat facts (contract 8.2) from the engineer's record: the settings it built with and the numbers
     it measured. A key not measured is absent, never null or 0."""
     facts: dict[str, Any] = {}
+    on_parts: list[float] = []
     for c in rec.get("controls") or controls or []:
         op = c.get("op")
         if op == "size" and _whole(c.get("where")):
             _put(facts, "base_size_mm", c.get("size_mm"))
+        elif op == "size" and _on_parts(c.get("where")) and _num(c.get("size_mm")):
+            on_parts.append(float(_num(c.get("size_mm"))))
         elif op == "growth":
             _put(facts, "growth", c.get("rate"))
         elif op == "layers":
             _put(facts, "layers", c.get("count"))
             _put(facts, "first_layer_mm", c.get("first_mm"))
+    if "base_size_mm" not in facts and on_parts:
+        # A SIZE SET BY PART (Opus writes ["P1"] on a one-part model): the coarsest part size is the base size, so a
+        # build always says the size it was built at (19 Dec, fam-number-guard's plate study: no base size recorded)
+        _put(facts, "base_size_mm", max(on_parts))
     n = rec.get("numbers") or {}
     _put(facts, "cells", n.get("elements") if n.get("elements") is not None else rec.get("elements") or None)
     _put(facts, "nodes", n.get("nodes"))
