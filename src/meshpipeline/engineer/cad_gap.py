@@ -38,8 +38,8 @@ GAP_SHARE = 0.25
 MAX_TRIANGLES = 150_000
 #: bad spots kept, worst (gap over the bar) first
 MAX_SPOTS = 3
-#: a bad spot's close-up radius in its elements' sizes (the curve and the elements on it fill the picture); a
-#: second spot is that far from the first or more
+#: a bad spot's close-up radius in its elements' sizes at the least (the curve and the elements on it fill the
+#: picture); it widens to take in the whole area the spot is
 SPOT_ELEMENTS = 3.0
 #: a CFD mesh with no wall tags: boundary triangles farther outside the part's box than this share of its diagonal
 #: (the far-field box) are not the wall
@@ -115,11 +115,12 @@ def _split_long(tris: np.ndarray, longest: float) -> np.ndarray:
     return s.points[s.tris]
 
 
-def _wall(mesh, box: list[float] | None, diag: float) -> tuple[np.ndarray, np.ndarray]:
-    """The boundary triangles that lie on the part, (m, 3, 3) mm and each one's mean edge (its element size)."""
+def _wall(mesh, box: list[float] | None, diag: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The boundary triangles that lie on the part: (m, 3, 3) mm, each one's mean edge (its element size) and its
+    three node numbers (which triangles touch)."""
     X, T, F = np.asarray(mesh.MX, float), np.asarray(mesh.MT, np.int64), np.asarray(mesh.MF, np.int64)
     if not len(T):
-        return np.zeros((0, 3, 3)), np.zeros(0)
+        return np.zeros((0, 3, 3)), np.zeros(0), np.zeros((0, 3), np.int64)
     tags = (mesh.facts or {}).get("wall_surface_tags")
     keep = np.ones(len(T), bool)
     if tags is not None and len(F) == len(T):
@@ -133,7 +134,7 @@ def _wall(mesh, box: list[float] | None, diag: float) -> tuple[np.ndarray, np.nd
     tri = tri[keep]
     size = (np.linalg.norm(tri[:, 1] - tri[:, 0], axis=1) + np.linalg.norm(tri[:, 2] - tri[:, 1], axis=1)
             + np.linalg.norm(tri[:, 0] - tri[:, 2], axis=1)) / 3.0
-    return tri, size
+    return tri, size, T[keep]
 
 
 def _points(tri: np.ndarray) -> np.ndarray:
@@ -168,13 +169,13 @@ def measure(scene, mesh, tolerance: tuple[float, str] | None = None) -> dict[str
     diag = float(getattr(scene, "diag", 0.0) or 1.0)
     # a flow mesh (its facts carry "cfd"): the far-field box is not the wall
     box = list(getattr(scene, "box", []) or []) if "cfd" in (mesh.facts or {}) else None
-    tri, size = _wall(mesh, box, diag)
+    tri, size, nodes = _wall(mesh, box, diag)
     if not len(tri):
         return None
     total = len(tri)
     if total > MAX_TRIANGLES:
         pick = np.sort(np.random.default_rng(0).choice(total, MAX_TRIANGLES, replace=False))
-        tri, size = tri[pick], size[pick]
+        tri, size, nodes = tri[pick], size[pick], nodes[pick]
     pts = _points(tri)
     d = _nearest(pts.reshape(-1, 3), cad).reshape(len(tri), 7)
     worst_k = d.argmax(axis=1)
@@ -200,26 +201,51 @@ def measure(scene, mesh, tolerance: tuple[float, str] | None = None) -> dict[str
             out["max_face"] = near["face"]
     except Exception:      # noqa: BLE001 - the place stands without its face
         pass
-    out["spots"] = _spots(scene, gap, size, at, over, bar)
+    out["spots"] = _spots(scene, gap, size, at, over, bar, nodes)
     return out
 
 
-def _spots(scene, gap: np.ndarray, size: np.ndarray, at: np.ndarray, over: np.ndarray,
-           bar: np.ndarray) -> list[dict[str, Any]]:
-    """The places past the bar, worst (gap over its bar) first, each a close-up apart from the others."""
+def _areas(nodes: np.ndarray) -> np.ndarray:
+    """Which area each triangle is in: triangles that share a node are one area (union-find over the nodes)."""
+    parent = np.arange(len(nodes))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = int(parent[i])
+        return i
+
+    first: dict[int, int] = {}
+    for k, row in enumerate(nodes.tolist()):
+        for n in row:
+            j = first.setdefault(n, k)
+            a, b = root(k), root(j)
+            if a != b:
+                parent[max(a, b)] = min(a, b)
+    return np.array([root(k) for k in range(len(nodes))], dtype=np.int64)
+
+
+def _spots(scene, gap: np.ndarray, size: np.ndarray, at: np.ndarray, over: np.ndarray, bar: np.ndarray,
+           nodes: np.ndarray) -> list[dict[str, Any]]:
+    """The places past the bar: each area of touching past-bar triangles is one spot (one place off the CAD is one
+    close-up, however the mesh falls on it), at its worst triangle (gap over its bar), worst area first."""
     idx = np.nonzero(over)[0]
     if not len(idx):
         return []
-    idx = idx[np.argsort(-(gap[idx] / np.maximum(bar[idx], 1e-12)))]
+    area = _areas(nodes[idx])
+    ratio = gap[idx] / np.maximum(bar[idx], 1e-12)
     spots: list[dict[str, Any]] = []
-    for j in idx:
-        p = at[j]
-        if any(np.linalg.norm(p - np.asarray(s["at_mm"])) < s["radius_mm"] for s in spots):
+    # worst first; ties go to the lower triangle number, so any numpy picks the same place
+    for j in idx[np.lexsort((idx, -ratio))]:
+        a = area[np.searchsorted(idx, j)]
+        if any(s["_area"] == a for s in spots):
             continue
-        r = max(SPOT_ELEMENTS * float(size[j]), 3.0 * float(gap[j]))
-        near = np.linalg.norm(at[idx] - p, axis=1) <= r
+        p = at[j]
+        members = idx[area == a]
+        reach = float(np.linalg.norm(at[members] - p, axis=1).max())
+        r = max(SPOT_ELEMENTS * float(size[j]), 3.0 * float(gap[j]), reach + float(size[j]))
         row = {"at_mm": [_r(v) for v in p], "radius_mm": _r(r), "gap_mm": _r(gap[j]), "element_mm": _r(size[j]),
-               "bar_mm": _r(bar[j]), "triangles_past_bar": int(near.sum())}
+               "bar_mm": _r(bar[j]), "triangles_past_bar": int(len(members)), "_area": a}
         try:
             face = scene.nearest(row["at_mm"]).get("face")
             if face:
@@ -229,6 +255,8 @@ def _spots(scene, gap: np.ndarray, size: np.ndarray, at: np.ndarray, over: np.nd
         spots.append(row)
         if len(spots) >= MAX_SPOTS:
             break
+    for s in spots:
+        s.pop("_area")
     return spots
 
 

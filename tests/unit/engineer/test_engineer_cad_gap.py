@@ -76,6 +76,24 @@ def test_a_boundary_off_the_cad_is_measured_in_mm_and_is_a_spot_where_it_is():
     assert GAP.measure(_plate_scene(), _mesh(X, T), (1.0, "A3"))["spots"] == []
 
 
+def test_one_place_off_the_cad_is_one_spot_whatever_order_the_mesh_lists_it_and_two_places_are_two():
+    # 19 Dec: on the VM's numpy the lifted patch came out as two spots (equal gaps tie, and the first pick fell on
+    # its edge). Touching past-bar triangles are one area, one spot, covering all of it, in any triangle order.
+    lifted = lambda x, y: 0.6 if 5 <= x <= 8 and 5 <= y <= 8 else 0.0     # noqa: E731
+    X, T = _grid(20, 1.0, lift=lifted)
+    for seed in range(6):
+        order = np.random.default_rng(seed).permutation(len(T))
+        spots = GAP.measure(_plate_scene(), _mesh(X, T[order]))["spots"]
+        assert len(spots) == 1
+        s = spots[0]
+        corners = np.array([[x, y, 0.6] for x in (5.0, 8.0) for y in (5.0, 8.0)])
+        assert (np.linalg.norm(corners - np.asarray(s["at_mm"]), axis=1) <= s["radius_mm"]).all()
+    # two lifted patches that do not touch are two places, two spots
+    X, T = _grid(20, 1.0, lift=lambda x, y: 0.6 if (2 <= x <= 4 or 14 <= x <= 16) and 2 <= y <= 4 else 0.0)
+    spots = GAP.measure(_plate_scene(), _mesh(X, T))["spots"]
+    assert len(spots) == 2 and {s["at_mm"][0] < 10 for s in spots} == {True, False}
+
+
 def test_a_checklist_line_on_the_gap_is_measured_and_its_bar_is_the_users_tolerance():
     from meshpipeline.engineer import acceptance as ACC
     line = {"id": "A3", "says": "within 0.1 mm of the CAD", "kind": "asked",
