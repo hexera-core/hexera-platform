@@ -134,6 +134,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         # request of the chat that starts a mesh, a family, a study or a version
         ("GET", "/api/v1/chat/card/{session_id}"),
         ("POST", "/api/v1/chat/card/{session_id}/approve"),
+        ("POST", "/api/v1/chat/card/{session_id}/repair"),      # its repair choice: direct, or repair first
         ("POST", "/api/v1/chat/notes"),          # the console's notes box, kept word for word
         ("DELETE", "/api/v1/chat/notes/{session_id}/{note_id}"),  # PLAN-fea-46: Undo of an offer pressed
         ("POST", "/api/v1/chat/attachments"),    # a picture or text file attached in either box (NOTE-16)
