@@ -22,7 +22,9 @@ def _proceed_words() -> dict[str, list[str]]:
         s = f.read_text(encoding="utf-8")
         said = re.findall(r'class="gc-proceed[^"]*"[^>]*>([^<]+)</button>', s)
         # THE ONE LIVE CARD (18 Dec): its button says what the card sends, and "Proceed" when it sends none
-        said += re.findall(r'class="lc-go"[^>]*>\$\{esc\(card\.button \|\| "([^"]+)"\)\}</button>', s)
+        # (the button may lead with the shared working spinner while it sends - press.css - before its word)
+        if 'class="lc-go"' in s:
+            said += re.findall(r'\$\{esc\(card\.button \|\| "([^"]+)"\)\}</button>', s)
         # the text a button gets back after "Confirming…" when the confirm failed
         said += [m for m in re.findall(r"""btn\.textContent\s*=\s*["']([^"']+)["']""", s) if "proceed" in m.lower()]
         if said:
