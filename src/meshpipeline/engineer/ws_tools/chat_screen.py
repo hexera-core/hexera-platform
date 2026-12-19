@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from meshpipeline.application import chat_extras as CX
@@ -195,6 +196,12 @@ def build_card(build: dict[str, Any], rows: list[str]) -> tuple[dict[str, Any], 
     return card, missing
 
 
+def _has_mesh(build: Mapping[str, Any]) -> bool:
+    """The build has a mesh the Viewer can show: a job's, or a family or study build's (application/build_mesh)."""
+    from meshpipeline.application.build_mesh import mesh_of
+    return mesh_of(build) is not None
+
+
 def step_card(build: dict[str, Any], step: str, rows: list[str]) -> tuple[dict[str, Any] | None, list[str]]:
     """The step card: one step of a build, its time from the record, then the rows Opus picked."""
     want = " ".join(str(step or "").split()).lower()
@@ -210,7 +217,7 @@ def step_card(build: dict[str, Any], step: str, rows: list[str]) -> tuple[dict[s
     elif found.get("reused"):
         lead.append(["Time", "reused"])
     card.update(kind="step", title=f"Build #{build['number']} · {found['name']}",
-                rows=(lead + card["rows"])[:MAX_ROWS], buttons=["show_in_viewer"] if build.get("job_id") else [])
+                rows=(lead + card["rows"])[:MAX_ROWS], buttons=["show_in_viewer"] if _has_mesh(build) else [])
     return card, missing
 
 

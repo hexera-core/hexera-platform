@@ -43,10 +43,22 @@ def _job_id(build: dict) -> uuid.UUID:
     return uuid.UUID(build["job_id"])
 
 
+def _prefetch(builds: list[dict]) -> None:
+    """THE BACKFILL ON READ (19 Dec): a family or study build delivered before its worker kept its 3D view has it made
+    from its kept mesh now, in the background, so it is there when it is opened (application/build_mesh)."""
+    from meshpipeline.application.build_mesh import prefetch_soon
+    try:
+        prefetch_soon(builds)
+    except Exception:  # noqa: BLE001 - the list is the answer; the backfill is asked again on the next read
+        logger.info("builds list: the backfill was not started", exc_info=True)
+
+
 @router.get("/parts/{sid}/builds")
 async def list_builds(part: Part = Depends(part_session)):
     """The part's builds in number order, without steps, tries and pictures."""
-    return {"builds": [{k: v for k, v in b.items() if k not in _FULL_ONLY} for b in await _builds(part)]}
+    builds = await _builds(part)
+    _prefetch(builds)
+    return {"builds": [{k: v for k, v in b.items() if k not in _FULL_ONLY} for b in builds]}
 
 
 @router.get("/parts/{sid}/builds/{n}")
@@ -140,16 +152,23 @@ async def build_histogram(n: int, measure: str = Query("scaled_jacobian", max_le
     """One measure's histogram from the delivered mesh's stored spread (the bars the viewer draws)."""
     from meshpipeline.api.v1 import simulation as SIM
     from meshpipeline.application import build_ledger_data as WD
+    from meshpipeline.application import build_mesh as BM
 
     build = await _build(part, n)
-    kept = None if build.get("job_id") else await _spreads(build)
-    job_id = _job_id(build) if kept is None else None
+    m = BM.mesh_of(build)
+    kept = None if m is not None and m.job_id else await _spreads(build)
+    data: dict = {}
     try:
-        data = {} if job_id is None else await SIM._viewer_data(job_id, part.owner_id, organization_id=part.organization_id)
+        if m is not None and m.job_id:
+            data = await SIM._viewer_data(_job_id(build), part.owner_id, organization_id=part.organization_id)
+        elif m is not None:
+            # a study build's own view, when kept; never waited for here (its kept spread answers meanwhile)
+            data = await BM.aviewer_payload(m, wait_s=0) or {}
     except HTTPException as exc:
         if exc.status_code != 404:
             raise
-        data = {}
+    except Exception:  # noqa: BLE001 - a study build's view not there or not readable: its kept spread answers
+        logger.info("histogram: the view of build #%s was not read", int(n), exc_info=True)
     got = await asyncio.to_thread(WD.histogram_of, (data or {}).get("surface") or {}, measure)
     if got is None:
         # a number with no limit has no bars in the viewer, and a study build no viewer mesh: its own spread

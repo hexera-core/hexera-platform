@@ -813,14 +813,20 @@ def keep_outputs(ws: Path, engine: str, study: Mapping[str, Any], build: int) ->
     (OUTPUTS_FILE) beside them. The viewer's own payloads are not offered and not kept. Returns the rows kept."""
     from meshpipeline.application import artifact_uploader as AU
     from meshpipeline.application.build_ledger_data import output_kind
+    from meshpipeline.application.viewer_payload import VIEWER_LOGICAL_KEY
     store = _store()
     scratch: list[Path] = []
     rows: list[dict[str, Any]] = []
+    viewed = False
     try:
         plan = AU.plan_artifacts(build_uuid(study["id"], build), ws, scratch, engine)
         names: set[str] = set()
         for p in plan:
             t = p.artifact_type.value
+            if p.logical_key == VIEWER_LOGICAL_KEY and p.local_path.is_file():
+                # THE 3D VIEW, AS A JOB'S (19 Dec): the job's own viewer payload kept as the build's view
+                viewed = bool(put_view(p.local_path, study["id"], build))
+                continue
             if output_kind(t, p.logical_key) is None:
                 continue
             if p.chunks is None and not (p.local_path.is_file() and not p.local_path.is_symlink()):
@@ -838,6 +844,9 @@ def keep_outputs(ws: Path, engine: str, study: Mapping[str, Any], build: int) ->
             rows.append({"artifact_type": t, "logical_key": p.logical_key, "storage_key": stored.object_key,
                          "size_bytes": stored.size_bytes})
     finally:
+        if not viewed:
+            # (the planner stopped before its viewer payload, or made none: the view made here, as the job makes it)
+            keep_view(ws, study["id"], build)
         for f in scratch:
             Path(f).unlink(missing_ok=True)
     spreads = ws / Path(spreads_key(study["id"], build)).name
@@ -852,6 +861,134 @@ def keep_outputs(ws: Path, engine: str, study: Mapping[str, Any], build: int) ->
     store.upload_file(local_path=record, object_key=study_key(study["id"], build, OUTPUTS_FILE),
                       content_type="application/json")
     return rows
+
+
+def view_key(study_id: str, build: int) -> str:
+    """Where a study build's 3D view is kept: its viewer payload, the same shape as a job's (application/build_mesh)."""
+    from meshpipeline.application.build_mesh import VIEW_FILE
+    return study_key(study_id, build, VIEW_FILE)
+
+
+def put_view(path: Path, study_id: str, build: int) -> str:
+    """A viewer payload file kept as the study build's view. '' when not kept (logged)."""
+    try:
+        _store().upload_file(local_path=Path(path), object_key=view_key(study_id, build),
+                             content_type="application/json")
+        return view_key(study_id, build)
+    except Exception:  # noqa: BLE001 - the build stands; its view is made again on the first read
+        logger.warning("study worker: the 3D view of build #%s was not kept", build, exc_info=True)
+        return ""
+
+
+def keep_view(ws: Path, study_id: str, build: int) -> str:
+    """The delivered workspace's viewer payload, made as the job's planner makes it (application/viewer_payload; an
+    FEA mesh whose surface cannot be drawn gets the job's own FEA fallback), kept as the build's view. '' when none."""
+    from meshpipeline.application.artifact_uploader import fea_viewer_fallback, is_fea_workspace
+    from meshpipeline.application.viewer_payload import build_viewer_payload
+    try:
+        try:
+            payload = build_viewer_payload(ws)
+        except Exception as exc:  # noqa: BLE001 - only an FEA mesh has a fallback view
+            if not is_fea_workspace(ws):
+                raise
+            payload = fea_viewer_fallback(ws, f"{type(exc).__name__}: {exc}")
+        out = ws / "_view.json"
+        out.write_text(json.dumps(payload, sort_keys=True, default=str), encoding="utf-8")
+        try:
+            return put_view(out, study_id, build)
+        finally:
+            out.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL
+        logger.warning("study worker: no 3D view was made for build #%s", build, exc_info=True)
+        return ""
+
+
+def _kept(key: str) -> bool:
+    try:
+        return bool(_store().exists(object_key=key))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def remake_view(study_id: str, build: int) -> dict[str, Any]:
+    """THE BACKFILL OF A STUDY BUILD'S VIEW (19 Dec): a build delivered before its worker kept its 3D view gets it now,
+    from the mesh the worker kept (BASE_FILE, else its mesh file), delivered and finalized as a job's - the same steps
+    as measure_delivered - then its viewer payload kept (and its downloads and spreads, when those were not kept
+    either). Never raises: {"status": "made" | "kept already" | "failed", "reason"}; a failure is marked, so a read
+    stops waiting and says so."""
+    import tempfile
+
+    from meshpipeline.application import build_mesh as BM
+    st = SS._store().get(str(study_id))
+    if st is None:
+        return {"status": "failed", "reason": "no such study"}
+    study = {"id": str(st["id"]), "session_id": str(st["session_id"])}
+    n = int(build)
+    if _kept(view_key(study["id"], n)):
+        return {"status": "kept already"}
+    try:
+        import meshpipeline.settings.runtime as rtcfg
+        root = Path(rtcfg.JOBS_DIR)
+        root.mkdir(parents=True, exist_ok=True)
+    except Exception:  # noqa: BLE001 - any scratch folder will do
+        root = None
+    reason = ""
+    with tempfile.TemporaryDirectory(prefix="study_view_", dir=str(root) if root else None) as tmp:
+        here = Path(tmp)
+        try:
+            mesh, rec, bid = _kept_mesh(study, n, here)
+            ws = here / "_measure"
+            ws.mkdir(parents=True)
+            resp = (_cfd_surface if mesh.name == "polyMesh" else _fea_surface)(ws, mesh, rec, bid, None)
+            engine = CFD_VIEWER if mesh.name == "polyMesh" else FEA_VIEWER
+            _write_spreads(ws, resp)
+            if not _kept(study_key(study["id"], n, OUTPUTS_FILE)):
+                keep_outputs(ws, engine, study, n)        # (keeps the view and the spreads too)
+            else:
+                keep_view(ws, study["id"], n)
+                spreads = ws / Path(spreads_key(study["id"], n)).name
+                if spreads.is_file() and not _kept(spreads_key(study["id"], n)):
+                    _store().upload_file(local_path=spreads, object_key=spreads_key(study["id"], n),
+                                         content_type="application/json")
+            if _kept(view_key(study["id"], n)):
+                logger.info("study worker: the 3D view of build #%s (study %s) was made from its kept mesh", n,
+                            study["id"])
+                return {"status": "made"}
+            reason = "no 3D view could be drawn from its mesh"
+        except BaseMissing as why:
+            reason = str(why)
+        except Exception as exc:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL
+            logger.warning("study worker: the 3D view of build #%s was not remade", n, exc_info=True)
+            reason = f"its mesh could not be read ({type(exc).__name__})"
+    try:
+        from meshpipeline.render.grid_payload import put_json_at
+        put_json_at(study_key(study["id"], n, BM.REMAKE_MARK), {"at": time.time(), "failed": reason})
+    except Exception:  # noqa: BLE001
+        logger.info("study worker: the remake's failure was not marked", exc_info=True)
+    return {"status": "failed", "reason": reason}
+
+
+def _kept_mesh(study: Mapping[str, Any], build: int, here: Path) -> tuple[Path, dict[str, Any], str]:
+    """(the delivered mesh, its record entry, its id) from what the worker kept: its whole build (BASE_FILE), else
+    its mesh file alone. Raises BaseMissing."""
+    try:
+        folder, bid = base_folder(str(study["session_id"]), int(build), here / "base")
+        meta_path = folder / BASE_RECORD if (folder / BASE_RECORD).exists() else folder / "session.json"
+        entry = dict((json.loads(meta_path.read_text(encoding="utf-8")).get("builds") or {}).get(bid) or {})
+        mesh = Path(_repoint(str(entry.get("mesh_path") or ""), folder)) if entry.get("mesh_path") else None
+        if mesh is None or not mesh.exists():
+            found = [p for p in (folder / "builds" / bid).rglob("*") if p.name == "polyMesh" or p.suffix == ".msh"]
+            mesh = found[0] if found else None
+        if mesh is not None and mesh.exists():
+            return mesh, entry, bid
+    except BaseMissing:
+        logger.info("study worker: build #%s kept no base; its mesh file is tried", build)
+    dest = here / "mesh.msh"
+    try:
+        _store().download_file(object_key=study_key(study["id"], build, "mesh.msh"), destination=dest)
+    except Exception as exc:  # noqa: BLE001 - said as the reason
+        raise BaseMissing(f"build #{int(build)} kept no mesh") from exc
+    return dest, {}, f"b{int(build)}"
 
 
 def study_outputs(study_id: str, build: int) -> tuple[str, list[tuple[str, str, str, int | None]]]:
@@ -875,5 +1012,5 @@ def picture_url(study: Mapping[str, Any], build: int, name: str) -> str:
 
 
 __all__ = ["MODE_WORDS", "STEPS", "as_worker_record", "brief_words", "engineer_runner", "facts_of_record",
-           "held_to_ceiling", "keep_mesh", "picture_url", "run_worker", "study_key", "use_runner",
-           "worker_dir"]
+           "held_to_ceiling", "keep_mesh", "keep_view", "picture_url", "remake_view", "run_worker", "study_key",
+           "use_runner", "view_key", "worker_dir"]

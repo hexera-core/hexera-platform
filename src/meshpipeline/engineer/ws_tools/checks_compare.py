@@ -331,14 +331,15 @@ async def compare_builds(session, args: Mapping):
     camera = camera if camera in CAMERAS else "iso"
     linked: list[dict] = []
     try:
+        from meshpipeline.application import build_mesh as BM
         from meshpipeline.engineer import pictures as PIC
         from meshpipeline.engineer.drawing import drawn
-        from meshpipeline.render.grid_payload import put_compare_picture, stored_grid
-        surfs, jobs = [], []
+        # (a family or study build has no job: its mesh is kept under its study, application/build_mesh)
+        surfs, meshes = [], []
         for b in builds[:2]:
-            job = _get(b, "job_id")
-            jobs.append(str(job) if job else "")
-            surfs.append(await stored_grid(str(job)) if job else None)
+            m = BM.mesh_of(b)
+            meshes.append(m)
+            surfs.append(await BM.astored_grid(m) if m is not None else None)
         if all(surfs):
             pngs, info = await asyncio.to_thread(drawn, pictures, surfs, measure=measure, camera=camera)
             urls = [PIC.data_url(p) for p in pngs]
@@ -346,12 +347,12 @@ async def compare_builds(session, args: Mapping):
             if info.get("colour"):
                 result["pictures_colour"] = info["colour"]
             name = picture_name(nums[:2], measure, camera)
-            for n, job, png, url in zip(nums, jobs, pngs, urls, strict=False):
+            for n, m, png, url in zip(nums, meshes, pngs, urls, strict=False):
                 try:   # the card links the stored picture; inline only when it could not be stored
-                    await asyncio.to_thread(put_compare_picture, job, name, png)
+                    await asyncio.to_thread(BM.put_compare_picture, m, name, png)
                     linked.append({"url": picture_url(sid, n, name), "caption": f"Build #{n}"})
                 except Exception:  # noqa: BLE001
-                    logger.warning("compare_builds: picture not stored - job=%s", job, exc_info=True)
+                    logger.warning("compare_builds: picture not stored - %s", m.label if m else n, exc_info=True)
                     linked.append({"url": url, "caption": f"Build #{n}"})
         else:
             result["pictures_missing"] = "a build compared has no stored mesh to picture"

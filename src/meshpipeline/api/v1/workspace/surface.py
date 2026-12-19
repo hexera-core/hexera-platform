@@ -2,11 +2,12 @@
 #   /surface` (today's payload plus 8.6: the size-type measures and `regions`) and `.../grid-surface` (the same shape
 #   thinned to about 300 k faces for the Compare grid, made once and cached).
 # Owns: those two routes and their plain-word failures.
-# Boundaries: it reads the build's job and that job's stored viewer payload; it measures nothing (the measures were
+# Boundaries: it reads the build's stored viewer payload wherever its mesh is kept (application/build_mesh: under its
+#   job, or under its study for a family or study build, which has no job); it measures nothing (the measures were
 #   taken on the worker, render/surface_extras; the grid is render/grid_payload's). The caller's part is checked by
 #   api/v1/workspace/deps.part_session, the same tenant rule as the chat.
-# Collaborates with: application/build_ledger (the build and its job), render/grid_payload (stored payloads and the
-#   grid), render/surface_extras (regions).
+# Collaborates with: application/build_mesh (the build and where its mesh is), render/grid_payload (stored payloads and
+#   the grid), render/surface_extras (regions).
 from __future__ import annotations
 
 import asyncio
@@ -25,6 +26,8 @@ BUILDING = "Build #{n} is still building: its mesh is shown when it ends."
 NO_MESH = "Build #{n} delivered no mesh to show."
 STORE_DOWN = "The mesh view is not reachable right now. Try again in a moment."
 TOO_BIG = "The 3D view of build #{n} is too big to show here; its downloads have the full mesh."
+BEING_MADE = "The 3D view of build #{n} is being made from its mesh. Try again in a minute."
+NOT_MADE = "The 3D view of build #{n} could not be made: {why}. Its downloads have the full mesh."
 
 
 def _get(obj, key, default=None):
@@ -40,29 +43,32 @@ def _sid_of(part) -> str:
     return str(part)
 
 
-async def _job_of(sid: str, n: int) -> str:
-    from meshpipeline.application import build_ledger as L
-    b = await L.aget_build(sid, int(n))
+async def _mesh_of(sid: str, n: int):
+    """Where build #n's mesh is (application/build_mesh), or the plain-word 404 of why it has none."""
+    from meshpipeline.application.build_mesh import abuild_mesh
+    b, m = await abuild_mesh(sid, int(n))
     if b is None:
         raise HTTPException(404, NO_BUILD.format(n=n))
-    job = _get(b, "job_id")
-    if not job:
+    if m is None:
         if _get(b, "status") == "building":
             raise HTTPException(404, BUILDING.format(n=n))
         raise HTTPException(404, NO_MESH.format(n=n))
-    return str(job)
+    return m
 
 
-async def _surface_of(job_id: str, n: int) -> dict:
-    from meshpipeline.render.grid_payload import viewer_payload
+async def _surface_of(m, n: int) -> dict:
+    from meshpipeline.application.build_mesh import ViewBeingMade, ViewNotMade, asurface
     try:
-        data = await viewer_payload(job_id)
+        surface = await asurface(m)
+    except ViewBeingMade as exc:
+        raise HTTPException(503, BEING_MADE.format(n=n)) from exc
+    except ViewNotMade as exc:
+        raise HTTPException(404, NOT_MADE.format(n=n, why=str(exc))) from exc
     except MemoryError as exc:
         raise HTTPException(503, TOO_BIG.format(n=n)) from exc
     except Exception as exc:  # noqa: BLE001 - the store is a dependency, never the caller's fault
-        logger.warning("workspace surface unreadable for job %s: %s", job_id, type(exc).__name__)
+        logger.warning("workspace surface unreadable for %s: %s", m.label, type(exc).__name__)
         raise HTTPException(503, STORE_DOWN) from exc
-    surface = (data or {}).get("surface")
     if not surface:
         raise HTTPException(404, NO_MESH.format(n=n))
     return surface
@@ -73,9 +79,9 @@ async def build_surface(n: int, part=Depends(part_session)):
     """Today's viewer payload of the build's job, plus the size-type measures it was measured with and `regions`."""
     from meshpipeline.render.surface_extras import with_regions
     sid = _sid_of(part)
-    job = await _job_of(sid, n)
-    surface = await _surface_of(job, n)
-    out = {"job_id": job, "build": int(n),
+    m = await _mesh_of(sid, n)
+    surface = await _surface_of(m, n)
+    out = {"job_id": m.job_id, "build": int(n),
            **{k: v for k, v in surface.items() if k != "place_index"}}   # the place index is the chat's own
     up = await _up_axis(sid)
     if up:
@@ -96,20 +102,24 @@ async def _up_axis(sid: str) -> str | None:
 @router.get("/parts/{sid}/builds/{n}/grid-surface")
 async def build_grid_surface(n: int, part=Depends(part_session)):
     """The same shape thinned to at most about 300 k faces, every measure carried (worst kept in sight)."""
-    from meshpipeline.render.grid_payload import stored_grid
+    from meshpipeline.application.build_mesh import ViewBeingMade, ViewNotMade, astored_grid
     from meshpipeline.render.surface_extras import with_regions
     sid = _sid_of(part)
-    job = await _job_of(sid, n)
+    m = await _mesh_of(sid, n)
     try:
-        grid = await stored_grid(job)
+        grid = await astored_grid(m)
+    except ViewBeingMade as exc:
+        raise HTTPException(503, BEING_MADE.format(n=n)) from exc
+    except ViewNotMade as exc:
+        raise HTTPException(404, NOT_MADE.format(n=n, why=str(exc))) from exc
     except MemoryError as exc:
         raise HTTPException(503, TOO_BIG.format(n=n)) from exc
     except Exception as exc:  # noqa: BLE001
-        logger.warning("workspace grid unreadable for job %s: %s", job, type(exc).__name__)
+        logger.warning("workspace grid unreadable for %s: %s", m.label, type(exc).__name__)
         raise HTTPException(503, STORE_DOWN) from exc
     if not grid:
         raise HTTPException(404, NO_MESH.format(n=n))
-    out = {"job_id": job, "build": int(n), **{k: v for k, v in grid.items() if k != "place_index"}}
+    out = {"job_id": m.job_id, "build": int(n), **{k: v for k, v in grid.items() if k != "place_index"}}
     return with_regions(out)
 
 
@@ -121,13 +131,13 @@ async def build_compare_picture(n: int, name: str, part=Depends(part_session)):
     """A comparison's same-camera picture of the build (engineer/ws_tools/checks_compare), as its card links it."""
     from fastapi import Response
 
-    from meshpipeline.render.grid_payload import get_compare_picture
+    from meshpipeline.application.build_mesh import get_compare_picture
     sid = _sid_of(part)
-    job = await _job_of(sid, n)
+    m = await _mesh_of(sid, n)
     try:
-        png = await asyncio.to_thread(get_compare_picture, job, name)
+        png = await asyncio.to_thread(get_compare_picture, m, name)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("compare picture unreadable for job %s: %s", job, type(exc).__name__)
+        logger.warning("compare picture unreadable for %s: %s", m.label, type(exc).__name__)
         raise HTTPException(503, STORE_DOWN) from exc
     if not png:
         raise HTTPException(404, NO_PICTURE.format(n=n))

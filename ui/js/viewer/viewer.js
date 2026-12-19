@@ -165,7 +165,7 @@ export async function openViewer(job,anchorEl,opts){
   const upAxis=savedUp(_up.scope,_up.id)||'+z';
   box.innerHTML=`<div class="v-bar">
       <div class="v-sec v-head rp-head">
-        ${verdictHtml(verdictOf(opts))}
+        ${opts.noMesh?'':verdictHtml(verdictOf(opts))}
         <div class="v-row"><span class="v-status" id="v-status-${job}">loading…</span></div>
       </div>
       ${opts.unreviewed?`<div class="v-why">
@@ -315,9 +315,27 @@ export async function openViewer(job,anchorEl,opts){
   // then (and while fetching) the viewport shows the loading screen
   const start=async()=>{
     // A BUILD WITH NO MESH TO SHOW (still building, or not delivered: its mesh was not kept): the canvas says so in
-    // words, and nothing is fetched
+    // words, and the head has no verdict (it read "Passed." over a build still building). A build still building
+    // shows the part's CAD meanwhile (opts.cadSkin: the check's skin), its words on the status line; a part with no
+    // skin to draw keeps the words on the canvas
     if(opts.noMesh){const l=document.getElementById('v-load-'+job);if(l)l.innerHTML=`<div>${esc(opts.noMesh)}</div>`;
-      const st=document.getElementById('v-status-'+job);if(st)st.textContent='';return;}
+      const st=document.getElementById('v-status-'+job);if(st)st.textContent='';
+      if(!opts.cadSkin)return;
+      try{
+        await loadVtk();
+        const uiCfg={...VIEWER_FALLBACK};
+        const cr=await fetch('/api/v1/client-config',{headers:headers()}).catch(()=>null);
+        if(cr&&cr.ok)Object.assign(uiCfg,(await cr.json()).viewer||{});
+        const skin=await opts.cadSkin();
+        if(!skin||!box.isConnected)return;
+        initViewer(job,skin,uiCfg);
+        document.getElementById('v-load-'+job)?.remove();
+        // the badge counted the CAD skin's faces as if they were the build's: under a build with no mesh it names the part
+        const cnt=document.getElementById('v-count-'+job);if(cnt)cnt.textContent='Your part (CAD)';
+        const st2=document.getElementById('v-status-'+job);
+        if(st2){st2.textContent=`${opts.noMesh} This is your part.`;st2.title=st2.textContent;}
+      }catch(e){console.warn('the part is not drawn under a build still building:',e&&e.message);}
+      return;}
     try{
       await loadVtk();
       // policy values come from the backend (single source of truth in settings, served by

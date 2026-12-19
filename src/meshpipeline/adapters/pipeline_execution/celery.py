@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 
 from meshpipeline.adapters.pipeline_execution.celery_app import celery_app
 from meshpipeline.application.geometry_check import (
@@ -228,6 +229,24 @@ def start_study_worker(*, study_id: str, build: int) -> None:
     the study and build so a second start of the same worker is the same task."""
     study_worker_turn.apply_async(kwargs={"study_id": str(study_id), "build": int(build)},
                                   task_id=f"study-{study_id}-b{int(build)}", queue=study_cfg.STUDY_QUEUE)
+
+
+STUDY_VIEW_TASK = "worker.tasks.study_build_view"
+
+
+@celery_app.task(name=STUDY_VIEW_TASK, bind=False, max_retries=0)
+def study_build_view(**kwargs) -> dict:
+    # THE BACKFILL OF A FAMILY OR STUDY BUILD'S 3D VIEW (19 Dec): a build delivered before its worker kept its view gets
+    # it made from its kept mesh, on a worker that has the meshers (application/study_workers.remake_view). Seconds to
+    # a minute; asked for once by a read (application/build_mesh.ask_remake).
+    from meshpipeline.application.study_workers import remake_view
+    return remake_view(str(kwargs.get("study_id") or ""), int(kwargs.get("build") or 0))
+
+
+def ask_study_build_view(*, study_id: str, build: int) -> None:
+    """The build-mesh remaker (runtime/composition installs it): one remake on the geometry queue."""
+    study_build_view.apply_async(kwargs={"study_id": str(study_id), "build": int(build)},
+                                 task_id=f"study-view-{study_id}-b{int(build)}-{uuid.uuid4().hex[:6]}")
 
 
 def _install_study_starter() -> None:
