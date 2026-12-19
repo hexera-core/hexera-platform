@@ -198,7 +198,7 @@ export const Stage = {
     if(role==='user'){const att=extra?attHtml(extra.attachments,extra.faces,extra.sid):'';
       g.innerHTML=`<div class="who">${esc(who||'You')}</div>${att}${String(text||'').trim()||!att?`<div class="bub">${mdBlock(text)}</div>`:''}`;}
     // A REPLY AS FORMATTED TEXT (core/format.mdChat): paragraphs, lists, bold and tables, never raw HTML
-    else g.innerHTML=`<div class="who">${esc(who||'Hexera')}</div><div class="txt md">${mdChat(prettyText(displayText(text)))}</div>`;
+    else g.innerHTML=`<div class="who">${esc(who||'Hexera')}</div><div class="txt md">${mdChat(prettyText(displayText(text,extra&&extra.msg&&extra.msg.check_mark)))}</div>`;
     this.col().appendChild(g);this.scrollBottom(role==='user');
     // a reply that just arrived, whole and checked, is typed out quickly (render/reveal.js); a reopened one shows whole
     if(role!=='user'&&extra&&extra.typed)typeOut(g.querySelector('.txt'));

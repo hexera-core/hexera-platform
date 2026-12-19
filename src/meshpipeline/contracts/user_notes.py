@@ -262,12 +262,25 @@ def shown(note: Any) -> dict:
     return out
 
 
+#: which of the app's marks a message began with, as the browser is told it (`check_mark`): the part check confirmed
+#: (its declaration, drawn as the short "Confirmed" card) or the part still drawn
+CHECK_MARKS: dict[str, str] = {SYSTEM_LEADS[0]: "confirmed", SYSTEM_LEADS[1]: "drawing"}
+
+
+def check_mark(text: Any) -> str:
+    """"confirmed" | "drawing" for a text that begins with that app mark, else "". Pure."""
+    t = str(text or "").lstrip()
+    return next((name for lead, name in CHECK_MARKS.items() if t.startswith(lead)), "")
+
+
 def for_browser(message: Any) -> Any:
     """One stored chat message as the browser receives it: an attachment row loses its read text, the rest is
-    as stored."""
+    as stored. An assistant message the app marked comes without its mark, and says which it was (`check_mark`):
+    the page draws a confirmed check's declaration as its short card from that, never from words in the text."""
     if isinstance(message, Mapping) and message.get("role") == "assistant" \
             and without_lead(message.get("content")) != str(message.get("content") or ""):
-        message = {**message, "content": without_lead(message.get("content"))}     # (the app's mark is not words)
+        message = {**message, "content": without_lead(message.get("content")),     # (the app's mark is not words)
+                   "check_mark": check_mark(message.get("content"))}
     if not isinstance(message, Mapping) or not message.get("attachments"):
         return message
     return {**message, **shown(message)}
