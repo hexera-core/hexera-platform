@@ -10,7 +10,8 @@ from meshpipeline.engineer.controls import EXPORTS_BUILT
 
 _PLACE = {"description": "a part 'P3', a face 'F12', an edge 'E7', 'all', or a region in mm: "
                          "{'box': [xmin,ymin,zmin,xmax,ymax,zmax]} | {'sphere': [x,y,z,r]} | {'point': [x,y,z], "
-                         "'radius_mm': r}"}
+                         "'radius_mm': r} | {'cylinder': [x1,y1,z1,x2,y2,z2,r]} | {'cone': [x1,y1,z1,x2,y2,z2,r1,r2]} "
+                         "(a cone: r1 at the first end, r2 at the second, 0 at a tip)"}
 _PLACES = {"type": "array", "items": _PLACE}
 _SOURCE = {
     "type": "object",

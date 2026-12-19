@@ -239,9 +239,12 @@ def _build(job: dict[str, Any]) -> None:
                 box_lo[ax] -= SIDES * length
                 box_hi[ax] += SIDES * length
         far = max(FAR_CELL_SHARE * length, 4.0 * wall_cell)
-        # a size on a region (a box or a ball in the air: a wake, a gap) refines the air there, growing back out
+        # a size on a region (a box, a sphere, a point with a radius, a cylinder or a cone in the air: a wake, a gap,
+        # a jet) refines the air there, growing back out. Cylinders, cones and points were dropped without a word
+        # until 18 Dec (the wall's sizer said them done or "not a part"): every region kind the commands take is built
+        from meshpipeline.engineer.gmsh_sizes import REGION_KINDS, region_field
         regions = [(r, float(c["size_mm"])) for c in controls if c.get("op") == "size"
-                   for r in c.get("where") or [] if isinstance(r, dict) and ("box" in r or "sphere" in r)]
+                   for r in c.get("where") or [] if isinstance(r, dict) and any(k in r for k in REGION_KINDS)]
         result["notes"].append(f"far field: a box {UPSTREAM:g} body lengths upstream, {DOWNSTREAM:g} downstream, "
                                f"{SIDES:g} to each side; far cells {far:.3g} mm (route defaults)")
         growth = next((float(c["rate"]) for c in reversed(controls) if c.get("op") == "growth"), 1.3)
@@ -309,20 +312,7 @@ def _build(job: dict[str, Any]) -> None:
         fields = [th]
         for r, size in regions:
             ramp = max(far - size, 0.0) / max(growth - 1.0, 1e-6)
-            if "box" in r:
-                x0, y0, z0, x1, y1, z1 = (float(v) for v in r["box"])
-                f = gmsh.model.mesh.field.add("Box")
-                for key, val in (("XMin", min(x0, x1)), ("XMax", max(x0, x1)), ("YMin", min(y0, y1)),
-                                 ("YMax", max(y0, y1)), ("ZMin", min(z0, z1)), ("ZMax", max(z0, z1)),
-                                 ("VIn", size), ("VOut", far), ("Thickness", ramp)):
-                    gmsh.model.mesh.field.setNumber(f, key, float(val))
-            else:
-                x, y, z, rad = (float(v) for v in r["sphere"])
-                f = gmsh.model.mesh.field.add("Ball")
-                for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", rad), ("VIn", size),
-                                 ("VOut", far), ("Thickness", ramp)):
-                    gmsh.model.mesh.field.setNumber(f, key, float(val))
-            fields.append(f)
+            fields.append(region_field(gmsh.model.mesh.field, r, size, far, ramp))
         if len(fields) > 1:
             both = gmsh.model.mesh.field.add("Min")
             gmsh.model.mesh.field.setNumbers(both, "FieldsList", fields)

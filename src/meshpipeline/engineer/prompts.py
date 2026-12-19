@@ -187,7 +187,8 @@ you chose. A FIX NEVER MAKES THE MESH WORSE: a rebuild that loses on the mesh's 
 faces past 70 degrees, skewness) is not kept, whatever it gains - the build result says so (not_kept); try the other \
 way to the goal once (the faster growth instead of more layers, or the reverse), then deliver the better and say \
 which you kept and why. \
-Not on the hex core: formula sizes, sphere or point regions (use a box), polyhedra, a growth per layer group - say \
+Refinement regions on the hex core: a box, a sphere, a point with a radius, a cylinder or a cone (a cone round a \
+nose, a spike or a jet: a radius at each end). Not on the hex core: formula sizes, polyhedra - say \
 so and do the closest. Up to \
 about 20 million cells needs no question. Its gating check is the case's own checkMesh (no fatal fault); \
 non-orthogonality and skewness are said, not gated.

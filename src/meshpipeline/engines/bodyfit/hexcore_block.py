@@ -837,7 +837,8 @@ def coarse_marks(spec: dict, tris_m: np.ndarray) -> list[dict]:
 
 
 def region_dict(r: dict) -> str:
-    """One refinement region as snappyHexMesh geometry (metres): a box, a sphere or a cylinder; '' for anything else."""
+    """One refinement region as snappyHexMesh geometry (metres): a box, a sphere, a cylinder or a cone (OpenFOAM's
+    searchableCone, solid: no inner radius); '' for anything else."""
     def v(xs) -> str:
         return "(" + " ".join(f"{float(x):.9g}" for x in xs) + ")"
     if r.get("box"):
@@ -850,6 +851,10 @@ def region_dict(r: dict) -> str:
     if r.get("cylinder"):
         c = [float(x) for x in r["cylinder"]]
         return f"type searchableCylinder; point1 {v(c[:3])}; point2 {v(c[3:6])}; radius {c[6]:.9g};"
+    if r.get("cone"):
+        c = [float(x) for x in r["cone"]]
+        return (f"type searchableCone; point1 {v(c[:3])}; radius1 {c[6]:.9g}; innerRadius1 0; "
+                f"point2 {v(c[3:6])}; radius2 {c[7]:.9g}; innerRadius2 0;")
     return ""
 
 

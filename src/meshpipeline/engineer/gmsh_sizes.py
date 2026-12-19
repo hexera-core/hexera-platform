@@ -8,7 +8,8 @@
     base    = Min over parts of Constant(part's size)          - a part's own size through its volume
               (a part whose size is a graded/expression field "within" it takes that field instead)
               plus a blend off every face two parts share (the finer part's size growing into the coarser one)
-    middle  = Max(base, every size asked COARSER than what is under it)   - Constant / Box / Ball with 0 outside
+    middle  = Max(base, every size asked COARSER than what is under it)   - Constant / Box / Ball / MathEval with 0
+              outside (a cylinder or a cone region is a MathEval of how far a point is outside it: region_field)
     final   = Min(middle, every size asked FINER, every graded or expression size, automatic refinement)
               - each finer size grows away at the growth rate and stops where it reaches the size around it
 
@@ -28,6 +29,60 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
+#: the regions in space a size can be set in (engineer/controls.py checks their shapes)
+REGION_KINDS = ("box", "sphere", "point", "cylinder", "cone")
+
+
+def _f(v: float) -> str:
+    """A number as gmsh's MathEval reads it: fixed point, never an exponent, in brackets (so x-(-50) never reads x--50)."""
+    return f"({float(v):.6f})"
+
+
+def axis_region_expr(ref: dict, inside: float, outside: float, thickness: float) -> str:
+    """A cylinder [x1, y1, z1, x2, y2, z2, r] or a cone [x1, y1, z1, x2, y2, z2, r1, r2] (mm) as a gmsh MathEval:
+    `inside` within it, going over to `outside` across `thickness` past its side or its ends (as Box and Ball do).
+    gmsh's own Cylinder field has no ramp and its Frustum field sized nothing (18 Dec lab: a 200 mm box meshed to no
+    tetrahedra); this one measured 5.1-5.5 mm edges inside a 4 mm cone and grew to the far size past it."""
+    c = [float(v) for v in (ref["cone"] if "cone" in ref else ref["cylinder"])]
+    a, b = c[:3], c[3:6]
+    r1, r2 = (c[6], c[7]) if "cone" in ref else (c[6], c[6])
+    L = math.dist(a, b) or 1e-9
+    u = [(b[i] - a[i]) / L for i in range(3)]
+    dx, dy, dz = (f"(x-{_f(a[0])})", f"(y-{_f(a[1])})", f"(z-{_f(a[2])})")
+    s = f"({dx}*{_f(u[0])}+{dy}*{_f(u[1])}+{dz}*{_f(u[2])})"                 # along the axis from the first end
+    radial = f"sqrt(max({dx}*{dx}+{dy}*{dy}+{dz}*{dz}-{s}*{s},0))"
+    here = f"({_f(r1)}+{_f(r2 - r1)}*min(max({s}/{_f(L)},0),1))"           # the radius at this point's place
+    out = f"max(max({radial}-{here},max(-{s},{s}-{_f(L)})),0)"               # how far outside (0 inside)
+    return f"{_f(inside)}+{_f(outside - inside)}*min(1,{out}/{_f(max(thickness, 1e-3))})"
+
+
+def region_field(f, ref: dict, inside: float, outside: float, thickness: float) -> int:
+    """One region (mm) as a gmsh size field: a Box, a Ball (a sphere, or a point with radius_mm), or a MathEval for a
+    cylinder or a cone - `inside` within it, `outside` past it, over `thickness`. `f` is gmsh.model.mesh.field."""
+    if "box" in ref:
+        x0, y0, z0, x1, y1, z1 = (float(v) for v in ref["box"])
+        b = f.add("Box")
+        for key, val in (("XMin", min(x0, x1)), ("XMax", max(x0, x1)), ("YMin", min(y0, y1)),
+                         ("YMax", max(y0, y1)), ("ZMin", min(z0, z1)), ("ZMax", max(z0, z1)),
+                         ("VIn", inside), ("VOut", outside), ("Thickness", thickness)):
+            f.setNumber(b, key, float(val))
+        return b
+    if "cylinder" in ref or "cone" in ref:
+        m = f.add("MathEval")
+        f.setString(m, "F", axis_region_expr(ref, inside, outside, thickness))
+        return m
+    if "sphere" in ref:
+        x, y, z, r = (float(v) for v in ref["sphere"])
+    else:
+        x, y, z = (float(v) for v in ref["point"])
+        r = float(ref.get("radius_mm") or 0.0)
+    b = f.add("Ball")
+    for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", r), ("VIn", inside),
+                     ("VOut", outside), ("Thickness", thickness)):
+        f.setNumber(b, key, float(val))
+    return b
+
+
 #: automatic refinement's defaults (the engineer can change both with an auto_refinement command)
 POINTS_PER_CIRCLE = 12
 THROUGH_THICKNESS = 2
@@ -42,7 +97,7 @@ PLATEAU_ROWS = 20
 
 def _ref_kind(ref: Any) -> tuple[str, Any]:
     if isinstance(ref, dict):
-        for key in ("box", "sphere", "point"):
+        for key in REGION_KINDS:
             if key in ref:
                 return key, ref
         return "unknown", ref
@@ -158,24 +213,7 @@ class Sizer:
         return r
 
     def _region(self, ref: dict, inside: float, outside: float, thickness: float) -> int:
-        if "box" in ref:
-            x0, y0, z0, x1, y1, z1 = (float(v) for v in ref["box"])
-            b = self.f.add("Box")
-            for key, val in (("XMin", min(x0, x1)), ("XMax", max(x0, x1)), ("YMin", min(y0, y1)),
-                             ("YMax", max(y0, y1)), ("ZMin", min(z0, z1)), ("ZMax", max(z0, z1)),
-                             ("VIn", inside), ("VOut", outside), ("Thickness", thickness)):
-                self.f.setNumber(b, key, val)
-            return b
-        if "sphere" in ref:
-            x, y, z, r = (float(v) for v in ref["sphere"])
-        else:
-            x, y, z = (float(v) for v in ref["point"])
-            r = float(ref.get("radius_mm") or 0.0)
-        b = self.f.add("Ball")
-        for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", r), ("VIn", inside),
-                         ("VOut", outside), ("Thickness", thickness)):
-            self.f.setNumber(b, key, val)
-        return b
+        return region_field(self.f, ref, inside, outside, thickness)
 
     def _grow(self, size: float, around: float) -> float:
         return max(around - size, 0.0) / max(self.growth - 1.0, 1e-6)
@@ -318,7 +356,7 @@ class Sizer:
                 any_done = any_done or kind == "all" or v in self.vols
                 notes.append(f"{'every part' if kind == 'all' else r} at {size:g} mm")
                 continue
-            if kind in ("box", "sphere", "point"):
+            if kind in REGION_KINDS:
                 under = self._owner_base()
                 if size < under:
                     self.finer.append(self._region(v, size, HUGE, self._grow(size, under)))
