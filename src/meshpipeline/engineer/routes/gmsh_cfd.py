@@ -22,6 +22,13 @@ MODULE = "meshpipeline.engineer.routes.gmsh_cfd"
 #: unless the engineer commands them (a size on a region box sets the far cell)
 UPSTREAM, DOWNSTREAM, SIDES = 3.0, 6.0, 3.0
 FAR_CELL_SHARE = 0.5
+#: gmsh's tetrahedra come out coarser than its size field: the median element size (each element's mean edge, the
+#: product's measure) was 1.345x the field value inside a box, sphere, point, cylinder and cone alike at 2-12 mm
+#: (1.33-1.40; 18 Dec lab, the wing on this route, Delaunay 3D + Optimize). A region's field asks this much finer so
+#: the size the engineer asked is the size that lands - and the row says what was measured.
+TET_EDGE_PER_FIELD = 1.345
+#: a region whose measured median is within this share of the asked size is said to be at it
+REGION_LAND_TOL = 0.05
 
 
 def flow_of(controls: list[dict[str, Any]], extent) -> tuple[int, int, str]:
@@ -243,7 +250,7 @@ def _build(job: dict[str, Any]) -> None:
         # a jet) refines the air there, growing back out. Cylinders, cones and points were dropped without a word
         # until 18 Dec (the wall's sizer said them done or "not a part"): every region kind the commands take is built
         from meshpipeline.engineer.gmsh_sizes import REGION_KINDS, region_field
-        regions = [(r, float(c["size_mm"])) for c in controls if c.get("op") == "size"
+        regions = [(c.get("id"), r, float(c["size_mm"])) for c in controls if c.get("op") == "size"
                    for r in c.get("where") or [] if isinstance(r, dict) and any(k in r for k in REGION_KINDS)]
         result["notes"].append(f"far field: a box {UPSTREAM:g} body lengths upstream, {DOWNSTREAM:g} downstream, "
                                f"{SIDES:g} to each side; far cells {far:.3g} mm (route defaults)")
@@ -310,9 +317,9 @@ def _build(job: dict[str, Any]) -> None:
                          ("DistMax", max(far - wall_cell, 0.0) / max(growth - 1.0, 1e-6))):
             gmsh.model.mesh.field.setNumber(th, key, float(val))
         fields = [th]
-        for r, size in regions:
+        for _cid, r, size in regions:
             ramp = max(far - size, 0.0) / max(growth - 1.0, 1e-6)
-            fields.append(region_field(gmsh.model.mesh.field, r, size, far, ramp))
+            fields.append(region_field(gmsh.model.mesh.field, r, size / TET_EDGE_PER_FIELD, far, ramp))
         if len(fields) > 1:
             both = gmsh.model.mesh.field.add("Min")
             gmsh.model.mesh.field.setNumbers(both, "FieldsList", fields)
@@ -336,6 +343,7 @@ def _build(job: dict[str, Any]) -> None:
                 result["applied"].append({"id": c.get("id"), "op": "elements", "done": False,
                                           "note": "this route makes prisms on the wall and tetrahedra in the air"})
         facts, arrays = GF.mesh_facts(gmsh)
+        region_rows(regions, result["applied"], arrays["C"], arrays["H"])
         prisms = int(facts["kinds"].get("prisms", 0))
         if layers:
             built = prisms / max(len(T), 1)
@@ -373,6 +381,41 @@ def _build(job: dict[str, Any]) -> None:
         write_json(out / "result.json", result)
         if gmsh.isInitialized():
             gmsh.finalize()
+
+
+def region_words(ref: dict[str, Any], asked: float, C, H) -> tuple[str, bool]:
+    """(words, landed) for one region after the build: the measured median element size inside it against the asked
+    size - "at" only when it landed within REGION_LAND_TOL, otherwise how much coarser or finer, with the number."""
+    import numpy as np
+
+    from meshpipeline.engineer.mesh_facts import inside_region
+
+    kind = next(k for k in ("box", "sphere", "point", "cylinder", "cone") if k in ref)
+    sel = inside_region(ref, np.asarray(C), nearest=False) if len(C) else np.zeros(0, dtype=bool)
+    if not sel.any():
+        return (f"the {kind} region holds no cell of the air (it lies inside the body or outside the far-field box), "
+                f"so its {asked:g} mm sizes nothing"), False
+    got = float(np.median(np.asarray(H)[sel]))
+    off = got / asked - 1.0
+    if abs(off) <= REGION_LAND_TOL:
+        return f"the {kind} region measured {got:.3g} mm against the {asked:g} mm asked (median element size)", True
+    return (f"the {kind} region measured {got:.3g} mm, {abs(off) * 100:.0f}% {'coarser' if off > 0 else 'finer'} "
+            f"than the {asked:g} mm asked (median element size)"), off < 0
+
+
+def region_rows(regions: list[tuple[Any, dict[str, Any], float]], applied: list[dict[str, Any]], C, H) -> None:
+    """Each size command's region words become what was measured inside the region (the wall's sizer wrote what was
+    asked, before any tetrahedron existed). A region that came out coarser than asked makes its command not done."""
+    for cid, ref, asked in regions:
+        row = next((a for a in applied if a.get("id") == cid and a.get("op") == "size"), None)
+        if row is None:
+            continue
+        words, landed = region_words(ref, asked, C, H)
+        kind = next(k for k in ("box", "sphere", "point", "cylinder", "cone") if k in ref)
+        said = f"the {kind} region at {asked:g} mm"
+        note = str(row.get("note") or "")
+        row["note"] = note.replace(said, words, 1) if said in note else "; ".join(x for x in (note, words) if x)
+        row["done"] = bool(row.get("done")) and landed
 
 
 def unused_rows(controls: list[dict[str, Any]], applied: list[dict[str, Any]]) -> None:
