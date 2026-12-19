@@ -446,12 +446,12 @@ def _openfoam(out: Path) -> dict[str, Any]:
         prefix = f"source {bashrc} >/dev/null 2>&1; "
     else:
         prefix = ""
+    # the body-fitted route's case files: controlDict, fvSchemes, fvSolution. checkMesh on OpenFOAM v2412 reads
+    # fvSchemes and stopped with "cannot find file system/fvSchemes" on every build of this route until 18 Dec
+    from meshpipeline.engines.bodyfit.case_scaffold import write_case_skeleton
     (case / "system").mkdir(parents=True, exist_ok=True)
     (case / "constant").mkdir(parents=True, exist_ok=True)
-    (case / "system" / "controlDict").write_text(
-        "FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\n"
-        "application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;\n"
-        "writeControl timeStep; writeInterval 1;\n", encoding="utf-8")
+    write_case_skeleton(case)
     words = []
     ok = True
     for cmd, log in (("gmshToFoam ../mesh_m.msh -case .", "gmshToFoam.log"), ("checkMesh -case .", "checkMesh.log")):
