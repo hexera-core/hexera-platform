@@ -260,6 +260,25 @@ def test_the_engineer_shows_a_workspace_tools_pictures_to_opus(registry_snapshot
     assert got == {"look": "workers #5"} and pics == [url] and ended is False
 
 
+def test_report_to_lead_still_runs_while_the_worker_must_write_its_report(registry_snapshot, monkeypatch):
+    from meshpipeline.application import study_service as SS
+    from meshpipeline.engineer.session import EngineerSession
+    registry_snapshot.load_all()
+    kept: dict[str, Any] = {}
+    monkeypatch.setattr(SS, "worker_report", lambda sid, b, summary, pics, **more: kept.update(summary=summary))
+    s = EngineerSession.__new__(EngineerSession)
+    s.t, s.role, s.on_tool = {"phase": "must_report", "mode": "build"}, "worker", None
+    s.brief = {"study_id": "st_1", "build": 5}
+    assert s._lead_waits_for_report()                                       # not sent yet: asked once
+    got, _, _ = asyncio.run(s._call_registered(registry_snapshot.registered("report_to_lead"), {"summary": "ok"}))
+    assert got["kept"] and kept["summary"] == "ok" and s.t["reported_to_lead"]
+    assert not s._lead_waits_for_report()
+    s.t = {"phase": "must_report", "mode": "build", "lead_report_asked": True}
+    assert not s._lead_waits_for_report()                                   # asked once only, never blocked
+    s.t, s.brief, s.role = {"phase": "must_report", "mode": "build"}, None, "lead"
+    assert not s._lead_waits_for_report()                                   # the user's chat is never asked
+
+
 # ------------------------------------------------------------------------------------------------- a real worker
 gmsh_needed = pytest.mark.skipif(not __import__("importlib").util.find_spec("gmsh"), reason="gmsh")
 
@@ -310,3 +329,41 @@ def test_a_real_worker_turn_keeps_its_tries_numbers_spots_and_every_picture(tmp_
     assert rec["report_to_lead"]["summary"] == "Built at 6 mm."
     assert {v["tool"] for v in rec["looks"].values()} >= {"look_bad_elements", "look_views", "look_picture"}
     json.dumps(rec, default=str)                                             # it is kept as JSON
+
+
+@gmsh_needed
+def test_a_worker_that_goes_straight_to_report_is_asked_once_for_its_lead_report(tmp_path, store, registry_snapshot,
+                                                                                monkeypatch):
+    from tests.unit.engineer import synthetic_parts as SP
+    from tests.unit.engineer.recorded import checker_passes, decide, derived
+
+    from meshpipeline.application import study_service as SS
+    from meshpipeline.engineer.ports import Recorded, reply
+    from meshpipeline.engineer.routes.gmsh_fea import GmshFea
+    from meshpipeline.engineer.session import EngineerSession
+    registry_snapshot.load_all()
+    kept: dict[str, Any] = {}
+    monkeypatch.setattr(SS, "worker_report", lambda sid, b, summary, pics, **more: kept.update(
+        summary=summary, pictures=pics, **more))
+    monkeypatch.setattr(SS, "stopping", lambda sid: False)
+    cad = SP.bracket_with_holes(tmp_path)
+    line = {"id": "A1", "says": "about 6 mm", "kind": "asked", "measure": {"what": "element_size", "where": ["all"]},
+            "target": 6.0, "tolerance_pct": 60}
+    eng = Recorded([
+        reply(("set_size", {"where": ["all"], "size_mm": 6.0, "sources": {"size_mm": derived("the brief's 6 mm")}}),
+              ("state_plan", {"message": "6 mm.", "acceptance": [line]}), ("build", {})),
+        reply(("look_bad_elements", {"build": "latest", "closeups": 2}), ("look_views", {"show": ["iso"]}),
+              ("look_picture", {"show": "mesh"})),
+        reply(decide("deliver")),
+        reply(("report", {"message": "Delivered b1."})),
+        reply(("report_to_lead", {"summary": "Built at 6 mm.", "found": ["the worst elements at the holes"],
+                                  "fixed": [], "left": ["the holes' worst elements"], "pictures": ["L1"]})),
+    ], when_empty=reply(("report", {"message": "Delivered b1."})))
+    s = EngineerSession(tmp_path / "w", purpose="fea", routes={"gmsh": GmshFea(cad)}, engineer=eng,
+                        checker=checker_passes(), role="worker",
+                        brief={"study_id": "st_1", "build": 5, "round": 1, "session_id": "s1"})
+    out = asyncio.run(s.turn("[You are a worker engineer of the study \"Best shape\": build #5 of round 1.]"))
+    said = [m.get("content") for m in eng.requests[-1][0] if m.get("role") == "tool"]      # the whole turn, once
+    assert out.delivered == "b1" and s.t["report"], said
+    assert sum("reports to its lead first" in str(x) for x in said) == 1, said        # asked once
+    assert kept.get("summary") == "Built at 6 mm." and kept["left"] == ["the holes' worst elements"], said

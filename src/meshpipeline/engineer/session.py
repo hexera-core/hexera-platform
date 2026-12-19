@@ -999,10 +999,19 @@ class EngineerSession:
         extra = WS.prompt_text(self.role)
         return base + (f"\n\n{WS_PROMPT_MARK}\n{extra}" if extra else "")
 
+    def _lead_waits_for_report(self) -> bool:
+        """A study worker about to write its report without having sent its lead report_to_lead (asked once only)."""
+        brief = getattr(self, "brief", None)
+        if self.role != "worker" or not (isinstance(brief, dict) and brief.get("study_id")):
+            return False
+        if self.t.get("reported_to_lead") or self.t.get("lead_report_asked"):
+            return False
+        return WS.registered("report_to_lead") is not None
+
     async def _call_registered(self, entry: Any, a: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
         """A workspace package's tool (ws_registry): refused when this moment does not allow it, else its handler with
         this session; an error goes back to Opus as one line and never ends the turn."""
-        if self.t["phase"] == "must_report":
+        if self.t["phase"] == "must_report" and "report" not in entry.lists:
             return {"refused": "write the report now (report)"}, [], False
         why = WS.allowed(entry, role=self.role, mode=str(self.t.get("mode") or "build"),
                          running=bool(self.t.get("running")))
@@ -2212,6 +2221,12 @@ class EngineerSession:
     async def _t_report(self, a, out):
         if self.t["phase"] != "must_report" and not (self.t.get("unchanged") and not self.t["builds"]):
             return {"refused": "decide deliver first: the review and the product's check go over the mesh first"}
+        if self._lead_waits_for_report():
+            # (a study worker that goes straight to report leaves its lead with nothing: asked once, never blocked)
+            self.t["lead_report_asked"] = True
+            return {"refused": "a study worker reports to its lead first: call report_to_lead with everything (a "
+                               "short summary, every bad spot you found, what you fixed, what you left, and the "
+                               "pictures of those spots), then report"}
         if not self.t.get("best"):
             await self._safety_build()
         message = str(a.get("message") or "").strip()

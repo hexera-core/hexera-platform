@@ -24,8 +24,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: the tool lists a registered tool may be in: a build turn's LOOK and ACT, a talk turn, and while a run is going
-LISTS = frozenset({"look", "act", "talk", "running"})
+#: the tool lists a registered tool may be in: a build turn's LOOK and ACT, a talk turn, while a run is going, and
+#: while a build turn must write its report ("report")
+LISTS = frozenset({"look", "act", "talk", "running", "report"})
 #: who calls a tool or reads a prompt: the user's chat (the lead) or a study worker
 ROLES = frozenset({"lead", "worker"})
 #: every hook point (spec 5.1); a name outside this set is refused when registered
@@ -70,7 +71,8 @@ def _check(values: Any, allowed: frozenset[str], what: str) -> frozenset[str]:
 # ------------------------------------------------------------------------------------------------------------- tools
 def tool(spec: dict[str, Any], *, lists=("talk",), roles=("lead",)):
     """Register handler(session, args) -> dict (it may be async) as an Opus tool. `spec` is what engineer/tools._tool()
-    makes. `lists`: any of "look", "act", "talk", "running" ("running" = allowed while a run is going). `roles`: "lead"
+    makes. `lists`: any of "look", "act", "talk", "running", "report" ("running" = allowed while a run is going,
+    "report" = allowed after decide deliver, while the turn must write its report). `roles`: "lead"
     (the user's chat) and/or "worker" (a study worker). A name already taken by another module is refused."""
     name = str(((spec or {}).get("function") or {}).get("name") or "")
     if not name:

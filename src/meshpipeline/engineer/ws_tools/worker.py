@@ -52,8 +52,8 @@ WORKER_PROMPT = (
     "Start from the commands already set; what you may change is said by your mode (as set: build once, change "
     "nothing; fix bad spots: local fixes after the first build; free: anything that helps meet the limits). Measure "
     "what the lead asked for, look at the mesh and its bad spots, then call report_to_lead with everything: a short "
-    "summary, every bad spot you found, what you fixed, what you left, and the pictures of those spots; then deliver "
-    "with report.")
+    "summary, every bad spot you found, what you fixed, what you left, and the pictures of those spots (it still "
+    "works after decide deliver); then deliver with report.")
 
 
 def _brief(session: Any) -> dict[str, Any]:
@@ -66,7 +66,7 @@ def _lines(v: Any) -> list[str]:
     return [" ".join(str(x).split())[:MAX_LINE] for x in items if str(x or "").strip()]
 
 
-@tool(REPORT_TO_LEAD, lists=("act", "running"), roles=("worker",))
+@tool(REPORT_TO_LEAD, lists=("act", "running", "report"), roles=("worker",))
 def report_to_lead(session: Any, args: dict[str, Any]) -> dict[str, Any]:
     """Keep the worker's whole report - summary, found, fixed, left and pictures - with its place in the round, for
     the lead and the build's record."""
@@ -85,6 +85,9 @@ def report_to_lead(session: Any, args: dict[str, Any]) -> dict[str, Any]:
     found, fixed, left = _lines(args.get("found")), _lines(args.get("fixed")), _lines(args.get("left"))
     from meshpipeline.application import study_service as SS
     SS.worker_report(str(b["study_id"]), int(b["build"]), summary, pics, found=found, fixed=fixed, left=left)
+    turn = getattr(session, "t", None)
+    if isinstance(turn, dict):
+        turn["reported_to_lead"] = True
     return {"kept": True, "pictures": len(pics), "found": len(found), "fixed": len(fixed), "left": len(left),
             "next": "deliver with report"}
 
