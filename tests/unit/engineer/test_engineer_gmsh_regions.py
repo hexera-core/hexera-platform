@@ -62,3 +62,36 @@ def test_a_cylinder_on_a_slanted_axis_is_measured_along_its_own_axis():
 def test_the_expression_reads_negative_places_without_a_double_minus():
     expr = axis_region_expr({"cone": [-50, 0, 0, 50, 0, 0, 5, 1]}, 2.0, 10.0, 4.0)
     assert "--" not in expr and "e-" not in expr and "e+" not in expr
+
+
+def _cells():
+    """A 1 mm lattice of cell centres over a 40 mm cube: 5 mm cells in x < 20, 6 mm beyond."""
+    g = np.arange(0.5, 40, 1.0)
+    C = np.array(np.meshgrid(g, g, g, indexing="ij")).reshape(3, -1).T
+    return C, np.where(C[:, 0] < 20, 5.0, 6.0)
+
+
+def test_a_region_row_says_the_measured_size_and_at_only_when_it_landed():
+    from meshpipeline.engineer.routes.gmsh_cfd import region_words
+    C, H = _cells()
+    words, landed = region_words({"box": [0, 0, 0, 15, 40, 40]}, 5.0, C, H)
+    assert landed and "measured 5 mm" in words and "at 5 mm" not in words, words
+    words, landed = region_words({"cone": [25, 20, 20, 38, 20, 20, 8, 3]}, 5.0, C, H)
+    assert not landed and "measured 6 mm, 20% coarser than the 5 mm asked" in words, words
+    words, landed = region_words({"sphere": [30, 20, 20, 5]}, 7.0, C, H)
+    assert landed and "14% finer than the 7 mm asked" in words, words
+    words, landed = region_words({"cylinder": [100, 0, 0, 120, 0, 0, 3]}, 5.0, C, H)
+    assert not landed and "holds no cell" in words, words
+
+
+def test_the_sizers_asked_words_become_the_measured_ones_in_order():
+    from meshpipeline.engineer.routes.gmsh_cfd import region_rows
+    C, H = _cells()
+    a, b = {"box": [0, 0, 0, 15, 40, 40]}, {"box": [25, 0, 0, 40, 40, 40]}
+    applied = [{"id": "C2", "op": "size", "done": True,
+                "note": "every part at 4 mm; the box region at 5 mm; the box region at 5 mm"}]
+    region_rows([("C2", a, 5.0), ("C2", b, 5.0)], applied, C, H)
+    note = applied[0]["note"]
+    assert note.startswith("every part at 4 mm; the box region measured 5 mm against the 5 mm asked"), note
+    assert note.endswith("the box region measured 6 mm, 20% coarser than the 5 mm asked (median element size)"), note
+    assert "region at 5 mm" not in note and applied[0]["done"] is False
