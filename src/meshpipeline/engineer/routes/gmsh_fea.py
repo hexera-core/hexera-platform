@@ -675,7 +675,32 @@ def _volume(gmsh, volume_factor: float) -> None:
 
 
 def _generate(gmsh, merges: dict[str, Any], cusps: list[dict[str, Any]] | None = None,
-              volume_factor: float = 1.0) -> list[dict[str, Any]]:
+              volume_factor: float = 1.0, notes: list[str] | None = None) -> list[dict[str, Any]]:
+    """The mesh (_generate_tets); hexahedra by splitting are split after it, every one valid (engineer/split_hex:
+    gmsh's own split put new nodes across a hole's seam and folded hexahedra there). `notes`: the build's notes, for
+    what the split kept straight. Returns the cusps closed."""
+    if int(gmsh.option.getNumber("Mesh.SubdivisionAlgorithm")) != 2:
+        return _generate_tets(gmsh, merges, cusps, volume_factor)
+    gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 0)
+    try:
+        done = _generate_tets(gmsh, merges, cusps, volume_factor)
+    finally:
+        gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 2)
+    try:
+        from meshpipeline.engineer import split_hex as SPLIT
+        said = SPLIT.words(SPLIT.split(gmsh, SLIVER_FLOOR))
+    except Exception as exc:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: gmsh's own split, as it was
+        print(f"split_hex failed, gmsh's split instead: {exc}", file=sys.stderr)
+        if not len(gmsh.model.mesh.getElementsByType(5)[0]):
+            gmsh.model.mesh.refine()
+        said = ""
+    if said and notes is not None:
+        notes.append(said)
+    return done
+
+
+def _generate_tets(gmsh, merges: dict[str, Any], cusps: list[dict[str, Any]] | None = None,
+                   volume_factor: float = 1.0) -> list[dict[str, Any]]:
     """The mesh: with tiny faces merged, the surfaces first and their nodes put back on the CAD (MESH-9); with cusps
     at split lines, the curves first and each split line aligned with its other edge, then the surfaces and the
     cusps closed (CUSP-1); then the volume. Returns the cusps closed. A mesh the cusps break is made again as drawn
@@ -809,11 +834,15 @@ def _rest_rowed(controls: list[dict[str, Any]], applied: list[dict[str, Any]]) -
 
 
 def _worst_tet10(gmsh) -> float | None:
-    """The worst minSICN over the 10-node tetrahedra (None when there are none)."""
-    tags, _n = gmsh.model.mesh.getElementsByType(11)
-    if not len(tags):
-        return None
-    return float(min(gmsh.model.mesh.getElementQualities(list(tags), "minSICN")))
+    """The worst minSICN over the quadratic elements: 10-node tetrahedra and 20- or 27-node hexahedra (a split mesh at
+    order 2), None when there are none."""
+    worst = None
+    for kind in (11, 17, 12):
+        tags, _n = gmsh.model.mesh.getElementsByType(kind)
+        if len(tags):
+            w = float(min(gmsh.model.mesh.getElementQualities(list(tags), "minSICN")))
+            worst = w if worst is None else min(worst, w)
+    return worst
 
 
 def _build(job: dict[str, Any]) -> None:
@@ -912,7 +941,7 @@ def _build(job: dict[str, Any]) -> None:
             gmsh.option.setNumber("Mesh.MeshSizeFactor", factor * whole_f)
             loaded, sizer, field, order, mesher, merges, structured, cusps = fresh_mesh(tried)
             tried = True
-            cusps_done = _generate(gmsh, merges, cusps, volume_f)
+            cusps_done = _generate(gmsh, merges, cusps, volume_f, result["notes"])
             n = sum(len(t) for t in gmsh.model.mesh.getElements(3)[1])
             tries.append((factor, n))
             if not target or n == 0 or abs(n / target - 1.0) <= COUNT_TOLERANCE:
@@ -923,7 +952,7 @@ def _build(job: dict[str, Any]) -> None:
             if best_f != tries[-1][0]:
                 gmsh.option.setNumber("Mesh.MeshSizeFactor", best_f * whole_f)
                 loaded, sizer, field, order, mesher, merges, structured, cusps = fresh_mesh(True)
-                cusps_done = _generate(gmsh, merges, cusps, volume_f)
+                cusps_done = _generate(gmsh, merges, cusps, volume_f, result["notes"])
             c = next(c for c in reversed(controls) if c.get("op") == "count_target")
             result["applied"].append({"id": c.get("id"), "op": "count_target", "done": True,
                                       "note": f"every size scaled by {best_f:.3g} to reach {best_n:,} elements "
