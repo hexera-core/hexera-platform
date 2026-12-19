@@ -558,6 +558,19 @@ def named_said(named: list[Mapping]) -> str:
 GROUP_PLACES = ("faces", "parts", "edges", "holes")
 
 
+def with_named_check(check: Any, named: list[Mapping]) -> Any:
+    """The build's final check with the named groups' rows added (named_misses on its commands and what it made): the
+    check itself when nothing was named. One wrapper for every run that names faces - a single run, a study or family
+    worker (application/study_workers)."""
+    if not named:
+        return check
+
+    def checked(rec: Mapping, facts: Mapping) -> list[dict]:
+        return [*(check(rec, facts) if check is not None else []),
+                *named_misses(named, list(rec.get("controls") or []), list(rec.get("applied") or []))]
+    return checked
+
+
 def named_misses(named: list[Mapping], controls: list[Mapping], applied: list[Mapping] | None = None) -> list[dict]:
     """The final check's rows for a build that lacks a group the user named: one per name with no set_group on a place
     (faces, parts, edges, holes) under it - and, when the build says which groups it made (its applied rows), none of
@@ -926,13 +939,9 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
     # groups is caught by the final check, so Opus adds it before it delivers
     named = named_roles(state) if str(kind.purpose).startswith("fea") else []
     kind.named = named
-
-    def checked(rec: Mapping, facts: Mapping) -> list[dict]:
-        return [*kind.final_check(rec, facts), *named_misses(named, list(rec.get("controls") or []),
-                                                               list(rec.get("applied") or []))]
     session = EngineerSession(here, purpose=kind.purpose, routes={kind.route_name: route},
                               engineer=router_engineer(job_id, user), checker=router_checker(job_id, user),
-                              final_check=checked if named else kind.final_check, session_id=sid)
+                              final_check=with_named_check(kind.final_check, named), session_id=sid)
     # (the job this run's builds belong to: the workspace's after_build hook reads it)
     session.job_id = str(job_id or "")
     if read_again:
@@ -1200,5 +1209,5 @@ def tell_change(ws: Path, state: Mapping | None, turn: Mapping, build: Mapping) 
 
 
 __all__ = ["ENGINEER_DIR", "ROLE_WORDS", "WORDS_FILE", "carry_over", "deck_name", "drive", "engineer_results",
-           "final_check", "is_engineer_workspace", "mm_factor", "named_misses", "named_roles", "named_said",
+           "final_check", "is_engineer_workspace", "mm_factor", "named_misses", "named_roles", "named_said", "with_named_check",
            "panel_numbers", "tell_change", "turn_input", "write_delivery"]

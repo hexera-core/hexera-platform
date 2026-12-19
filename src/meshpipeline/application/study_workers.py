@@ -195,7 +195,8 @@ FEA_VIEWER, CFD_VIEWER = "gmsh", "bodyfit"
 
 
 def measure_delivered(here: Path, mesh_path: Path, rec: Mapping[str, Any], bid: str, route: Any, *,
-                      keep: Callable[[Path, str], Any] | None = None) -> dict[str, Any]:
+                      keep: Callable[[Path, str], Any] | None = None,
+                      named: list[Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """THE SURFACE FACTS A PIPELINE JOB'S BUILD GETS (cad_gap_max_mm, layer_cover_pct, y_plus_est_max,
     cells_across_min and the sizes), measured on this worker's delivered mesh the way a job's are: the mesh laid into a
     job-shaped workspace by the engineer's own delivery (fea_engineer / cfd_engineer `deliver`) and finalized by the
@@ -214,7 +215,7 @@ def measure_delivered(here: Path, mesh_path: Path, rec: Mapping[str, Any], bid: 
             if engine == CFD_VIEWER:
                 resp = _cfd_surface(ws, mesh_path, rec, bid, route)
             else:
-                resp = _fea_surface(ws, mesh_path, rec, bid, route)
+                resp = _fea_surface(ws, mesh_path, rec, bid, route, named=named)
             facts = summary_facts(resp) if resp else {}
             _write_spreads(ws, resp)
         except Exception:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the build stands; these facts read not measured
@@ -270,13 +271,17 @@ def _route_state(route: Any) -> Mapping[str, Any]:
     return state if isinstance(state, Mapping) else {}
 
 
-def _fea_surface(ws: Path, mesh: Path, rec: Mapping[str, Any], bid: str, route: Any) -> dict | None:
+def _fea_surface(ws: Path, mesh: Path, rec: Mapping[str, Any], bid: str, route: Any, *,
+                 named: list[Mapping[str, Any]] | None = None) -> dict | None:
     """A gmsh FEA mesh as an FEA job delivers it (write_delivery: metres, quality.json), the CAD beside it in metres
     (geometry.brep: what the distance to the CAD is measured against), then the gmsh engine's viewer hook."""
     from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT
     from meshpipeline.engines.fea_engineer import EngineerJob
     from meshpipeline.engines.registry import get_spec
-    EngineerJob().deliver(ws, mesh, build=rec, report="", floor={}, delivered=bid)
+    job = EngineerJob()
+    # (the faces the user named keep their roles in the delivered files, as a single run's do)
+    job.named = list(named or [])
+    job.deliver(ws, mesh, build=rec, report="", floor={}, delivered=bid)
     _stage_brep(ws, route)
     finalize_like_a_job(ws, FEA_VIEWER, route)
     hook = get_spec(FEA_VIEWER).viewer_surface
@@ -605,11 +610,12 @@ def brief_words(study: Mapping[str, Any], brief: Mapping[str, Any], build: int, 
     return "\n".join(lines)
 
 
-def _session_info(session_id: str) -> tuple[dict | None, str]:
-    """The part's upload (the chat's source payload) and its purpose ("fea" or "cfd"), from the session row."""
+def _session_info(session_id: str) -> tuple[dict | None, str, list[dict[str, str]]]:
+    """The part's upload (the chat's source payload), its purpose ("fea" or "cfd") and the faces the user named with a
+    role (fea_engineer.named_roles of its intake patches), from the session row."""
     from concurrent.futures import ThreadPoolExecutor
 
-    async def read() -> tuple[dict | None, str]:
+    async def read() -> tuple[dict | None, str, list[dict[str, str]]]:
         from meshpipeline.application.engineer_chat import purpose_of
         from meshpipeline.application.engineer_followup import _own_db
         from meshpipeline.contracts.geometry_source import GeometrySourceRef
@@ -617,9 +623,12 @@ def _session_info(session_id: str) -> tuple[dict | None, str]:
         async with _own_db() as db:
             row = await SessionRepository().get_internal(db, uuid.UUID(str(session_id)))
             if row is None:
-                return None, "fea"
+                return None, "fea", []
+            from meshpipeline.engines.fea_engineer import named_roles
             src = row.geometry_source            # (loaded with the row: lazy="selectin")
-            return (GeometrySourceRef.from_row(src).to_payload() if src is not None else None), purpose_of(row)
+            purpose = purpose_of(row)
+            named = [] if purpose == "cfd" else named_roles({"intake_patches": row.intake_patches})
+            return (GeometrySourceRef.from_row(src).to_payload() if src is not None else None), purpose, named
     with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(lambda: asyncio.run(read())).result(timeout=60)
 
@@ -631,6 +640,7 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
     from meshpipeline.engineer import record as REC
     from meshpipeline.engineer.ports import router_checker, router_engineer
     from meshpipeline.engineer.session import Caps, EngineerSession
+    from meshpipeline.engines import fea_engineer as FE
 
     sid, owner = str(study["session_id"]), str(study["owner_id"])
     key = cfg.WORKER_KEY.format(sid=sid, build=int(build))
@@ -639,8 +649,17 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
     here.mkdir(parents=True, exist_ok=True)
     try:
         doing("Reading the part", step=1, of=STEPS)
-        source, purpose = _session_info(sid)
+        info = _session_info(sid)
+        source, purpose = info[0], info[1]
         REC.restore(sid, here)
+        # THE FACES THE USER NAMED WITH A ROLE (19 Dec: every route the same in single, family and study): read with the
+        # session, else as the part's conversation last told them to Opus; the worker is told them and its check holds
+        # each as a group in the solver files, as a single run's does
+        named = list(info[2]) if len(info) > 2 else []
+        if not named and str(purpose).startswith("fea"):
+            told = json.loads((here / "session.json").read_text(encoding="utf-8")).get("named_told") \
+                if (here / "session.json").exists() else None
+            named = [dict(n) for n in told or [] if isinstance(n, Mapping) and n.get("name")]
         n = rework_base(brief)
         base = None
         if n is not None:
@@ -658,7 +677,8 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
         # (the seam's handler fields: a worker's tools and hooks know it is a worker of this study, on this part)
         session = EngineerSession(here, purpose=purpose, routes={part.name: part.route},
                                   engineer=router_engineer(key, owner), checker=router_checker(key, owner),
-                                  final_check=part.check, caps=caps, session_id=sid, role="worker",
+                                  final_check=FE.with_named_check(part.check, named), caps=caps,
+                                  session_id=sid, role="worker",
                                   brief={**brief, "study_id": study["id"], "build": int(build),
                                          "round": int(round_n), "session_id": sid})
         seen = {"step": 1}
@@ -671,7 +691,11 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
                 seen["step"] = max(seen["step"], 2)
             doing(w.rstrip("….") or "Working", step=seen["step"], of=STEPS)
         session.on_tool = on_tool
-        out = asyncio.run(session.turn(brief_words(study, brief, build, round_n)))
+        words = brief_words(study, brief, build, round_n)
+        if named:
+            words += FE.named_said(named)
+            session.s["named_told"] = named
+        out = asyncio.run(session.turn(words))
         session.save()
         REC.save(here, key)
         rec = session.s["builds"].get(str(out.delivered or ""), {}) if out.delivered else {}
@@ -698,7 +722,7 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
             doing("Measuring the mesh", step=STEPS, of=STEPS)
             result["facts"].update(measure_delivered(
                 here, Path(out.mesh_path), rec, str(out.delivered or ""), part.route,
-                keep=lambda ws, engine: keep_outputs(ws, engine, study, build)))
+                keep=lambda ws, engine: keep_outputs(ws, engine, study, build), named=named))
             misses = list(rec.get("final_check") or [])
             result["status"] = "notes" if misses else "passed"
         else:
