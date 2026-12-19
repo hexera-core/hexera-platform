@@ -401,6 +401,19 @@ def _coord(v: float) -> str:
     return "0" if s in ("-0", "0") else s
 
 
+#: THE MOST ENTRIES ON ONE DATA LINE: CalculiX stops on more ("*ERROR in splitline: there should not be more than
+#: 16 entries in a line") and Abaqus reads 16 a line too. A 20-node brick (C3D20, and a pyramid written as one) is its
+#: number and 20 nodes, so it goes on over a second line: the first ends with a comma.
+MAX_ENTRIES = 16
+
+
+def element_lines(e: int, conn) -> str:
+    """One element's data lines: its number and nodes, at most MAX_ENTRIES a line, a line that goes on ending in a
+    comma."""
+    vals = [str(int(e)), *(str(int(n)) for n in conn)]
+    return ",\n".join(", ".join(vals[i:i + MAX_ENTRIES]) for i in range(0, len(vals), MAX_ENTRIES)) + "\n"
+
+
 def _write_ids(fh: IO[str], values, per: int = _PER_LINE) -> None:
     v = np.asarray(values, dtype=np.int64)
     for i in range(0, len(v), per):
@@ -525,7 +538,7 @@ def write_inp(path: Path | str, mesh: SolidMesh, aliases: dict[str, list[int]] |
                 part = sel if n is None else sel & (en == n)
                 rows = elements[part] if n is None else elements[part][:, list(KINDS[n].deck_nodes)]
                 fh.write(f"*ELEMENT, TYPE={etype if n is None else KINDS[n].abaqus}, ELSET={elset}\n")
-                fh.writelines(f"{e}, " + ", ".join(map(str, conn)) + "\n"
+                fh.writelines(element_lines(e, conn)
                               for e, conn in zip(num[part].tolist(), rows.tolist(),
                                                  strict=True))
         if len(vols) > 1:

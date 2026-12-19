@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -21,6 +24,8 @@ from meshpipeline.engines.gmsh.abaqus_deck import (  # noqa: E402
     non_tet,
     write_inp,
 )
+
+CCX = os.environ.get("HEXERA_CCX") or shutil.which("ccx") or ""
 
 # ------------------------------------------------------------------------------------------ the meshes, built here
 FAMILY = {4: "tet", 10: "tet", 5: "pyr", 13: "pyr", 6: "wedge", 15: "wedge", 8: "hex", 20: "hex"}
@@ -123,7 +128,14 @@ def _read_inp(path: Path) -> tuple[dict[int, tuple[str, tuple[int, ...]]], dict[
     sets: dict[str, set[int]] = {}
     surfs: dict[str, list] = {}
     mode, cur, typ = None, None, None
+    lines: list[str] = []
     for ln in path.read_text().splitlines():
+        # a data line that ends in a comma goes on over the next (a 20-node brick: 21 entries, 16 a line)
+        if lines and lines[-1].rstrip().endswith(",") and not lines[-1].startswith("*"):
+            lines[-1] = lines[-1].rstrip() + " " + ln
+        else:
+            lines.append(ln)
+    for ln in lines:
         if ln.startswith("**"):
             continue
         if ln.startswith("*"):
@@ -222,7 +234,10 @@ def test_every_file_carries_every_kind_the_right_way_out(tmp_path, case, order):
     assert "error" not in exports["nastran"] and "error" not in exports["ansys"], exports
     X = {int(i): np.asarray(p) for i, p in zip(mesh.node_ids.tolist(), mesh.xyz, strict=True)}
 
-    # ABAQUS / CALCULIX
+    # ABAQUS / CALCULIX: never more than 16 entries on a data line (CalculiX stops on a 21-entry C3D20 line)
+    too_long = [ln for ln in (tmp_path / "mesh.inp").read_text().splitlines()
+                if not ln.startswith("*") and len([v for v in ln.split(",") if v.strip()]) > 16]
+    assert not too_long, too_long[:2]
     els, sets, surfs = _read_inp(tmp_path / "mesh.inp")
     assert Counter(_kind_of(c) for _t, c in els.values()) == want
     types = Counter(t for t, _c in els.values())
@@ -333,3 +348,34 @@ def test_engineer_delivery_of_a_mixed_mesh(tmp_path):
     assert set(q["fea"]["quality"]["kinds"]) == {"hex20", "pyr13", "tet10"}
     assert q["deck"]["element_types"]["C3D20 collapsed to a pyramid"] > 0
     assert all("error" not in v for v in q["fea"]["exports"].values())
+
+
+@pytest.mark.skipif(not (CCX and Path(CCX).exists()), reason="CalculiX (ccx) not installed - set HEXERA_CCX to run")
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_calculix_solves_every_kind_as_written(tmp_path, case, order):
+    """The deck as written, with only steel, a section, one face held and its own weight added, runs in CalculiX for
+    every kind and both orders - the 20-node bricks included (one line of 21 entries stopped it, 18 Dec)."""
+    mesh, _volume, _counts, _surface = _built(case, order)
+    write_inp(tmp_path / "mesh.inp", mesh)
+    (tmp_path / "job.inp").write_text("""*INCLUDE, INPUT=mesh.inp
+*MATERIAL, NAME=STEEL
+*ELASTIC
+210e9, 0.3
+*DENSITY
+7850.
+*SOLID SECTION, ELSET=solid, MATERIAL=STEEL
+*BOUNDARY
+Face_1, 1, 3, 0.0
+*STEP
+*STATIC
+*DLOAD
+solid, GRAV, 9.81, 0., 0., -1.
+*NODE FILE
+U
+*END STEP
+""")
+    proc = subprocess.run([CCX, "job"], cwd=tmp_path, capture_output=True, text=True, timeout=1200,
+                          env={**os.environ, "OMP_NUM_THREADS": "2"})
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0 and "*ERROR" not in out and "Job finished" in out, out[-1500:]
