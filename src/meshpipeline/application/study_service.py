@@ -333,6 +333,16 @@ def cell_ceiling(st: Mapping[str, Any]) -> int:
     return int(polcfg.CELL_BUILD_WITHOUT_ASKING)
 
 
+def raise_cell_ceiling(study_id: str, cells: int) -> dict[str, Any] | None:
+    """Lift a study's ceiling to `cells` when it holds builds to a count of its own that is lower (a mesh family's card
+    count, when the family resizes a level from real counts to keep its approved ratio). A study with no count of its
+    own already has the policy's ceiling, and a ceiling is never lowered here."""
+    def edit(row: dict[str, Any]) -> None:
+        if row.get("user_cells") and int(cells) > int(row["user_cells"]):
+            row["user_cells"] = int(cells)
+    return _store().update(str(study_id), edit)
+
+
 def _held(commands: list[Any], ceiling: int) -> tuple[list[dict[str, Any]], list[str]]:
     """The brief's commands with every element count held to the ceiling, and a line for each one held."""
     out, said = [], []

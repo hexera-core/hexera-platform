@@ -398,3 +398,30 @@ def test_the_gmsh_sizer_divides_its_automatic_counts_by_the_level_scale():
     from meshpipeline.engineer import gmsh_sizes as GS
     src = open(GS.__file__, encoding="utf-8").read()
     assert "self.ppc, self.through = self.ppc / level_scale, self.through / level_scale" in src
+
+
+def test_a_familys_cell_ceiling_follows_the_count_its_ratio_asks(env):
+    """Lab block 19 Dec: the fine level resized to keep 1.3 needed about 10,300 cells, the study still held builds to
+    the card's 7,690, so its clean fix was not kept and the step stayed at 1.20."""
+    def make(**kw):
+        st = SS.create_study(SID, kind="family", name="Block family v1", aim=None, limits=[], vary=[],
+                             worker_mode="fix", plan="", budget_builds=6, card_numbers=["cells"], **kw)
+        return str(st["id"] if isinstance(st, dict) else st.id)
+    sid = make(user_cells=7_690)
+    SS.raise_cell_ceiling(sid, 12_900)
+    assert SS.study_record(sid)["user_cells"] == 12_900
+    SS.raise_cell_ceiling(sid, 9_000)
+    assert SS.study_record(sid)["user_cells"] == 12_900, "never lowered"
+    pid = make()
+    SS.raise_cell_ceiling(pid, 12_900)
+    assert SS.study_record(pid)["user_cells"] is None, "no count of its own: the policy ceiling stands"
+    assert VS.FAMILY_CELL_ROOM > 1
+
+
+def test_a_fix_read_back_at_another_level_is_the_same_fix_whatever_its_number_type():
+    """Lab block 19 Dec: every level carried the shared fix, but the medium's face size 3 and the coarse's 3.0 (read back
+    through its scale) were two fixes, so Opus told the user two levels lacked it and offered two more builds."""
+    med = {"op": "size", "where": ["F2", "F4"], "size_mm": 3}
+    coarse = {"op": "size", "where": ["F2", "F4"], "size_mm": 3.89019 / 1.29673}
+    assert VS._rounded(med) == VS._rounded(coarse)
+    assert VS._rounded({"op": "small_features", "merge": True}) != VS._rounded({"op": "small_features", "merge": 1})
