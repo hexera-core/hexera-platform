@@ -20,6 +20,7 @@ import { goesOnLater } from "../render/geometry_form.js";
 import { flushIntake, intakeBox } from "../viewer/intake_view.js";
 import { startAsks, startFormats, startOn, startSays } from "../viewer/start_view.js";
 import * as chips from "./chips.js";
+import { busy } from "../core/press.js";
 import { idle, mountAttach, onPartFiles, onPickPart, say as sayUnder, sentRows } from "./attach.js";
 import { sayDoing } from "../render/thinking.js";
 import { hasLiveText, settleLive, showLive } from "../render/live_reply.js";
@@ -1010,7 +1011,7 @@ function startsRun(d) {
 async function send() {
   const inp = $("chat-input");
   // a file still uploading: the send waits for it (its chip shows it going)
-  if (chips.busy("chat")) await idle("chat");
+  if (chips.busy("chat")) await busy($("send-btn"), () => idle("chat"));
   // a workspace package may take typed words itself (registry.chat.interceptSend): then nothing is sent
   const typed = inp.value.trim();
   if (typed && wsReg.interceptSend(typed)) { inp.value = ""; autoResize(inp); syncSend(); return; }

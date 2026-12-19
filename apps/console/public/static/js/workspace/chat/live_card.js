@@ -132,7 +132,9 @@ export function createLiveCard(host, deps) {
     const rp = repairParts(card.repair, picked);
     el.classList.toggle("lc-has-repair", !!rp);
     const act = `<span class="lc-state" aria-live="polite">${esc(word)}</span>`
-      + `<button type="button" class="lc-go"${go ? "" : " disabled"}>${esc(card.button || "Proceed")}</button>`;
+      // starting: the shared working look (press.css), its spinner before the word
+      + `<button type="button" class="lc-go"${go ? "" : " disabled"}${sending ? ` aria-busy="true"` : ""}>`
+      + `${sending ? `<span class="press-spin" aria-hidden="true"></span>` : ""}${esc(card.button || "Proceed")}</button>`;
     const plan = open ? `<div class="lc-plan">${planHtml(card, marked, glow)}</div>` : "";
     // with a repair choice: the title line, then the choice beside Proceed and its quiet line; else one line
     return (rp ? `<div class="lc-bar">${headHtml(card, open)}</div>${plan}`

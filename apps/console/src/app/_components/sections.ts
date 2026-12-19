@@ -16,11 +16,14 @@ export type ConsoleSection = {
   icon: string;
 };
 
+/** Where the Projects list lives. The path stays /runs (a project's runs open under it); the word is Projects. */
+export const PROJECTS_HREF = "/runs";
+
 export const CONSOLE_SECTIONS: readonly ConsoleSection[] = [
-  // One product surface: a run is the unit of work, and /runs/new and /runs/<id> are the same
-  // workbench at different moments. The old Overview, Conversations and Usage lists each showed a
-  // slice of the same jobs; they folded into /runs (the list) and /settings/billing (the money).
-  { href: "/runs", label: "Runs", group: "product", available: true,
+  // One product surface: a PROJECT (one part's conversation) is the unit the user sees, and /runs/new and
+  // /runs/<id> are the same workbench at different moments. The old Overview, Conversations and Usage lists each
+  // showed a slice of the same jobs; they folded into the Projects list and /settings/billing (the money).
+  { href: PROJECTS_HREF, label: "Projects", group: "product", available: true,
     icon: "M4 6h16M4 12h16M4 18h10" },
   { href: "/settings/billing", label: "Billing", group: "account", available: true,
     icon: "M3 7h18v10H3zM3 11h18M7 15h3" },

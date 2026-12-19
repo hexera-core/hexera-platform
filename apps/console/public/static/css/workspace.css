@@ -29,11 +29,19 @@ a.ws-cr:hover{color:var(--text)}
 .ws-cr-part.is-plain{cursor:default}
 .ws-cr-part.is-plain::after{content:none}
 .ws-cr-part.is-plain:hover{background:none}
-.ws-cr-menu{position:absolute;top:calc(100% + 6px);left:58px;z-index:30;min-width:170px;padding:5px;border-radius:10px;
+/* the menu is a popover (crumbs.js): the top layer, so the chat pane can never be drawn over it (19 Dec: it opened
+   under the chat and read as a dead arrow). crumbs.js places it under the name. */
+.ws-cr-menu{position:fixed;inset:auto;margin:0;border:0;color:var(--text);min-width:170px;padding:5px;border-radius:10px;
   display:flex;flex-direction:column;background:var(--rf-glass-panel,var(--surface-raised));
   backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 18px 40px -16px rgba(0,0,0,.85),0 0 0 1px rgba(0,0,0,.4)}
-.ws-cr-menu[hidden]{display:none}
+.ws-cr-menu:not(:popover-open){display:none}
+/* rename in place: the name becomes a box of the same size and type */
+.ws-cr-input{box-sizing:content-box;min-width:8ch;max-width:40ch;padding:3px 6px;border-radius:5px;color:var(--text);
+  background:var(--rf-fill-hover,var(--hover));border:1px solid var(--accent-line);outline:0;text-transform:none;letter-spacing:0;
+  font:500 12px/1.2 var(--sans)}
+.ws-cr-note{text-transform:none;letter-spacing:0;font:400 12px/1.2 var(--sans);color:var(--text-muted)}
+.ws-cr-note[hidden]{display:none}
 .ws-cr-menu button{all:unset;cursor:pointer;padding:8px 10px;border-radius:6px;font:400 13px/1.2 var(--sans);color:var(--text);
   letter-spacing:0;text-transform:none}
 .ws-cr-menu button:hover,.ws-cr-menu button:focus-visible{background:var(--rf-fill-hover,var(--hover))}

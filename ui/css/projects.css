@@ -1,0 +1,44 @@
+/* Responsibility: The Projects lists (js/projects/elements.js): the search bar above the table, the runs button on
+     each row and the runs menu it opens. The table, the marks and the notices are dashboard.css's own.
+   Boundaries: these elements only; the live theme's tokens (black / stone / crimson), no colour of its own. */
+
+hexera-projects,hexera-recent{display:block}
+hexera-recent{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+
+.pj-bar{margin:0 0 .875rem}
+.pj-bar[hidden]{display:none}
+.pj-search{box-sizing:border-box;width:min(100%,26rem);height:2.25rem;padding:0 .875rem 0 2.25rem;border-radius:var(--r-md,8px);
+  border:1px solid var(--border);background:var(--surface-1,transparent) no-repeat .75rem 50%/1rem
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='M16 16l4 4'/%3E%3C/svg%3E");
+  color:var(--text);font:400 var(--fs-md,14px)/1 var(--sans);outline:0;transition:border-color 120ms ease}
+.pj-search::placeholder{color:var(--text-faint)}
+.pj-search:focus-visible{border-color:var(--accent-line)}
+.pj-search::-webkit-search-cancel-button{filter:grayscale(1);opacity:.6;cursor:pointer}
+
+.pj-state:empty{display:none}
+.pj-state{margin-bottom:.875rem}
+.pj-none,.pj-more{margin:0;padding:.875rem 1rem;color:var(--text-muted);font-size:var(--fs-md,14px)}
+.pj-none[hidden],.pj-more[hidden]{display:none}
+.pj-more{padding:.75rem 0 0;color:var(--text-faint);font-size:var(--fs-xs,12px)}
+
+/* the runs button sits above the row's link (dashboard.css .row-link covers the row) */
+.pj-col-runs{width:1%;white-space:nowrap;text-align:right}
+.pj-runs{position:relative;z-index:1;display:inline-flex;align-items:center;gap:.3rem;height:1.75rem;padding:0 .5rem 0 .625rem;
+  border-radius:var(--r-sm,6px);border:1px solid var(--border);background:transparent;color:var(--text-muted);
+  font:500 var(--fs-xs,12px)/1 var(--sans);font-variant-numeric:tabular-nums;cursor:pointer}
+.pj-runs svg{width:.75rem;height:.75rem;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.pj-runs:hover,.pj-runs[aria-expanded="true"]{color:var(--text);background:var(--hover);border-color:var(--border-bright,var(--border))}
+.pj-runs[aria-expanded="true"] svg{rotate:180deg}
+
+/* THE RUNS MENU: in the top layer (popover), so no pane can cover it */
+.pj-menu{position:fixed;inset:auto;margin:0;box-sizing:border-box;min-width:17rem;max-width:min(26rem,calc(100vw - 16px));
+  max-height:min(22rem,calc(100vh - 16px));overflow:auto;padding:.3rem;border-radius:10px;border:1px solid var(--border);
+  background:var(--surface-raised,#16140f);color:var(--text);box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.pj-menu-head{margin:0;padding:.45rem .6rem .35rem;color:var(--text-faint);font:500 var(--fs-xs,12px)/1.2 var(--sans);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pj-menu-run{display:grid;grid-template-columns:12px auto minmax(0,1fr) auto;align-items:center;gap:.55rem;
+  padding:.5rem .6rem;border-radius:6px;color:var(--text);text-decoration:none;font:400 var(--fs-md,13px)/1.2 var(--sans)}
+.pj-menu-run:hover,.pj-menu-run:focus-visible{background:var(--hover);outline:0}
+.pj-menu-name{font-weight:500;white-space:nowrap}
+.pj-menu-what{color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pj-menu-age{color:var(--text-faint);font-size:var(--fs-xs,12px);font-variant-numeric:tabular-nums;white-space:nowrap}
