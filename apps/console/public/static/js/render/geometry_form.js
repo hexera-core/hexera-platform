@@ -18,9 +18,12 @@ export const THERMAL_LEAD = "the thermal model";
 export const FEA_LEAD = "a solid part for structural analysis (FEA)";
 
 /** A stored message as a person should read it: the marks the intake reads are taken off - and,
-    for a thermal model, the intake's own enum words (input_kind, mesh_fidelity) too. */
-export function displayText(text) {
-  const t = String(text == null ? "" : text);
+    for a thermal model, the intake's own enum words (input_kind, mesh_fidelity) too. `mark`: the mark the server
+    already took off the text (the history's `check_mark`, contracts/user_notes.for_browser) - a confirmed check's
+    declaration is read as one all the same, its first letter as the declaration has it. */
+export function displayText(text, mark = "") {
+  let t = String(text == null ? "" : text);
+  if (mark === "confirmed" && !t.startsWith(CONFIRMED_MARK)) t = `${CONFIRMED_MARK} ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
   if (t.startsWith(DRAWING_MARK)) { const r = t.slice(DRAWING_MARK.length).trim(); return r.charAt(0).toUpperCase() + r.slice(1); }
   if (t.startsWith(CONFIRMED_MARK)) {
     const r = t.slice(CONFIRMED_MARK.length).trim();

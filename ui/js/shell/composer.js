@@ -626,7 +626,6 @@ async function pickUpAfterConfirm(sessionId, since) {
    server keeps a message typed while the part is checked (application/geometry_hold) and the route's screen goes on
    by itself, so nothing typed can run the intake past it. INFO-ONLY (Areen, 17 Dec): no panel holds the box - a
    thermal model's included - since every panel is information only and the chat is the one place to type. */
-const DRAWING_PREFIX = "GEOMETRY CHECK (drawing your part):";
 let _holdTimer = null, _held = false;
 // what the poll last saw of the check, so a chat reply that arrives late installs the hold that
 // matches: none once the check gave up or was confirmed, the stage's once the stage is open
@@ -1100,7 +1099,7 @@ async function sendTurn(txt, sessionId, extra, carries, drawn = null) {
     // A CHANGE ASKED HERE ON THE DELIVERED MESH (CHAT-llm13): its reply is said above; the run is a change - that mesh
     // held as "being changed", its faces ringed on the new one
     else if (d.change_of && d.job_id) deps.onChangeStarted(d.change_of, d.job_id, { faces: d.change_faces || [], sessionId });
-    else if (_stageOpen || String(d.reply || "").startsWith(DRAWING_PREFIX)) holdForDrawing();
+    else if (_stageOpen) holdForDrawing();
     else enableInput();
   } catch (e) {
     if (carries) {

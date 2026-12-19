@@ -25,7 +25,9 @@ export function carried(m) {
 
 /* An Opus message with the workspace's additions (contract 8.8: steps, cards, answered) keeps the stored message
    whole as `msg`, so the chat draws them where the message is. A message without them reads as before. */
-const WS_KEYS = ["steps", "cards", "answered"];
+// (`check_mark`: which app mark the server took off the text - user_notes.for_browser - so the chat draws a confirmed
+//  check as its card)
+const WS_KEYS = ["steps", "cards", "answered", "check_mark"];
 function item(m) {
   const c = carried(m);
   if (c) return { role: m.role, text: String(m.content ?? ""), extra: c };

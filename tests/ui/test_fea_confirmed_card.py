@@ -44,6 +44,31 @@ def test_an_fea_assembly_confirmation_is_a_short_card(live):
     assert_clean(live, "an FEA confirmation card")
 
 
+def test_a_reloaded_declaration_without_its_mark_is_the_same_short_card(live):
+    # 19 Dec: the history the page reads has the app's marks taken off and names the one it took (`check_mark`,
+    # contracts/user_notes.for_browser): on a reload the declaration is the same card as live, never the intake's words
+    from meshpipeline.contracts.user_notes import for_browser
+    from meshpipeline.contracts.user_notes import SYSTEM_LEADS
+    shown = for_browser({"role": "assistant", "content": _declaration()})
+    assert not shown["content"].startswith(SYSTEM_LEADS) and shown["check_mark"] == "confirmed"
+    js = """(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      const { intakeOrder } = await import('/static/js/core/conversation.js');
+      const [it] = intakeOrder([__M__]);
+      Stage.chat(it.role, it.text, undefined, it.msg ? {msg: it.msg} : null);
+      const all = [...document.querySelectorAll('#cc .im.assistant .txt')];
+      const t = all[all.length - 1];
+      return {text: t.textContent, items: [...t.querySelectorAll('li')].map((li) => li.textContent.replace(/\\s+/g, ' ').trim()),
+              bold: (t.querySelector('strong') || {}).textContent || ''};
+    })()""".replace("__M__", json.dumps(shown))
+    out = live.evaluate(js, timeout=60)
+    assert out["bold"] == "✓ Confirmed: Helmet Model for FEA Simulation", out
+    assert out["items"][:4] == ["FEA · solid mesh", "235 × 329 × 252 mm", "3 parts · bonded where they touch · 2 joints",
+                                "✓ Geometry clean"], out
+    assert "input_kind" not in out["text"] and "GEOMETRY CHECK" not in out["text"], out
+    assert_clean(live, "a reloaded FEA confirmation card")
+
+
 def test_a_shell_in_inches_that_is_not_clean_says_so(live):
     out = _render(live, _declaration(bodies=1, fea_connection="", unit="in", scale_to_m=0.0254,
                                      clean_summary="Part_1 may have self-crossing faces",
