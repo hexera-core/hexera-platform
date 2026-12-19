@@ -10,6 +10,8 @@ import numpy as np
 
 #: a number right after a digit run that scales it ("111k", "1.2M")
 _SCALE = {"k": 1e3, "K": 1e3, "M": 1e6}
+#: the space that may stand between a number and its scale letter (plain, no-break, thin, narrow no-break)
+_GAP = (" ", "\u00a0", "\u2009", "\u202f")
 #: a scale written as a word after the number ("0.1 million", "63 thousand")
 _SCALE_WORDS = {"thousand": 1e3, "million": 1e6, "billion": 1e9}
 #: small whole numbers are counts ("2 elements through", "5 holes", "12 round a circle", "3 times"), allowed - unless
@@ -76,8 +78,11 @@ def _scan(text: str) -> list[tuple[str, float, float, bool]]:
         tol = 0.5 * 10.0 ** (-decimals) if decimals else min(0.5 * 10.0 ** zeros, max(0.05 * value, 0.5))
         k = j
         scale, word = None, ""
-        if k < n and s[k] in _SCALE and (k + 1 >= n or not s[k + 1].isalpha()):
-            scale, word = _SCALE[s[k]], s[k]
+        # (one space may stand between the number and its scale: "83.8 k", "1.2 M" - the chat's own way of writing them;
+        # live 18 Dec: "83.8 k cells" was read as 83.8 and refused)
+        g = k + 1 if k + 1 < n and s[k] in _GAP and s[k + 1] in _SCALE else k
+        if g < n and s[g] in _SCALE and (g + 1 >= n or not s[g + 1].isalpha()):
+            scale, word = _SCALE[s[g]], s[k:g + 1]
         else:
             m = k
             while m < n and s[m] == " ":

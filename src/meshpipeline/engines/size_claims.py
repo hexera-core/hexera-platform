@@ -81,6 +81,29 @@ def extreme_misses(text: str, *, size_min: float | None, size_max: float | None)
     return out
 
 
+#: a build of the part said by its Builds-list number ("#4", "build 5", "builds #4")
+BUILD_NO = re.compile(r"(?:#\s?|\bbuilds?\s+#?)(\d{1,4})\b", re.I)
+
+
+def build_numbers(text: str) -> list[int]:
+    """The part's builds said in `text` by number ("#4", "build 5", "mesh 6"), in order, once each."""
+    found = [int(m.group(1)) for m in BUILD_NO.finditer(str(text or ""))] + mesh_numbers(text)
+    return list(dict.fromkeys(found))
+
+
+def misses_of_any(text: str, ranges: list[dict[str, float | None]]) -> list[str]:
+    """The whole-mesh size bounds and largest / smallest figures in `text` that are true of none of the meshes it may
+    be about (`ranges`: each {size_min, size_max} - the delivered mesh, and each build of the part the text names):
+    a claim true of one of them stands (live 18 Dec: a family's members are said in one reply). Each miss as the first
+    mesh's words; [] with no meshes."""
+    per = [{m.split("':", 1)[0]: m for m in misses(text, **r) + extreme_misses(text, **r)} for r in ranges]
+    first: dict[str, str] = {}
+    for got in per:
+        for claim, m in got.items():
+            first.setdefault(claim, m)
+    return [m for claim, m in first.items() if all(claim in got for got in per)]
+
+
 def mesh_numbers(text: str) -> list[int]:
     """The mesh numbers said in `text` ("mesh 8" -> 8), in order, once each."""
     return list(dict.fromkeys(int(m.group(1)) for m in MESH_NO.finditer(str(text or ""))))

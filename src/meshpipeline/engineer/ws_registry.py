@@ -28,9 +28,11 @@ logger = logging.getLogger(__name__)
 LISTS = frozenset({"look", "act", "talk", "running"})
 #: who calls a tool or reads a prompt: the user's chat (the lead) or a study worker
 ROLES = frozenset({"lead", "worker"})
-#: every hook point (spec 5.1); a name outside this set is refused when registered
-HOOKS = frozenset({"turn_context", "between_calls", "after_build", "job_end", "turn_end", "card_emitted",
-                   "view_emitted", "study_round_done", "study_ended"})
+#: every hook point (spec 5.1); a name outside this set is refused when registered. turn_facts runs at the start of
+#: every turn, in every mode and for both roles: (session) -> items {key, text, build?, count?}, the part's facts as
+#: they stand; the session says each item's text the first time it exists and again when it changes (_part_news)
+HOOKS = frozenset({"turn_context", "turn_facts", "between_calls", "after_build", "job_end", "turn_end",
+                   "card_emitted", "view_emitted", "study_round_done", "study_ended"})
 #: the package load_all imports
 TOOLS_PACKAGE = "meshpipeline.engineer.ws_tools"
 

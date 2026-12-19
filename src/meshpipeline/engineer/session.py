@@ -65,6 +65,14 @@ MAX_USER_PICTURES = 4
 #: a message whose numbers are not in the record goes back to the engineer this many times; then the record's own
 #: numbers are said instead (a report) or the message is kept with the numbers marked unchecked in the record
 NUMBER_REFUSALS = 2
+#: THE NUMBERS OPUS WAS GIVEN ARE NUMBERS IT MAY SAY (Areen, 18 Dec, "Shaft family v1": Opus read family builds #4 and
+#: #5 with look_build - 83,810 and 313,279 cells - and the check refused both, because they were not this job's
+#: builds). Every tool result counts but these: a tool that hands Opus's own words back, and a result that is a refusal,
+#: an error or a skip (a refusal names the numbers it refused)
+OWN_WORDS = frozenset({"reply", "report", "ask_user", "state_plan"})
+NOT_DATA = ("refused", "error", "skipped", "numbers_not_found")
+#: the part's builds whose counts are paired for the check (ratios and % change between any two): the newest this many
+PAIRED_BUILDS = 60
 #: how many times the review may send a report back for not telling the truth about what did not pass
 REPORT_SENDBACKS = 2
 #: the whole mesh's median moving by more than this share from the mesh the user has is said in the report
@@ -297,6 +305,8 @@ class EngineerSession:
         #: a change run started for messages sent during the last run: where it begins (FOLLOWUP_FROM's keys)
         self.followup_from = "delivered"
         self._said_upto = 0
+        #: the numbers read from the conversation so far (_given): read once per message, as the conversation grows
+        self._given_cache: dict[str, Any] | None = None
 
     def _analysis_changed(self, purpose: str) -> None:
         """THE USER CHANGED WHAT THE MESH IS FOR (FEA to CFD or back: the part check was opened again and confirmed):
@@ -305,7 +315,7 @@ class EngineerSession:
         was = str(self.s.get("purpose") or "")
         self.s.update(purpose=purpose, engine=CAT.default_engine(purpose), engine_as_asked=False, proposed_engine=None,
                       controls=[], messages=[], effort_mark="", delivered=None, card_plan="", plan_to_build=False,
-                      changed_from=was)
+                      changed_from=was, facts_said={})
 
     # ------------------------------------------------------------------------------------------------ persistence
     def save(self) -> None:
@@ -743,6 +753,8 @@ class EngineerSession:
             text += ("\nThis is the conversation about the plan (no build now): look, set the commands you would "
                      "build with, and answer with reply.")
         text += self._reading_said(sc)
+        # THE PART'S FACTS (every turn, every mode, both roles): its builds, studies, card and check list, as they appear
+        text += await self._part_news()
         if mode == "talk":
             # THE WORKSPACE'S TURN CONTEXT (ws_registry hook turn_context): what each package adds to this turn's input
             for extra in await WS.run_hooks_async("turn_context", self):
@@ -863,6 +875,11 @@ class EngineerSession:
                 content += [{"type": "image_url", "image_url": {"url": url}} for _lid, url in pictures]
                 self.live.append({"role": "user", "content": content})
                 self._trim_pictures()
+            if not ended:
+                # (a build of the part that ended, a study round, a card that changed while Opus works: said at once)
+                news = await self._part_news(between=True)
+                if news:
+                    self.live.append({"role": "user", "content": news.strip()})
             self.save()
             if ended:
                 break
@@ -1574,12 +1591,88 @@ class EngineerSession:
         ids = [tt.get("delivered") for tt in self.s["turns"]] + [self.s.get("delivered"), self.t.get("delivered")]
         return list(dict.fromkeys(str(i) for i in ids if i and i in self.s["builds"]))
 
+    async def _part_news(self, *, between: bool = False) -> str:
+        """THE PART'S FACTS, AS SOON AS EACH EXISTS (Areen's rule: Opus sees everything the moment it exists): every
+        workspace package's turn_facts items - the part's builds as the Builds list holds them (single meshes and study
+        workers alike), its studies and their rounds, the card, the check list - each said the first time it exists
+        and again when it changes; the record keeps what was said (s["facts_said"]). Every build's #number and count
+        is kept for this turn's checks (part_builds, part_counts). "" when nothing is new."""
+        said = self.s.setdefault("facts_said", {})
+        lines: list[str] = []
+        numbers: list[int] = []
+        counts: list[float] = []
+        sizes: dict[int, dict[str, float | None]] = {}
+        for got in await WS.run_hooks_async("turn_facts", self):
+            for item in got if isinstance(got, list) else []:
+                if not isinstance(item, dict) or not item.get("key"):
+                    continue
+                n = item.get("build")
+                if isinstance(n, int) and not isinstance(n, bool):
+                    numbers.append(n)
+                    c = item.get("count")
+                    if isinstance(c, int | float) and not isinstance(c, bool) and c > 0:
+                        counts.append(float(c))
+                    if isinstance(item.get("sizes"), dict):
+                        sizes[n] = {k: item["sizes"].get(k) for k in ("size_min", "size_max")}
+                text = str(item.get("text") or "").strip()
+                mark = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+                if text and said.get(str(item["key"])) != mark:
+                    said[str(item["key"])] = mark
+                    lines.append(text)
+        self.t["part_builds"] = sorted(set(numbers))
+        self.t["part_counts"] = counts
+        self.t["part_sizes"] = sizes
+        if not lines:
+            return ""
+        head = ("THE PART'S FACTS, new or changed while you worked" if between else
+                "THE PART'S FACTS, new or changed since you last read them")
+        return (f"\n{head} (the Builds list numbers each build #n; every number here is measured or set, and you may "
+                "say it):\n" + "\n".join(lines))
+
+    def _given(self) -> tuple[set[float], set[float]]:
+        """THE NUMBERS OPUS WAS GIVEN in this conversation: (the part's, this job's own). The part's: every input the
+        code wrote (each turn's text - the user's words, the part's facts, a study's round, the card - and the notes
+        between calls) and every workspace tool's result (look_builds, look_build, look_study ...). This job's own: the
+        engineer's own tools' results (look_record, look_mesh_sizes ...). Never the system prompt, Opus's own words
+        (OWN_WORDS) or a refusal (NOT_DATA)."""
+        c = self._given_cache
+        if c is None or c["of"] is not self.live or c["upto"] > len(self.live):
+            c = self._given_cache = {"of": self.live, "upto": 0, "part": set(), "own": set()}
+        for m in self.live[c["upto"]:]:
+            role = m.get("role")
+            if role == "user":
+                body = m.get("content")
+                texts = [body] if isinstance(body, str) else [
+                    p.get("text") for p in body or [] if isinstance(p, dict) and p.get("type") == "text"]
+                for words in texts:
+                    c["part"].update(v for _raw, v, _tol in NUM.numbers_in(str(words or "")))
+            elif role == "tool":
+                name = str(m.get("name") or "")
+                if name in OWN_WORDS:
+                    continue
+                raw = m.get("content")
+                try:
+                    got = json.loads(raw) if isinstance(raw, str) else raw
+                except (TypeError, ValueError):
+                    got = raw
+                if isinstance(got, dict) and any(k in got for k in NOT_DATA):
+                    continue
+                (c["part"] if WS.registered(name) is not None else c["own"]).update(NUM.values(got))
+        c["upto"] = len(self.live)
+        return c["part"], c["own"]
+
     def _allowed_numbers(self, kind: str, extra: Any = None) -> list[float]:
         """The numbers a message may say: the user's words, the part's sizes, this turn's settings and checklist,
         and measured meshes - the meshes the user was given (and, while this turn builds, its own tries); for a
-        report only the delivered mesh and the one before it (another build's numbers are never the delivered
-        mesh's)."""
+        report only the delivered mesh and the one before it of this job's own (another try's numbers are never the
+        delivered mesh's). And every number Opus was given (_given): the part's facts - every build of the part, a
+        study's rounds, the card, the check list - and every workspace tool's result, in any message; this job's own
+        tools' results in a reply. Ratios and % changes between any two of the part's builds' counts too."""
         vals: list[float] = []
+        part, own = self._given()
+        vals += list(part)
+        if kind != "report":
+            vals += list(own)
         for words in self.s["said"]:
             vals += list(NUM.values(words))
         vals += self._part_sizes()
@@ -1626,6 +1719,10 @@ class EngineerSession:
                     after = (b.get("measured") or {}).get(lid)
                     if isinstance(v, int | float) and isinstance(after, int | float):
                         pairs.append((float(v), float(after)))
+        # THE PART'S BUILDS AGAINST EACH OTHER (a family's coarse to medium, a study point against the delivered mesh)
+        theirs = [float(x) for x in (self.t.get("part_counts") or [])[-PAIRED_BUILDS:]]
+        mine = [float(builds[k].get("elements") or 0) for k in keep if k and builds.get(k, {}).get("elements")]
+        pairs += [(x, y) for x in theirs for y in theirs + mine if x != y]
         return vals + NUM.derived(pairs)
 
     def _keep_expect(self, expect: list[int] | None) -> None:
@@ -1666,12 +1763,18 @@ class EngineerSession:
         """A whole-mesh size bound the measured mesh `bid` breaks, or an internal build id, sent back to the engineer
         (live run 2, 15 Dec: "less than 1.5 mm everywhere" with a 2.32 mm largest element; "b6" in a reply). Out of
         refusals: the ids are said as meshes and the message goes as it is - its numbers are each in the record."""
-        wrong = (BND.misses(message, **self._size_range(bid)) + BND.extreme_misses(message, **self._size_range(bid))) \
-            if bid else []
+        # (held to the delivered mesh and to every build of the part the message names by its #number: a family's
+        # members are said in one reply, each true of its own build)
+        sizes = self.t.get("part_sizes") or {}
+        ranges = ([self._size_range(bid)] if bid else []) + [
+            sizes[n] for n in BND.build_numbers(message) if n in sizes]
+        wrong = BND.misses_of_any(message, ranges)
         ids = BND.build_ids(message)
         places = BND.place_ids(message)
         users = self._user_meshes(also=self.t.get("best") if self.t.get("mode") != "talk" else None)
-        past = [n for n in BND.mesh_numbers(message) if n > len(users)]
+        # (a build of the part the Builds list holds - a study worker's too - is one the user sees by its number)
+        listed = set(self.t.get("part_builds") or [])
+        past = [n for n in BND.mesh_numbers(message) if n > len(users) and n not in listed]
         if not wrong and not ids and not past and not places:
             return None, message
         self.t["number_refusals"] = self.t.get("number_refusals", 0) + 1
@@ -1682,9 +1785,10 @@ class EngineerSession:
                 BND.without_build_ids(message, {b: f"mesh {n}" for b, n in users.items()}))
         why = []
         if past:
-            why.append(f"the user has been given {len(users)} mesh(es) in this chat, so there is no mesh "
-                       f"{', '.join(str(n) for n in past)} to them: a mesh is said by the number they know it by "
-                       "(look_record: user_mesh), never its build number")
+            why.append(f"the user has been given {len(users)} mesh(es) in this chat and the Builds list has no "
+                       f"#{', #'.join(str(n) for n in past)}, so there is no mesh {', '.join(str(n) for n in past)} "
+                       "to them: a mesh is said by the number they know it by (look_record: user_mesh, or its #number "
+                       "in the Builds list: look_builds), never an internal build number")
         if wrong:
             why.append("these bounds are not true of the measured mesh: " + "; ".join(wrong)
                        + ". Say the measured largest (or smallest) element, or say which part of the mesh you mean")
@@ -1701,7 +1805,8 @@ class EngineerSession:
         if self.t["number_refusals"] > NUMBER_REFUSALS:
             return None
         where = ("the delivered mesh (or the one before it, for before -> after)" if kind == "report"
-                 else "the record (a measured mesh, the part's facts, a setting, the checklist or the user's words)")
+                 else "the record (a measured mesh, the part's facts, a setting, the checklist or the user's words) "
+                      "nor in anything a tool or this turn's input gave you")
         return {"refused": f"these numbers are not in {where}: {', '.join(missing)}. Quote the measured numbers "
                            "(look_record / look_mesh_sizes), say a planned number as a target that is in your "
                            "checklist or commands, or say it in words.",
@@ -2205,9 +2310,10 @@ class EngineerSession:
             if missing:
                 self.t["number_refusals"] += 1
                 if self.t["number_refusals"] <= NUMBER_REFUSALS:
-                    return {"refused": f"these numbers are not the delivered mesh's ({self.t.get('best')}) or the "
-                                       f"one before it: {', '.join(missing)}. The report describes the delivered "
-                                       "mesh only: quote its numbers (look_record).",
+                    return {"refused": f"these numbers are not the delivered mesh's ({self.t.get('best')}), the "
+                                       f"one before it's or in the part's facts: {', '.join(missing)}. The report "
+                                       "describes the delivered mesh: quote its numbers (look_record), and another "
+                                       "build of the part only by its #number from the Builds list (look_builds).",
                             "delivering": self._delivering(self.t.get("best") or "")}
                 self.t.setdefault("unchecked_numbers", []).append({"message": message, "numbers": missing})
                 message = ""
@@ -2392,6 +2498,10 @@ class EngineerSession:
         if last and last.get("elements"):
             return (f"The mesh you have now has {int(last['elements']):,} elements. I'll only quote numbers I have "
                     "measured: tell me what to change and I'll measure it before I say more.")
+        if self.t.get("part_builds"):
+            # (a family's or study's lead has no mesh of its own: the part's builds are where its numbers are)
+            return ("I'll only quote numbers I have measured. Every build of this part is in the Builds list with "
+                    "its measured numbers: ask me about any of them by its number.")
         return ("I'll only quote numbers I have measured. Tell me what you need from the mesh, or press Proceed and "
                 "I'll build it and report the measured numbers.")
 
