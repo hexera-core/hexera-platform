@@ -4339,8 +4339,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 _drop_kept(ws)
             write_plan(ws, plan)
             run.note_authoring()
-            if n == 1 and (FLR.enabled() or FLR.always_local(FLR.local_asks(state))) and FLR.local_asks(state):
-                # VER-mark24 (FEA_LOCAL_REWORK=on): a change asked at marks is made THERE on the delivered mesh, every
+            if n == 1 and FLR.local_asks(state):
+                # VER-mark24: a change asked at marks is made THERE on the delivered mesh, every
                 # other element as it was; nothing made locally re-meshes the part as before
                 _clear_outputs(ws)
                 done = await asyncio.to_thread(FLR.rework, ws, state, plan)

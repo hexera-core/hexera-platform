@@ -1,10 +1,10 @@
-# Responsibility: VER-mark24 behind FEA_LOCAL_REWORK - a change asked at marks on a delivered solid FEA mesh made THERE, on that mesh (engines/gmsh/fea_region_tools), instead of a new mesh of the whole part.
+# Responsibility: VER-mark24 - a change asked at marks on a delivered solid FEA mesh made THERE, on that mesh (engines/gmsh/fea_region_tools), instead of a new mesh of the whole part.
 # Boundaries: reads the run's notes (the marks, application/change_request), the previous job's delivered mesh (engines/mark_measure.previous_mesh) and the run's staged CAD; writes the run's mesh files and quality.json as the route's adapter does; plans nothing. Off unless FEA_LOCAL_REWORK=on; any ask it cannot make locally leaves the run to rebuild as before.
 # Collaborates with: engines/fea_driver.drive (calls it after the plan is written, delivers what it wrote), engines/gmsh/fea_region_tools (the tools), engines/mark_measure (VER-mark21: the change lines are measured on the files written here), engines/mark_rework.add_results (the marks' rows).
 """A MARKED CHANGE ON A SOLID FEA MESH IS MADE THERE (docs/RULES.md VER-mark24).
 
 Before: "make it finer here" re-meshed the whole part - the mark went 8.0 -> 2.1 mm, and both holes 1.12 -> 1.86 mm,
-117,669 -> 45,787 elements, unsaid (dev, 10 Dec). With FEA_LOCAL_REWORK=on a change run whose every change note is a
+117,669 -> 45,787 elements, unsaid (dev, 10 Dec). Now a change run whose every change note is a
 mark asking finer, coarser, a size or better quality takes the previous job's delivered mesh and changes it at each
 mark only; every element elsewhere is the delivered one, bit for bit. A note that speaks of the whole part ("finer
 overall"), a mark asking anything else, an assembly, no previous mesh, or no ask made: the run re-meshes as before.
@@ -26,12 +26,11 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 RULE = "VER-mark24"
-SETTING = "FEA_LOCAL_REWORK"
 #: the asks made locally (application/mark_asks.KINDS); any other keeps the rebuild. VER-any7: "even" arrives here as a
 #: "size" with intent "even" (application/mark_intent.resolve) and is sized again from the elements round the mark;
 #: VER-any8: "smooth" is made by the region tools' smooth_sizes
 LOCAL_KINDS = ("finer", "coarser", "size", "quality", "even", "smooth")
-#: asks made on the delivered mesh whatever FEA_LOCAL_REWORK says: a whole re-mesh cannot make them (VER-mark31)
+#: asks made on the delivered mesh even past the other conditions: a whole re-mesh cannot make them (VER-mark31)
 ALWAYS_LOCAL = ("quality", "even", "smooth")
 #: a mark's area grown by this many element layers for "better quality" (the worst element and the ones round it)
 QUALITY_LAYERS = 1
@@ -64,15 +63,6 @@ BAND_NO_EDGE = "no edge of the part runs through the mark, so it was made at the
 BAND_REFUSED = "a band along the edge was tried first and could not be made, so it was made at the spot"
 
 
-MODES = ("off", "on")
-
-
-def enabled() -> bool:
-    """FEA_LOCAL_REWORK (settings/inventory, on by default), read when asked: on | off. Anything else is off."""
-    from meshpipeline.settings.env import optional_env
-    return (optional_env("FEA_LOCAL_REWORK", "on") or "on").strip().lower() == "on"
-
-
 #: VER-mark31: the worst element shape (minSICN, 1 is perfect) at or over which an area is already good - a "better
 #: quality here" there is answered "already good here", never "Not done"
 GOOD_SHAPE = 0.5
@@ -80,8 +70,8 @@ RULE_QUALITY = "VER-mark31"
 
 
 def quality_only(asks: list[dict] | None) -> bool:
-    """VER-mark31: every mark of the change asks better quality - made on the delivered mesh whatever FEA_LOCAL_REWORK
-    says: a whole re-mesh for it made the inside again and improved nothing (c04, 10 Dec: 117,146 -> 117,766 elements,
+    """VER-mark31: every mark of the change asks better quality - made on the delivered mesh:
+    a whole re-mesh for it made the inside again and improved nothing (c04, 10 Dec: 117,146 -> 117,766 elements,
     the worst at the mark still 0.56, "no change measured")."""
     return bool(asks) and all(a.get("kind") == "quality" for a in asks or ())
 
@@ -92,7 +82,7 @@ def _get(a: Any, key: str) -> Any:
 
 def always_local(asks) -> bool:
     """VER-mark31 / VER-any7 / VER-any8: every mark asks better shapes, an evening-out with the cells round it, or
-    smoother sizes - made on the delivered mesh whatever FEA_LOCAL_REWORK says (a whole re-mesh cannot make them)."""
+    smoother sizes - made on the delivered mesh always (a whole re-mesh cannot make them)."""
     asks = list(asks or ())
     return bool(asks) and all(a is not None and (_get(a, "kind") in ALWAYS_LOCAL
                                                  or _get(a, "intent") in ("even", "smooth")) for a in asks)
@@ -834,14 +824,13 @@ def say_local(ws: Path, done: Mapping, plan: Mapping | None = None) -> None:
 def will_be_local(*, purpose: str, mesh_as: str = "", input_kind: str = "", asks=(), all_tied: bool = True,
                   words: str = "") -> bool:
     """Whether a change about to start will be made on the delivered mesh at the marks (the reply before the run may
-    then say the rest stays as it is): the setting on, a solid FEA part of one body, every mark tied to the part and
+    then say the rest stays as it is): a solid FEA part of one body, every mark tied to the part and
     asking one of LOCAL_KINDS alone, and no words that ask the model for more than sizes (VER-any3: `words`, every
     word of the request - "finer here and make it a shell" is a whole rebuild). The run still re-meshes the whole part
     when nothing can be made there (said by the result, measured)."""
     from meshpipeline.engines.fea_review import FEA_PURPOSE
     asks = list(asks or ())
-    only_quality = always_local(asks)                                   # VER-mark31, VER-any7, VER-any8
-    if not (enabled() or only_quality) or purpose != FEA_PURPOSE or not all_tied:
+    if purpose != FEA_PURPOSE or not all_tied:
         return False
     if str(mesh_as or "").lower() in ("shell", "mixed", "surface") or input_kind not in ("", "solid-body"):
         return False
@@ -866,6 +855,6 @@ def replace_rows(ws: Path, done: Mapping) -> None:
 
 
 __all__ = ["AI_GROWTH_SHARE", "AI_LOCAL_SHARE", "GOOD_SHAPE", "LOCAL_KINDS", "RULE", "RULE_AI", "RULE_QUALITY",
-           "RULE_WHOLE", "SETTING", "TRY_LARGER", "WHOLE_SHARE", "enabled", "local_asks", "plan_core",
+           "RULE_WHOLE", "TRY_LARGER", "WHOLE_SHARE", "local_asks", "plan_core",
            "quality_only", "replace_rows", "rework", "rows_for_result", "say_local", "summary", "whole_said",
            "whole_share", "will_be_local"]

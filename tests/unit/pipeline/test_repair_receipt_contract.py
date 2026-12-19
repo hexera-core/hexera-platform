@@ -246,8 +246,6 @@ def test_a_publisher_double_missing_a_protocol_method_fails_loudly(tmp_path):
     pub.receipt("Repair", [{"label": "Closed gaps", "value": "3"}], op_id="repair:receipt")
     assert pub.events[-1]["type"] == "receipt"
     assert pub.events[-1]["rows"] == [{"label": "Closed gaps", "value": "3"}]
-    pub.mesh_partial("surface", "jobs/j/partial.glb", op_id="mesh:partial")
-    assert pub.events[-1]["type"] == "mesh_partial"
 
     # THE STRUCTURAL GUARD: the double answers every name the protocol calls through to, so the
     # day one is added this line fails here rather than being swallowed somewhere far away.

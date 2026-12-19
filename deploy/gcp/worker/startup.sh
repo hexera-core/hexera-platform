@@ -143,11 +143,8 @@ for pair in "deployment-id:DEPLOYMENT_ID" \
             "shell-fixer-effort:SHELL_FIXER_EFFORT" \
             "deepseek-model:DEEPSEEK_MODEL" \
             "reviewer-model:REVIEWER_MODEL" \
-            "fea-local-rework:FEA_LOCAL_REWORK" \
-            "shell-local-rework:SHELL_LOCAL_REWORK" \
             "public-trace-mode:PUBLIC_TRACE_MODE" \
             "allow-public-raw-trace:ALLOW_PUBLIC_RAW_TRACE" \
-            "mesh-progressive-snapshot-enabled:MESH_PROGRESSIVE_SNAPSHOT_ENABLED" \
             "mesh-snappy-ranks:MESH_SNAPPY_RANKS"; do
   value="$(md "${pair%%:*}" || true)"
   if [ -n "${value}" ]; then

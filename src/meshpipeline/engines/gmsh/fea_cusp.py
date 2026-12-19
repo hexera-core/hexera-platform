@@ -517,11 +517,6 @@ def _zipped(before, X, pairs: dict[int, int], p_node: int, f: int):
     return after, dropped
 
 
-def _closed_round(gmsh, f: int, g: int) -> bool:
-    """Every triangle edge of the volumes bounded by faces f and g is shared by exactly two triangles."""
-    return _open_edges(gmsh, f, g) == 0
-
-
 def _open_edges(gmsh, f: int, g: int) -> int:
     """How many triangle edges of the volumes bounded by faces f and g are not shared by exactly two triangles."""
     import numpy as np

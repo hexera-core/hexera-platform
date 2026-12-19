@@ -10692,12 +10692,6 @@ def _edge_hard(requirements: dict | None) -> tuple[bool, bool]:
     return hard["min_edge"], hard["max_edge"]
 
 
-def _edges_hard(requirements: dict | None) -> bool:
-    """SHMESH-51o29: whether both edge lengths are hard (kept for its callers; _edge_hard reads each side)."""
-    lo, hi = _edge_hard(requirements)
-    return lo and hi
-
-
 def _high_tolerant(sizing: dict | None, requirements: dict | None) -> float | None:
     """SHMESH-51o39: the user's longest edge plus EDGE_TOL when it is flexible; itself when hard."""
     high = (sizing or {}).get("high_mm")
@@ -12984,11 +12978,6 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
         applied.setdefault("quality", {})["clean"] = shell_clean.measure(mesh, float(g_mm) if g_mm else None)
     (out / "shell_plan.json").write_text(json.dumps(applied, indent=1, sort_keys=True, default=float))
     return mesh, applied
-
-
-def element_turn_deg(radius_mm: float, size_mm: float) -> float:
-    """How far one element turns on a curve (degrees): the SHMESH-4 check."""
-    return math.degrees(size_mm / radius_mm) if radius_mm > 0 else 0.0
 
 
 __all__ = ["MESH_RATE", "PRICE_FACTOR", "FACE_HELD_FLOOR_S", "SHELL_CAP_ENV", "CLOCK_FILE", "clock_files", "mesh_price_s", "run_env", "outer_end", "run_following", "run_stopped_words", "past_limit_words", "ALGORITHM", "PER_TURN", "mesh_run", "mesh_shell", "PLAN_INPUTS_VERSION", "plan_inputs", "planned_elements"]

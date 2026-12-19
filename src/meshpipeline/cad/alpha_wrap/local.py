@@ -70,7 +70,7 @@ def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarra
     from scipy.spatial import cKDTree
 
     from meshpipeline.cad.alpha_wrap import mend as MD
-    from meshpipeline.cad.alpha_wrap.remesh import HGRAD, ClockStop, Stuck, _read_medit_refs, mmgs_binary, run_mmgs
+    from meshpipeline.cad.alpha_wrap.remesh import HGRAD, Stuck, _read_medit_refs, mmgs_binary, run_mmgs
     t0 = time.monotonic()
     W = np.asarray(W, np.float64)
     WF = np.asarray(WF, np.int64)
@@ -136,9 +136,6 @@ def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarra
         except Stuck as exc:
             ok = False
             step.update(why=str(exc), watch=exc.watch)
-        except ClockStop:
-            ok = False
-            step["why"] = "the local re-mesh did not finish in its time"
         except OSError:
             # (no re-mesher on this machine: never a stop, the wall goes on down the ladder)
             rec["rounds"].append({**step, "why": "the local re-mesher could not be run"})

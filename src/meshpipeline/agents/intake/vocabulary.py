@@ -146,11 +146,6 @@ def vocabulary_of(field: str) -> str:
     return ""
 
 
-def display_of_field(field: str, value) -> str:
-    vocabulary = vocabulary_of(field)
-    return to_display(vocabulary, value) if vocabulary else str(value or "").strip()
-
-
 def engines_named_in(text: str, selected: str = "") -> list[str]:
     # Which engines a piece of text names, by registry key, ignoring the selected one.
     #

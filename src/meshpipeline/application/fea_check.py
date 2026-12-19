@@ -212,35 +212,6 @@ def _part_label(pid: str, name: str) -> str:
     return f"Part {name} ({pid})" if name else pid
 
 
-def self_overlap_message(facts: dict | None) -> tuple[str, str]:
-    """(the plain message, the way on) for a body whose surface passes through itself - ("", "") when
-    none does. An assembly's part is named (its CAD name and Part_k); a single part is "This part"."""
-    from meshpipeline.cad.fea_assembly import FACT_KEY as ASM_KEY
-    from meshpipeline.cad.fea_measure import FACT_KEY
-
-    f = facts or {}
-    v = f.get("validity") or {}
-    hit = next((r for r in v.get("reasons") or [] if isinstance(r, dict)
-                and str(r.get("code")) == "self_intersection" and str(r.get("severity") or "error") == "error"),
-               None)
-    if hit is None:
-        return "", ""
-    n = body_count(f)
-    if n is None or n <= 1:
-        return SELF_OVERLAP.format(who="This part"), WAY_OUT_REPAIR
-    measured = f.get(FACT_KEY)
-    rec = measured.get(ASM_KEY) if isinstance(measured, dict) else None
-    names = {str(p.get("id")): str(p.get("name") or "") for p in (rec or {}).get("parts") or []
-             if isinstance(p, dict)}
-    bodies = [int(b) for b in ((hit.get("details") or {}).get("bodies") or []) if 1 <= int(b) <= n]
-    if not bodies:
-        return SELF_OVERLAP.format(who="A part"), WAY_OUT_REPAIR_PART
-    said = [SELF_OVERLAP.format(who=_part_label(f"Part_{b}", names.get(f"Part_{b}", ""))) for b in bodies[:3]]
-    if len(bodies) > 3:
-        said.append(f"So do {len(bodies) - 3} more part(s).")
-    return " ".join(said), WAY_OUT_REPAIR_PART
-
-
 #: A SURFACE THAT FOLDS BACK ON ITSELF (cad/fold_back.py; car_vs_pole, 24 Oct): two faces lying on each
 #: other along an edge - a knife edge of almost no angle or a crack of almost no width - which no mesher
 #: can fill. A CAD defect like a self-overlap: found, named and stopped at the stage, never healed here.
@@ -1154,7 +1125,7 @@ def in_unit(record: dict | None, scale_to_m: float | None) -> dict | None:
     return out
 
 
-__all__ = ["TRY_ANYWAY", "declared_clean", "has_solid", "warnings", "FOLD_BACK", "fold_back_message", "SELF_OVERLAP", "WAY_OUT_REPAIR", "WAY_OUT_REPAIR_PART", "self_overlap_message", "CONNECTION_OPTIONS", "CONNECTION_QUESTION", "DEFAULT_CONNECTION", "NOT_SOLID", "NOT_SOLID_REASONS",
+__all__ = ["TRY_ANYWAY", "declared_clean", "has_solid", "warnings", "FOLD_BACK", "fold_back_message", "SELF_OVERLAP", "WAY_OUT_REPAIR", "WAY_OUT_REPAIR_PART", "CONNECTION_OPTIONS", "CONNECTION_QUESTION", "DEFAULT_CONNECTION", "NOT_SOLID", "NOT_SOLID_REASONS",
            "QUESTION", "SHOWN_HOT_SPOTS", "GAP_JOIN_QUESTION", "DEFAULT_GAP_JOINS", "gap_words",
            "PAIR_NOTE", "confirmed_pairs", "pair_rows", "pairs_answer", "pairs_summary", "joint_counts", "joint_phrases", "joints_words", "FLOW_ONLY_KEYS", "without_flow_openings",
            "gap_joins_answer", "confirmed_gap_joins", "STAGE_FEA", "STAGE_FLOW", "STAGE_THERMAL", "WAY_OUT_SOLID", "assembly_view",

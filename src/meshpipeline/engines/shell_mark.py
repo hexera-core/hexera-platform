@@ -17,7 +17,7 @@ VER-shmark1  A relative ask at a mark ("finer", "a bit finer", "coarser") is res
            its whole face, and a hole on a face asked finer keeps its own finer size.
 VER-shmark2  A change run keeps the finished run's plan for everything its notes do not mention: each mid-face's size
            and the count it was built to, read from that run's own files.
-VER-shmark3  (SHELL_LOCAL_REWORK=on) A change whose every note is a mark asking finer, coarser, a size or better shapes
+VER-shmark3  A change whose every note is a mark asking finer, coarser, a size or better shapes
            at a spot, a face or a hole is made ON THE FINISHED MESH: the area round the mark is redone (a spot's ball,
            the hole's zone, the face part), graded out to the kept mesh at most about 1.4 a row, the hole's rim count
            following its size, everything outside frozen; then the thickness, names and files as on any run. A note
@@ -113,10 +113,8 @@ def write_marks(ws, notes, *, whole: str = "") -> dict | None:
         if not marks:
             path.unlink(missing_ok=True)
             return None
-        # the switch as the WORKER reads it: the shell run may be made on the mesh machine, whose process carries no
-        # settings of its own (prepare reads it from here)
         got = {"job": next((m["change_of"] for m in marks if m["change_of"]), ""), "marks": marks,
-               "other_notes": int(other), "mode": mode(), **({"whole": str(whole)} if whole else {})}
+               "other_notes": int(other), **({"whole": str(whole)} if whole else {})}
         path.write_text(json.dumps(got, indent=1, default=float))
         return got
     except Exception:  # noqa: BLE001 - no marks kept: the run is the rebuild it always was
@@ -144,10 +142,8 @@ def _kinds(m: Mapping) -> list[str]:
     return [str(a.get("kind") or "") for a in asks_of(m.get("ask") or {})]
 
 
-def local_reasons(change: Mapping | None, *, mode: str, parts: int = 1, parent: bool = True) -> str:
+def local_reasons(change: Mapping | None, *, parts: int = 1, parent: bool = True) -> str:
     """VER-shmark3: "" when the local route is for this change, else why not, in plain words."""
-    if mode != "on":
-        return "the local change is switched off"
     if not change or not change.get("marks"):
         return "no mark was sent"
     if change.get("whole"):
@@ -168,25 +164,14 @@ def local_reasons(change: Mapping | None, *, mode: str, parts: int = 1, parent: 
     return ""
 
 
-def promise_rest_kept(notes, *, mode: str | None = None) -> bool:
+def promise_rest_kept(notes) -> bool:
     """VER-shmark4: whether "everything else stays as it was" may be promised before a change is sent - only when the
-    local route will be used (its switch on, every note of the change a single mark asking a size or better shapes)."""
-    if mode is None:
-        mode = globals()["mode"]()
+    local route will be used (every note of the change a single mark asking a size or better shapes)."""
     marks, other = marks_from_notes(notes)
     from meshpipeline.application.change_spec import asks_more_than_sizes
     if any(asks_more_than_sizes(m.get("words")) for m in marks):
         return False                                   # VER-any3: the words ask the model for more than sizes
-    return not local_reasons({"marks": marks, "other_notes": other}, mode=mode)
-
-
-def mode() -> str:
-    """SHELL_LOCAL_REWORK (settings/inventory): on unless set "off" (VER-shmark7, c05/c11 10 Dec: with it off a spot
-    beside a hole re-meshed the whole plate - 4,661 -> 5,568 elements, the far plate 14.9 -> 13.7 mm - and the hole's
-    ring sizing overrode the size asked at the mark)."""
-    from meshpipeline.settings.env import optional_env
-    raw = (optional_env("SHELL_LOCAL_REWORK", "on") or "on").strip().lower()
-    return "off" if raw == "off" else "on"
+    return not local_reasons({"marks": marks, "other_notes": other})
 
 
 # #
@@ -890,9 +875,7 @@ def prepare(ws, out, record: Mapping | None, requirements: dict | None, target: 
         pmesh = parent_mesh(pdir)
         got["parent"] = pmesh
         parts = len((record or {}).get("bodies") or []) or 1
-        kept = str(change.get("mode") or "").strip().lower()
-        why = local_reasons(change, mode=kept if kept in ("off", "on") else mode(), parts=parts,
-                            parent=pmesh is not None)
+        why = local_reasons(change, parts=parts, parent=pmesh is not None)
         if not why:
             from meshpipeline.engines.gmsh import shell_region_tools as RT
             brep = Path(out) / "midsurface.brep"
@@ -1119,5 +1102,5 @@ def short_words(kind: str, before: float | None, after: float | None, asked: flo
 
 __all__ = ["BIT_FINER", "COARSER", "FINER", "GROWTH", "MARKS_FILE", "RULE_AT_MARK", "RULE_FACTS", "RULE_KEEP",
            "RULE_LOCAL", "asked_count", "facts", "fetch_parent", "finish", "hole_at", "holes", "keep_rows", "local",
-           "local_reasons", "local_row", "local_rows", "marks_in", "mode", "parent_dir", "parent_mesh", "parent_record", "plan_rows",
+           "local_reasons", "local_row", "local_rows", "marks_in", "parent_dir", "parent_mesh", "parent_record", "plan_rows",
            "prepare", "promise_rest_kept", "resolve", "rows_with_facts", "size_at", "with_measured", "write_marks"]

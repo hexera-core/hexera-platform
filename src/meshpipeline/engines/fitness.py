@@ -674,14 +674,6 @@ class Recommendation:
                 "table_version": self.table_version}
 
 
-def ranking_of(data: Mapping | None) -> list[str]:
-    """The ranking kept in a recommendation's dict (as a run's state carries it)."""
-    if not isinstance(data, Mapping):
-        return []
-    return [str(f.get("engine")) for f in (data.get("fits") or ())
-            if isinstance(f, Mapping) and f.get("engine")]
-
-
 def fit_words(fit: EngineFit) -> str:
     """A couple of words for the fit, as the console shows them beside the engine."""
     if fit.outside:
@@ -1061,5 +1053,5 @@ __all__ = ["BLUNT", "BRANCHED", "CHAMBER", "DEFAULT_CELL_BUDGET", "DETAILED", "M
            "EngineFit", "Evidence", "Recommendation", "Run", "Table", "bound_words", "brief_facts",
            "class_levels", "committed_table", "detail_of", "evidence_for", "evidence_words", "facts_of",
            "fit_words", "flow_ranking", "handles_through_fluid", "is_detailed", "quality_fault",
-           "quality_step", "ranked_engines", "ranking_of", "recommend", "shape_class", "shape_words",
+           "quality_step", "ranked_engines", "recommend", "shape_class", "shape_words",
            "table_from", "validity_step", "wilson_lower", "wilson_upper"]

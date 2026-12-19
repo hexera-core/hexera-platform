@@ -198,12 +198,6 @@ class OwnershipCheckedPublisher:
             self._inner.mesh_stage(key, label, op_id=op_id)
 
     @_healing
-    async def amesh_partial(self, phase: str, object_key: str, op_id: str = "") -> None:
-        _own = await self._authorized("mesh_partial")
-        with self._fenced(_own):
-            self._inner.mesh_partial(phase, object_key, op_id=op_id)
-
-    @_healing
     async def arepair_progress(self, progress: dict, op_id: str = "") -> None:
         _own = await self._authorized("repair_progress")
         with self._fenced(_own):

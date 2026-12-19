@@ -697,7 +697,7 @@ def test_a_mesh_still_working_past_its_runs_timeout_is_not_stopped_by_its_vm(tmp
 def test_the_run_value_carries_the_machines_wall_apart_from_the_meshers_timeout():
     from meshpipeline.contracts.native_time import VM_WALL_S
     value = G.run_value(input_uri="gs://b/in", output_uri="gs://b/out", engine="bodyfit", timeout=1620, contract="1",
-                        snapshots=False, ranks="", image="img")
+                        ranks="", image="img")
     fields = value.split("|")
     assert fields[4] == "1620" and fields[9] == str(VM_WALL_S)
     body = G.instance_body(name="mesh-big-x", zone="z", machine="c2d-standard-32", image="i", account="a",

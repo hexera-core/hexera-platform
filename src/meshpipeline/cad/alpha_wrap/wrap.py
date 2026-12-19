@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -133,8 +132,6 @@ def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *,
     if not exe:
         return {"ok": False, "why": "the wrap program (hexera-alphawrap) is not installed on this machine"}
     t0 = time.monotonic()
-    if not WATCHED[0]:
-        return _run_alphawrap_clocked(exe, soup_stl, out_stl, alpha, offset, timeout=timeout, t0=t0)
     # WATCH-1 (the owner, 5 Dec): no clock stops a wrap that is still working - only the progress watch, when the
     # program is stalled (no output, no new line, for the wrap's window; or no CPU at all) or crawling; then this size
     # alone fails and the caller takes its next planned coarser size. `timeout` is no longer a stop.
@@ -170,34 +167,6 @@ def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *,
     if not out["ok"]:
         out["why"] = ([ln for ln in text.strip().splitlines() if not ln.startswith(("{", "[aw]"))] or
                       [f"exit {got.returncode}"])[-1][:300]
-    return out
-
-
-#: WATCH-1: the wrap program runs under the progress watch (False only for the tests of the old clocked run)
-WATCHED = [True]
-
-
-def _run_alphawrap_clocked(exe: str, soup_stl: Path, out_stl: Path, alpha: float, offset: float, *, timeout: float,
-                           t0: float) -> dict:
-    given = max(WRAP_MIN_SECONDS, float(timeout))
-    try:
-        r = subprocess.run([exe, str(soup_stl), str(out_stl), repr(float(alpha)), repr(float(offset))],
-                           capture_output=True, text=True, timeout=given, check=False)
-    except subprocess.TimeoutExpired:
-        # WALL-tmp3: the time it was given, never a negative figure (lab sweep: "within -1 minutes")
-        return {"ok": False, "why": f"the wrap did not finish within {time_words(given)}", "by_clock": True,
-                "seconds": round(time.monotonic() - t0, 1)}
-    out: dict = {"ok": r.returncode == 0 and Path(out_stl).is_file(), "rc": r.returncode,
-                 "seconds": round(time.monotonic() - t0, 1)}
-    for line in reversed(r.stdout.strip().splitlines()):
-        if line.startswith("{"):
-            try:
-                out.update({k: v for k, v in json.loads(line).items() if k != "seconds"})
-            except ValueError:
-                pass
-            break
-    if not out["ok"]:
-        out["why"] = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1][:300]
     return out
 
 
@@ -540,8 +509,6 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         offset = max(offset, float(sheet_offset))
     amax = ALPHA_MAX_SHARE * float(diag_mm)
     steps: list[dict] = []
-    # WALL-tmp21: `timeout` is the plan's (a number); `stop` the run's real end (time.monotonic()), the safety stop only
-    deadline = min(time.monotonic() + float(timeout), float(stop) if stop is not None else float("inf"))
     force_last = False
     while True:
         out_stl = workdir / "wrap_skin.stl"
@@ -550,7 +517,7 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         # is started with less than WRAP_MIN_SECONDS left (lab sweep: a second wrap started after the clock ran out
         # and was refused "within -1 minutes")
         # WATCH-1: under the progress watch no clock moves the wrap to a coarser size; only a stuck size does
-        left = float("inf") if WATCHED[0] else deadline - time.monotonic()
+        left = float("inf")
         coarser_left = alpha * TIME_STEP <= amax * 1.0001
         at_last = alpha >= amax * 0.9999
         if left < WRAP_MIN_SECONDS or force_last:

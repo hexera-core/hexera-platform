@@ -184,9 +184,8 @@ def test_even_where_the_size_already_matches_is_better_shapes(monkeypatch):
     assert ask["kind"] == "quality" and ask["intent"] == "even"
 
 
-def test_even_smooth_and_quality_are_made_on_the_delivered_solid_mesh_whatever_the_setting(monkeypatch):
+def test_even_smooth_and_quality_are_made_on_the_delivered_solid_mesh():
     from meshpipeline.engines import fea_local_rework as FLR
-    monkeypatch.delenv(FLR.SETTING, raising=False)
     asks = [MA.read(EVEN), MA.read(SMOOTH), MA.read(METRICS)]
     assert FLR.always_local(asks)
     assert FLR.will_be_local(purpose="structural", asks=asks, words=f"{EVEN} {SMOOTH}")

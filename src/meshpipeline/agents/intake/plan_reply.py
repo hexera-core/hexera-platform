@@ -131,22 +131,6 @@ def facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> dict[str
     }
 
 
-def _cost_facts(view: Mapping | None, rows) -> dict[str, Any]:
-    """NOTE-26: the plan's element count before and after what the user set, as the model may say it - no minutes
-    (application/plan_cost: no time model held covers the whole wait); {} when nothing was set by this message or the
-    change is too small to say (PT.cost_mine)."""
-    cost = PT.cost_mine(view, rows)
-    if not cost:
-        return {}
-    b, a = cost.get("before") or {}, cost.get("after") or {}
-    # (a count not held - a shell with no shell plan kept - is left out, never "about 1", NOTE-xx)
-    out: dict[str, Any] = {**({"elements_before": PT.count_words(b["elements"])} if b.get("elements") else {}),
-                           **({"elements_after": PT.count_words(a["elements"])} if a.get("elements") else {}),
-                           "needs_a_bigger_machine": bool(cost.get("bigger_machine")),
-                           "say_it_like": PT.cost_line(cost)}
-    return {"what_it_costs": out}
-
-
 def _kept_facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> dict[str, Any]:
     """NOTE-25: for words the checklist took nothing from, what the run really does with them; {} otherwise."""
     if not PT.took_nothing(note, view, note_id=note_id):

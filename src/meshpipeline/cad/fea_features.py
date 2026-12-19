@@ -1624,15 +1624,8 @@ def nesting_depth(xyz: np.ndarray, tris: np.ndarray, comp: np.ndarray) -> np.nda
     return depth
 
 
-def bodies_of(tris: np.ndarray, pairs: EdgePairs) -> int:
-    """How many separate pieces the triangles make (joined across shared edges)."""
-    if not len(tris):
-        return 0
-    return int(components(len(tris), pairs.tri_a, pairs.tri_b).max() + 1)
-
-
 __all__ = ["BORE_AXIS_COS", "BORE_AXIS_SHARE", "BORE_LENGTH_WALLS", "BORE_OUTER_SPAN_DEG", "BORE_OVERLAP", "is_bore",
            "FILLET", "HOLE", "HOLE_SPAN_DEG", "MAX_HOT_SPOTS", "NOTCH", "NOTCH_SPAN_DEG", "SHARP_CORNER",
            "SHARP_TURN_DEG", "SMOOTH_TURN_DEG", "THICKNESS_RAYS", "VARY_SHARE", "thin_spots", "Arc", "EdgePairs", "Surface",
-           "agreed_wall", "bodies_of", "components", "wall_reach", "curved_patches", "edge_pairs", "face_samples", "fit_round", "kind_of", "merge_coaxial", "nesting_depth", "patch_samples",
+           "agreed_wall", "components", "wall_reach", "curved_patches", "edge_pairs", "face_samples", "fit_round", "kind_of", "merge_coaxial", "nesting_depth", "patch_samples",
            "sharp_corners", "smooth_regions", "wall_thickness"]

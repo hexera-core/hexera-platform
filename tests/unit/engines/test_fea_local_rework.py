@@ -1,4 +1,4 @@
-"""VER-mark24 behind FEA_LOCAL_REWORK: a change at marks made on the delivered mesh, every other element as it was."""
+"""VER-mark24: a change at marks made on the delivered mesh, every other element as it was."""
 import json
 
 import numpy as np
@@ -15,18 +15,6 @@ def _note(kind, *, job="parent1", ordinal=1, faces=(), picked=False, center=(0.0
     return {"text": f"{kind} here", "change_of": job, "faces": [{"id": f"Face_{f}"} for f in faces],
             "mark": {"ordinal": ordinal, "center_m": list(center), "radius_m": radius, "picked": picked,
                      "ask": {"kind": kind, **ask}}}
-
-
-def test_setting_is_on_unless_off(monkeypatch):
-    # D20: on by default; "off" turns it off, and a value that is not on | off is off
-    monkeypatch.delenv(FLR.SETTING, raising=False)
-    assert FLR.enabled()
-    monkeypatch.setenv(FLR.SETTING, "off")
-    assert not FLR.enabled()
-    monkeypatch.setenv(FLR.SETTING, "on")
-    assert FLR.enabled()
-    monkeypatch.setenv(FLR.SETTING, "yes")
-    assert not FLR.enabled()
 
 
 def test_only_marks_asking_a_local_change_are_local():

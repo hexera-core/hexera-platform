@@ -188,7 +188,6 @@ def test_a_spec_change_is_never_made_locally():
 
 def test_words_asking_more_than_sizes_are_never_promised_local(monkeypatch):
     from meshpipeline.engines import fea_local_rework as FLR
-    monkeypatch.setenv("FEA_LOCAL_REWORK", "on")
     asks = [MA.read("Finer here")]
     kw = {"purpose": "structural", "asks": asks}
     assert FLR.will_be_local(**kw, words="Finer here")
@@ -199,7 +198,7 @@ def test_words_asking_more_than_sizes_are_never_promised_local(monkeypatch):
 def test_shell_local_route_steps_aside_for_a_spec_change():
     from meshpipeline.engines import shell_mark as SM
     change = {"marks": [{"ordinal": 1}], "other_notes": 0, "whole": CS.WHOLE_CLAUSE}
-    assert SM.local_reasons(change, mode="on") == CS.WHOLE_CLAUSE
+    assert SM.local_reasons(change) == CS.WHOLE_CLAUSE
 
 
 def test_the_reply_promises_nothing_of_the_rest_when_the_run_reads_the_words():

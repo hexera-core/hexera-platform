@@ -64,10 +64,7 @@ RUNTIME_SA="${RUNTIME_SA:-${MESH_SA_EMAIL}}"
 info "Mesh runtime identity: ${RUNTIME_SA} (compute-only)"
 grant_bucket "${GCP_MESH_BUCKET}" "serviceAccount:${RUNTIME_SA}" "roles/storage.objectUser"
 
-# THE API'S READ ON THE EXCHANGE. The mesh job writes progress and, when partial mesh snapshots
-# are enabled, a decimated surface of the mesh-so-far BESIDE the result. The API serves those to
-# the browser from its own origin, so it opens the exchange bucket directly - the only read path
-# into this bucket that is not the worker's.
+# THE API'S READ ON THE EXCHANGE: the only read path into this bucket that is not the worker's.
 #
 # objectViewer, not objectUser: the API reads one object and never creates, deletes or lists for
 # mutation. The worker already holds objectUser and owns every write and every cleanup on this

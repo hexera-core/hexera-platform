@@ -536,7 +536,7 @@ def minutes_of(started, ended) -> int | None:
 REST_OF_MESH = ("the rest of the mesh is meant to stay as it is, but the whole part is meshed again, so it can move a little; the result will measure it and say if it did")
 #: ...and the code sentence that says it
 REST_SAID = "The rest should stay as it is; I'll measure it and tell you if it moved."
-#: VER-mark24 (FEA_LOCAL_REWORK on, engines/fea_local_rework.will_be_local): the change is made on the delivered mesh at
+#: VER-mark24 (engines/fea_local_rework.will_be_local): the change is made on the delivered mesh at
 #: the marks, every other element kept as it was - the only time the rest may be promised to stay as it is
 REST_LOCAL = ("only the marked area is re-meshed, on the delivered mesh; every other element stays exactly as it is "
               "(if nothing can be made there, the whole part is meshed again and the result says so)")
@@ -570,7 +570,7 @@ class ChangeFacts:
     each_mark: list[dict] = field(default_factory=list)
     #: VER-mark13: spots marked by a click that this route can only change as their whole face (the face's words)
     whole_face_only: list[str] = field(default_factory=list)
-    #: VER-mark24: the change will be made on the delivered mesh at the marks only (FEA_LOCAL_REWORK on)
+    #: VER-mark24: the change will be made on the delivered mesh at the marks only
     local_only: bool = False
     #: VER-any2: words the quick rules do not read (or that ask the model for more than sizes) go to the new run's
     #: reader, which may change how the whole part is meshed

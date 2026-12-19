@@ -945,11 +945,6 @@ def notice(session_id: str, study: dict[str, Any]) -> None:
         logger.warning("study lead: the phone notice failed - session=%s", session_id, exc_info=True)
 
 
-def set_notifier(fn: Any) -> None:
-    """The runtime binds the phone route here (session_id, words)."""
-    set_ports(notifier=fn)
-
-
 __all__ = ["MODES", "OPEN_STATES", "Refused", "WAKE_KIND", "card_waits", "current_study", "retire", "end", "get_study", "notice", "on_round_done",
            "on_study_ended", "on_turn_end", "proceeded", "propose", "round_facts", "start_round", "study_card",
            "study_meta", "turn_context"]

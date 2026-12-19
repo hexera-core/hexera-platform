@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import io
 import logging
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -65,75 +64,11 @@ def cameras(sec) -> tuple[Camera, Camera]:
     return wall, cut
 
 
-# ---------------------------------------------------------------------------------------------- CAD displays
-def cad_from_triangles(tris: np.ndarray, *, feature_deg: float = 40.0) -> CadDisplay | None:
-    """An STL's triangles (k, 3, 3) mm as the shell loop's CadDisplay: each triangle a degenerate quad, its sharp
-    edges (> feature_deg) as curves."""
-    try:
-        import pyvista as pv
-        k = len(tris)
-        cells = np.concatenate([tris, tris[:, 2:3]], axis=1)
-        nrm = SP_unit(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]))
-        surf = pv.PolyData(tris.reshape(-1, 3), np.c_[np.full(k, 3), np.arange(3 * k).reshape(-1, 3)].ravel()).clean()
-        fe = surf.extract_feature_edges(feature_angle=feature_deg, boundary_edges=True, non_manifold_edges=False,
-                                        manifold_edges=False, feature_edges=True)
-        curves = []
-        if fe.n_cells:
-            seg = fe.lines.reshape(-1, 3)[:, 1:]
-            curves = [fe.points[s] for s in seg]
-        return CadDisplay(cells=cells, cell_normals=nrm, curves=curves)
-    except Exception:  # noqa: BLE001
-        logger.warning("volume AI pictures: no CAD display from triangles", exc_info=True)
-        return None
-
-
+# ---------------------------------------------------------------------------------------------- drawing helpers
 def SP_unit(a: np.ndarray) -> np.ndarray:  # noqa: N802 - a small helper kept beside its one caller
     return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1e-300)
 
 
-def cad_from_step(path, *, scale: float = 1.0) -> CadDisplay | None:
-    """A STEP / BREP file as a CadDisplay, through the shell loop's cad_display (each face sampled on a uv grid; no
-    meshing), times `scale` (to the mesh's millimetres)."""
-    import gmsh
-    own = not gmsh.isInitialized()
-    if own:
-        gmsh.initialize(["-noenv"])
-    gmsh.option.setNumber("General.Terminal", 0)
-    prev = gmsh.model.getCurrent() if gmsh.model.list() else None
-    name = f"aivol_cad_{abs(hash(str(path))) % 10 ** 8}"
-    try:
-        gmsh.model.add(name)
-        gmsh.model.occ.importShapes(str(path))
-        gmsh.model.occ.synchronize()
-        faces = [t for _d, t in gmsh.model.getEntities(2)]
-        disp = SP.cad_display(SimpleNamespace(model=name, faces=faces))
-        if disp is not None and scale != 1.0:
-            disp = CadDisplay(cells=disp.cells * scale, cell_normals=disp.cell_normals,
-                              curves=[c * scale for c in disp.curves])
-        return disp
-    except Exception:  # noqa: BLE001
-        logger.warning("volume AI pictures: no CAD display from %s", path, exc_info=True)
-        return None
-    finally:
-        try:
-            gmsh.model.setCurrent(name)
-            gmsh.model.remove()
-        except Exception:  # noqa: BLE001
-            pass
-        if prev:
-            try:
-                gmsh.model.setCurrent(prev)
-            except Exception:  # noqa: BLE001
-                pass
-        if own:
-            gmsh.finalize()
-
-
-def cad_points(disp: CadDisplay | None) -> np.ndarray:
-    return np.zeros((0, 3)) if disp is None or not len(disp.cells) else disp.cells.reshape(-1, 3)
-
-
-# ---------------------------------------------------------------------------------------------- drawing helpers
 def _legend(ax, cam: Camera, kinds: list[str]) -> None:
     from meshpipeline.engines.volume_ai_find import KINDS
     y = cam.half_mm * 0.97
@@ -362,5 +297,5 @@ def section_picture(v: VolumeMesh, sec, *, cad: CadDisplay | None = None, px: in
     return join([a, b, c])
 
 
-__all__ = ["KIND_RGB", "PANEL_PX", "RULE", "cad_from_step", "cad_from_triangles", "cad_points", "cameras", "join",
+__all__ = ["KIND_RGB", "PANEL_PX", "RULE", "cameras", "join",
            "plane_cut", "render_cut", "render_walls", "section_picture"]

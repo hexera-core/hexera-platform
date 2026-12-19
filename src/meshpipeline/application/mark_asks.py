@@ -381,11 +381,6 @@ def uses_shared(flags: list[Mapping]) -> bool:
     return any(not _words(f.get("note")) and not f.get("ask") for f in flags or ())
 
 
-def any_ask(asks: list[MarkAsk | None]) -> bool:
-    """VER-mark2: a mark with an ask makes the request a change."""
-    return any(a is not None for a in asks or ())
-
-
 def plain(ask: Mapping | MarkAsk | None) -> str:
     """The ask in a few plain words, for the result and the reply ("finer, about half the size", "fix the skewness")."""
     if ask is None:
@@ -424,5 +419,5 @@ def plain(ask: Mapping | MarkAsk | None) -> str:
 
 __all__ = ["BUTTONS", "KINDS", "METRICS", "MORE_LAYERS", "RULE_ANY_WORDS", "RULE_EACH_OWN", "RULE_EVEN", "RULE_KINDS",
            "RULE_SMOOTH",
-           "RULE_OWN_ASK", "RULE_WORDS_CHANGE", "STEP", "STEP_BIT", "STEP_MUCH", "THINNER_FIRST", "MarkAsk", "any_ask",
+           "RULE_OWN_ASK", "RULE_WORDS_CHANGE", "STEP", "STEP_BIT", "STEP_MUCH", "THINNER_FIRST", "MarkAsk",
            "asks_of", "for_flags", "plain", "plainly_doubt", "read"]

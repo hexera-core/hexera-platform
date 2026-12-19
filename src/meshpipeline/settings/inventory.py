@@ -398,10 +398,6 @@ INVENTORY: list[Group] = [
         EnvVar("PART_UNDERSTANDING_TIMEOUT_S", "60", kind="int", exposure="internal",
                help="seconds that look may take; past it the chat works from the numbers alone"),
     ]),
-    Group("Progressive mesh snapshots", note="Whether a mesh that is still running publishes a decimated boundary surface of the mesh-so-far, so the console viewer shows the mesh arriving instead of holding the CAD part. Read on the mesher's side only. With it off, nothing about a mesh run changes. NOT REACHABLE ON ITS OWN: a frame is only read from a serial snappyHexMesh, and every deployed environment meshes with 8 ranks, so this must be paired with MESH_SNAPPY_RANKS=1 (a serial mesh, slower) or it changes nothing at all.", vars=[
-        EnvVar("MESH_PROGRESSIVE_SNAPSHOT_ENABLED", "false", kind="bool",
-               help="publish one decimated boundary of snappy's castellated phase mid-run; SERIAL runs only, so pin MESH_SNAPPY_RANKS=1 beside it or nothing is published"),
-    ]),
     Group("CAD repair", note="Whether a customer's geometry may be MUTATED, and the caps a conservative repair must stay inside. Inspection runs regardless and only ever reads; CAD_REPAIR_ENABLED is the switch that separates looking from changing, and with it off a repair is refused before any kernel call.", vars=[
         EnvVar("CAD_REPAIR_ENABLED", "false", kind="bool",
                help="allow repair attempts to write new geometry; inspection is unaffected"),
@@ -717,15 +713,10 @@ INVENTORY: list[Group] = [
         EnvVar("SHELL_AI_FIX_MAX_CALLS", "60", kind="int", help="the most model calls one run's tidy may make (answers replayed from the decision record are free)"),
     ]),
 
-    Group("FEA local change", note="A change asked at marks on a delivered solid FEA mesh made there, on that mesh (engines/fea_local_rework.py, docs/RULES.md VER-mark24): only the marked area is re-meshed and every other element stays as it was. On by default; off, every change re-meshes the whole part.", vars=[
+    Group("FEA local change", note="A change asked at marks on a delivered solid FEA mesh made there, on that mesh (engines/fea_local_rework.py, docs/RULES.md VER-mark24): only the marked area is re-meshed and every other element stays as it was.", vars=[
         EnvVar("FEA_REGION_OPT", "Relocate3D,,Netgen", exposure="internal", help="the gmsh optimisers, comma-separated, run in turn over a local re-mesh's new elements (engines/gmsh/fea_region_tools; an empty entry is gmsh's default); a lab knob"),
         EnvVar("FEA_REGION_TRACE", "", exposure="internal", help="any value: the local re-mesh's surface pass prints each round's steps to stderr (lab tracing)"),
         EnvVar("FEA_REGION_DEBUG", "", kind="path", exposure="internal", help="a file path: the local re-mesh's fill child saves its input surface there and prints gmsh's log (lab debugging)"),
-        EnvVar("FEA_LOCAL_REWORK", "on", help="on (default) | off: a change run whose every note is a mark asking finer, coarser, a size or better shapes re-meshes only the marked area of the delivered solid mesh; anything else, or nothing made there, re-meshes the whole part as before"),
-    ]),
-
-    Group("Shell mark change", note="A change asked by marks on a finished shell mesh (engines/shell_mark.py, docs/RULES.md VER-shmark1..4). Off: every change meshes the part again, keeping the finished run's plan and sizing each mark from what stood there. On: a change whose every note is a mark asking finer, coarser, a size or better shapes is made on the finished mesh itself, only round the marks, everything else kept as it was.", vars=[
-        EnvVar("SHELL_LOCAL_REWORK", "on", help="on (default) | off: make a mark-only change on the finished shell mesh, only round the marks (VER-shmark7)"),
     ]),
 
     Group("Workspace archive limits", note="Bounds on the workspace archive a remote mesh returns: a decompression bomb, a traversal entry or a runaway member is refused before anything is written.", vars=[

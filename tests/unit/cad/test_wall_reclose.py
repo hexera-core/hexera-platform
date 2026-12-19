@@ -86,8 +86,6 @@ def test_the_words_go_with_the_delivered_wall():
 
 
 def test_no_step_of_the_wall_gets_a_clock_under_the_watch(monkeypatch):
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    monkeypatch.setattr(WR, "WATCHED", [True])
     monkeypatch.setitem(ST._CLOCK, "stop", 0.0)               # even with no time "left"
     assert ST._cap(60.0) == float("inf") and ST._gate_s() == float("inf")
     monkeypatch.setattr(ST, "STEP_CLOCKS", [True])            # the old planned shares, behind the switch

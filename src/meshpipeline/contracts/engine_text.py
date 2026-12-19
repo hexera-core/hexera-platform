@@ -154,9 +154,4 @@ def plain_reason(text: object) -> str:
     return without_tool_names(body)
 
 
-def has_tool_name(text: object) -> bool:
-    """Whether `text` names a tool (the hygiene tests' check)."""
-    return bool(_TOOL.search(str(text or "")))
-
-
-__all__ = ["OWN_ERROR", "RULE", "engine_words", "has_tool_name", "known", "plain_reason", "without_tool_names"]
+__all__ = ["OWN_ERROR", "RULE", "engine_words", "known", "plain_reason", "without_tool_names"]

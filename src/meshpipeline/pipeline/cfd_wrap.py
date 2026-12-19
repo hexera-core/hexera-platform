@@ -192,13 +192,6 @@ def cap_left_s(state: Mapping, *, now: float | None = None) -> float | None:
     return max(0.0, float(until) - (time.time() if now is None else float(now)))
 
 
-def wrap_engine(state: Mapping) -> str:
-    """The engine of the rung's step now due ('' when none is)."""
-    steps = record(state).get("steps") or rung_steps(state)
-    step = int(record(state).get("step", -1)) + 1
-    return str(steps[step]) if 0 <= step < len(steps) else ""
-
-
 def next_step(state: Mapping) -> bool:
     """On the rung, the step that just failed leaves another engine to try on the same skin -
     unless the failure was ours (the service), which another engine does not change."""
@@ -636,5 +629,5 @@ __all__ = ["CAP_AFTER_NAMED_S", "DEGRADED_ENGINE", "RULE_CAP", "RULE_DISTANCE", 
            "STATE_KEY", "WRAPPED_SURFACE", "WRAPPED_SURFACE_CLOSING", "WRAP_ENGINES", "cap_left_s", "capped",
            "caveat_lines", "caveat_of", "fact_record", "mesh_wrap_caveat",
            "delivered", "next_step", "node_cfd_wrap", "opening_note", "read_report", "read_request",
-           "record", "rung_steps", "step_note", "tried", "wanted", "why_not", "wrap_engine",
+           "record", "rung_steps", "step_note", "tried", "wanted", "why_not",
            "write_request"]

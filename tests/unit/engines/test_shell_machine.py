@@ -236,16 +236,15 @@ def test_the_worker_says_each_step_of_the_beacon_once_in_order(monkeypatch):
         bucket.blob_ = _Blob(1, {**step(2, "shell_faces", n=40), "steps": [step(1, "midsurface"),
                                                                             step(2, "shell_faces", n=40)]})
         crc._relay_progress(bucket, "p", seen)
-        bucket.blob_ = _Blob(2, {**step(5, "shell_first"), "partial_key": "jobs/k/partial-shell-1.json",
-                                 "partial_stage": "shell",
+        bucket.blob_ = _Blob(2, {**step(5, "shell_first"),
                                  "steps": [step(1, "midsurface"), step(2, "shell_faces", n=40),
                                            step(3, "shell_faces", n=80), step(4, "shell_faces", n=93),
                                            step(5, "shell_first")]})
         crc._relay_progress(bucket, "p", seen)
     keys = [(g.get("key"), g.get("n")) for g in got if g.get("key")]
     assert keys == [("midsurface", None), ("shell_faces", 40), ("shell_faces", 93), ("shell_first", None)]
-    # the frame's pointer is carried on its own, the stage beside it already said as a step
-    assert got[-1] == {"partial_key": "jobs/k/partial-shell-1.json", "partial_stage": "shell"}
+    # the stage beside them is the newest step, said already: nothing is said twice
+    assert got[-1].get("key") == "shell_first"
 
 
 def test_the_steps_on_the_last_beacon_are_said_before_the_result_and_waited_for(monkeypatch):

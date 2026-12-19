@@ -78,20 +78,14 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    from meshpipeline.cad.alpha_wrap import wrap as _WR
     asked_s = float(timeout_s)
-    if _WR.WATCHED[0]:
-        # WALL-tmp31: under the progress watch the stage plans by the one fixed number, whatever the caller's job had
-        timeout_s = PLAN_S
-    # WALL-tmp21: the plan's seconds (a number) and this run's real stop (the safety stop only)
-    _CLOCK.update(plan=float(timeout_s), stop=t0 + float(stop_s if stop_s else timeout_s))
-    if _WR.WATCHED[0]:
-        # WATCH-1 (the owner, 5 Dec): no pass of the wall is skipped or cut short for the time left - the stage's
-        # safety stop is off; each step keeps only its own planned bound until it is converted to a progress watch
-        _CLOCK["stop"] = float("inf")
+    # WALL-tmp31: under the progress watch the stage plans by the one fixed number, whatever the caller's job had
+    timeout_s = PLAN_S
+    # WATCH-1 (the owner, 5 Dec): no pass of the wall is skipped or cut short for the time left - the stage's safety
+    # stop is off; each step keeps only its own planned bound
+    _CLOCK.update(plan=float(timeout_s), stop=float("inf"))
     rec: dict = {"reason": reason, "steps_s": {}}
-    if _WR.WATCHED[0]:
-        rec["plan"] = {"rule": RULE_PLAN, "plan_s": float(timeout_s), "caller_s": round(asked_s, 1)}
+    rec["plan"] = {"rule": RULE_PLAN, "plan_s": float(timeout_s), "caller_s": round(asked_s, 1)}
 
     def step(name: str, since: float) -> float:
         # a step run again (the wall made again, LAD-cfd-tmp18) adds to its time
@@ -166,8 +160,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
                                                **sk)
     if rec["first_size"].get("probe"):
         t = step("wrap size", t)
-    if sheets and a_first < WR.SHEET_CELL_SHARE * float(hmax_mm) and (
-            rec["first_size"].get("probe_hollow") or WR.WATCHED[0]):
+    if sheets and a_first < WR.SHEET_CELL_SHARE * float(hmax_mm):
         # ...that the wrap goes inside: wrapped on both sides, no finer than the plan's wall cell needs (WALL-tmp32:
         # every file of sheets - the probe's reading at its one size was what decided before, and a barrel of skin and
         # frames read under the hollow share there was wrapped at the diagonal's size for 45 minutes)
@@ -178,13 +171,11 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         # WALL-tmp9: the retry one size coarser
         a_first, coarser = float(alpha_min_mm), True
         rec["first_size"]["alpha_min_mm"] = round(float(alpha_min_mm), 6)
-    # WALL-tmp3: the wrap and the smallest-gap tries share one WRAP_SHARE of the stage's time
-    wrap_by = time.monotonic() + WRAP_SHARE * float(timeout_s)
     wk = dict(sk)
-    if sheets and WR.WATCHED[0]:
+    if sheets:
         # WALL-tmp32: a sheet wrapped on both sides is SHEET_THICK_SHARE of the wall cell thick, centred on it
         wk["sheet_offset"] = 0.5 * WR.SHEET_THICK_SHARE * float(hmax_mm)
-    if WR.WATCHED[0] and float(rec["first_size"].get("faces_allowed") or 0) > 0:
+    if float(rec["first_size"].get("faces_allowed") or 0) > 0:
         # WALL-tmp29: the wrap is held to the faces its plan counted (a count, never a clock)
         wk["faces_plan"] = float(rec["first_size"]["faces_allowed"])
     if stop_s:
@@ -206,8 +197,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         wrapped = WR.smallest_gap(soup, workdir, wrapped,
                                   floor_alpha=max(0.5 * float(hmin_mm), float(alpha_min_mm or 0.0)),
                                   # WATCH-1: under the watch no clock bounds the finer wrap (its count cap does)
-                                  timeout=float("inf") if WR.WATCHED[0] else
-                                  max(0.0, min(wrap_by - time.monotonic(), _left())),
+                                  timeout=float("inf"),
                                   seconds=GAP_PLAN_SHARE * float(timeout_s), soup=(Vc, Fc))
     rec["gap"] = wrapped.record.get("gap")
     rec["wrap"] = wrapped.record
@@ -465,7 +455,7 @@ def _said_watch(rec: dict) -> None:
                                 *(str(f["words"]) for f in facts)]))
     if words:
         rec["watch_words"] = words
-    if WA.on() and WA.QUIET:
+    if WA.QUIET:
         rec["watch_quiet_s"] = dict(WA.QUIET)
 
 
@@ -474,7 +464,7 @@ def _left() -> float:
     return _CLOCK["stop"] - STAGE_RESERVE_S - time.monotonic()
 
 
-#: WALL-join3, NO STEP OF THE WALL IS HANDED A CLOCK UNDER THE WATCH: under the progress watch (wrap.WATCHED) every
+#: WALL-join3, NO STEP OF THE WALL IS HANDED A CLOCK UNDER THE WATCH: under the progress watch every
 #: step's `seconds` / `timeout` is infinite - each step already ran stall-only there (the gate, the corners, the stitch,
 #: the re-meshers and the wrap program read their bound only with the watch off), now no planned share is even passed.
 #: STEP_CLOCKS = [True] restores the planned shares (still unread by the watched steps).
@@ -485,8 +475,7 @@ RULE_NO_STEP_CLOCK = "WALL-join3"
 def _cap(planned_s: float, floor: float = GATE_MIN_S) -> float:
     """A step's safety stop: its planned seconds, cut to what is really left (never under `floor`). WALL-join3: none
     under the progress watch."""
-    from meshpipeline.cad.alpha_wrap import wrap as _WR
-    if _WR.WATCHED[0] and not STEP_CLOCKS[0]:
+    if not STEP_CLOCKS[0]:
         return float("inf")
     return max(float(floor), min(float(planned_s), _left()))
 
@@ -659,14 +648,12 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
     except RM.StepAside as exc:
         refuse(exc.words, {"remesh": exc.record, "stepped_aside_after_first_pass": True})
     except RuntimeError as exc:
-        # mmgs failed, ran out of its time, or would make a wall past what it takes (RM.WallTooBig, RM.ClockStop)
+        # mmgs failed, or would make a wall past what it takes (RM.WallTooBig)
         why = exc.words if isinstance(exc, RM.WallTooBig) else str(exc)
-        if isinstance(exc, RM.ClockStop):
-            rec.setdefault("clock_cuts", []).append("the wall's re-meshing")      # WALL-tmp21: a trip, said
         if isinstance(exc, RM.Stuck):
             # WATCH-1: the re-mesher stuck - this pass alone failed; the next planned rung (never the same pass again)
             rec.setdefault("watch_stops", []).append(exc.watch)
-        if (not raw and not tight and not isinstance(exc, (RM.WallTooBig, RM.ClockStop, RM.Stuck))
+        if (not raw and not tight and not isinstance(exc, (RM.WallTooBig, RM.Stuck))
                 and _pass_fits(rec)):
             # WALL-tmp18: the re-mesher failing at the looser panel bound is tried once at the plain bound (lab 002
             # and 044, 4 Dec: it stopped on their edged walls)

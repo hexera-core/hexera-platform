@@ -63,7 +63,7 @@ HOLD_LIFETIME_S = 6 * 3600
 HOLD_POLL_S = 15
 
 #: What the VM runs at boot: the job's own container, run by run. Each run is ONE metadata value
-#: (`mesh-run`: id|input|output|engine|timeout|contract|snapshots|ranks|image, read in one request so a run
+#: (`mesh-run`: id|input|output|engine|timeout|contract|-|ranks|image, read in one request so a run
 #: handed over meanwhile is never read half old, half new), with its workspace on disk, held to the run's
 #: timeout plus CONTAINER_MARGIN_S. A VM held for its job (`hold-lease`: its hold's URL) then waits for the
 #: job's next run and takes it, for as long as the hold is renewed; one with no holder ends after its one run,
@@ -118,7 +118,7 @@ report_end() {
 }
 ooms() { dmesg 2>/dev/null | grep -ci 'out of memory' || true; }
 run_one() {
-  IFS='|' read -r ID IN OUT ENG T CON SNAP RANKS IMG WALL <<< "$1"
+  IFS='|' read -r ID IN OUT ENG T CON _OLD RANKS IMG WALL <<< "$1"
   case "$T" in ''|*[!0-9]*) T=0 ;; esac
   # the VM's stop is the machine's wall (a run value from before RUN-4's wall field: its timeout, as it was)
   case "$WALL" in ''|*[!0-9]*) WALL=$T ;; esac
@@ -140,7 +140,7 @@ run_one() {
 # not --rm: how the container ended (out of memory, its exit code) is read once it has, then it is removed
 docker run -d --name mesh --cpus "$(nproc)" \
     -e INPUT_URI="$IN" -e OUTPUT_URI="$OUT" -e ENGINE="$ENG" -e TIMEOUT="$T" \
-    -e HEXERA_MESH_CONTRACT="$CON" -e MESH_PROGRESSIVE_SNAPSHOT_ENABLED="$SNAP" \
+    -e HEXERA_MESH_CONTRACT="$CON" \
     -e MESH_SNAPPY_RANKS="$RANKS" \
     -e TMPDIR=/work -v /mnt/stateful_partition/work:/work \
     "$IMG" python -m meshpipeline.runtime.mesh_runner || say "the mesh container did not start"
@@ -240,14 +240,16 @@ def machine_wall_s(timeout: int) -> int:
     return max(int(timeout), int(VM_WALL_S))
 
 
-def run_value(*, input_uri: str, output_uri: str, engine: str, timeout: int, contract: str, snapshots: bool,
+def run_value(*, input_uri: str, output_uri: str, engine: str, timeout: int, contract: str,
               ranks: str, image: str) -> str:
     """The `mesh-run` metadata value the VM reads a run from (STARTUP_SCRIPT), one request for all of it. Its
     id is the run's output: the same run handed over twice is run once. The last field is where the VM stops the
     mesh (machine_wall_s), apart from the timeout the mesher reads."""
     rid = run_id(output_uri)
+    # the seventh field's place is kept ("false"): a VM an older worker booted, held for its job up to
+    # HOLD_LIFETIME_S, still reads the fields after it in the same places
     return "|".join([rid, input_uri, output_uri, engine, str(int(timeout)), contract,
-                     "true" if snapshots else "false", ranks, image, str(machine_wall_s(timeout))])
+                     "false", ranks, image, str(machine_wall_s(timeout))])
 
 
 def _job_container() -> tuple[str, str]:
@@ -276,25 +278,7 @@ def run_metadata(*, image: str, input_uri: str, output_uri: str, engine: str, ti
     """The metadata of one run, as the VM reads it (`mesh-run`) and as an operator and the sweep read it."""
     from meshpipeline.contracts.mesh_execution import MESH_EXCHANGE_VERSION
 
-    # THE SAME SWITCH THE CLOUD RUN ROUTE PASSES, for the same reason: the VM runs the job's own
-    # container, which carries no env of its own, so a setting the mesher reads reaches it only
-    # from here. The two routes must agree, or a mesh would publish frames on one path and not the
-    # other depending on how big it was - which reads as a bug in the feature rather than in us.
-    #
-    # So it is read from the SETTING THAT OWNS IT (settings/mesh_snapshot), not from the sibling
-    # adapter that happens to dispatch the other route: agreement between the two routes is the
-    # invariant, and an underscore import across siblings makes it brittle rather than enforcing
-    # it. Guarded and lazy, because a progress nicety must never be why a mesh is not submitted:
-    # the setting raises on a malformed boolean, and that must not take a dispatch with it.
-    try:
-        from meshpipeline.settings.mesh_snapshot import snapshots_enabled_at_dispatch
-        snapshots = snapshots_enabled_at_dispatch()
-    except Exception:  # noqa: BLE001 - unreadable settings mean no frames, never no mesh
-        snapshots = False
-    # The rank pin rides with the frame switch, for the reason stated on the Cloud Run route: the
-    # frame is only read from a serial run, and the module that decides rank count runs in the
-    # container. Sending one without the other is how a deployment ends up holding both settings
-    # and still skipping every frame.
+    # The rank pin, as on the Cloud Run route: the module that decides rank count runs in the container.
     try:
         import meshpipeline.engines.determinism as dcfg
         ranks = str(dcfg.MESH_SNAPPY_RANKS or "")
@@ -302,10 +286,9 @@ def run_metadata(*, image: str, input_uri: str, output_uri: str, engine: str, ti
         ranks = ""
     meta = {"mesh-image": image, "input-uri": input_uri, "output-uri": output_uri, "engine": engine,
             "timeout": str(int(timeout)), "mesh-contract": str(MESH_EXCHANGE_VERSION),
-            "mesh-snapshots": "true" if snapshots else "false",
             "mesh-snappy-ranks": ranks}
     meta["mesh-run"] = run_value(input_uri=input_uri, output_uri=output_uri, engine=engine, timeout=timeout,
-                                 contract=str(MESH_EXCHANGE_VERSION), snapshots=snapshots, ranks=ranks, image=image)
+                                 contract=str(MESH_EXCHANGE_VERSION), ranks=ranks, image=image)
     return meta
 
 

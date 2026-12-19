@@ -80,21 +80,19 @@ def test_a_spot_entry_measured_on_the_finished_mesh():
 
 def test_only_mark_asks_go_the_local_route_and_every_other_says_why():
     one = {"marks": [_mark("finer")], "other_notes": 0}
-    assert SM.local_reasons(one, mode="on") == ""
-    assert "switched off" in SM.local_reasons(one, mode="off")
-    assert "whole part" in SM.local_reasons({**one, "other_notes": 1}, mode="on")
-    assert "several bodies" in SM.local_reasons(one, mode="on", parts=2)
-    assert "could not be read" in SM.local_reasons(one, mode="on", parent=False)
-    assert "only a new mesh" in SM.local_reasons({"marks": [_mark("layers")], "other_notes": 0}, mode="on")
-    assert SM.local_reasons({"marks": [], "other_notes": 0}, mode="on")
+    assert SM.local_reasons(one) == ""
+    assert "whole part" in SM.local_reasons({**one, "other_notes": 1})
+    assert "several bodies" in SM.local_reasons(one, parts=2)
+    assert "could not be read" in SM.local_reasons(one, parent=False)
+    assert "only a new mesh" in SM.local_reasons({"marks": [_mark("layers")], "other_notes": 0})
+    assert SM.local_reasons({"marks": [], "other_notes": 0})
 
 
 def test_the_rest_is_promised_kept_only_when_the_local_route_will_run():
     notes = [{"text": "make it finer here", "change_of": "J1",
               "mark": {"ordinal": 1, "center_m": [0, 0, 0], "radius_m": 0.004, "ask": {"kind": "finer"}}}]
-    assert SM.promise_rest_kept(notes, mode="on")
-    assert not SM.promise_rest_kept(notes, mode="off")
-    assert not SM.promise_rest_kept([*notes, {"text": "and 3 mm overall", "change_of": "J1"}], mode="on")
+    assert SM.promise_rest_kept(notes)
+    assert not SM.promise_rest_kept([*notes, {"text": "and 3 mm overall", "change_of": "J1"}])
 
 
 def test_the_marks_are_kept_for_the_shell_run_and_counted_one_per_mark_or_note(tmp_path):

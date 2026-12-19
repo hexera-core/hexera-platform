@@ -261,7 +261,7 @@ def graft(We: np.ndarray, Fe: np.ndarray, Wp: np.ndarray, Fp: np.ndarray, *, sec
     from meshpipeline.cad.alpha_wrap import watched as WA
     # WATCH-1 (the owner, 5 Dec): under the progress watch no clock ends the stitching - its tries are bounded by the
     # rings (every try widens a place or ends); it stops only when the watch finds a try stuck
-    loop = WA.Loop("the stitching round the spots", plain="clean-up of the wall") if WA.on() else None
+    loop = WA.Loop("the stitching round the spots", plain="clean-up of the wall")
     if loop is not None:
         seconds = float("inf")
     while time.monotonic() - t0 < seconds:

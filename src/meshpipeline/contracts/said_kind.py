@@ -213,18 +213,4 @@ def read_sync(items: Iterable[Any], **kw) -> list[str]:
         return [by_code(w.get("text") if isinstance(w, Mapping) else w) for w in items]
 
 
-def of_conversation(messages: Iterable[Any]) -> list[dict]:
-    """The user's messages of a conversation as items for `read`, each with the line we said just before it."""
-    out, before = [], ""
-    for m in messages or []:
-        if not isinstance(m, Mapping) or m.get("_synthetic"):
-            continue
-        if m.get("role") == "assistant":
-            before = str(m.get("content") or "")
-        elif m.get("role") == "user":
-            out.append({"text": str(m.get("content") or ""), "before": before})
-    return out
-
-
-__all__ = ["ASK", "CHAT", "KINDS", "QUESTION", "RULE", "asks", "by_code", "clause_kind", "known", "of",
-           "of_conversation", "read", "read_sync", "remember"]
+__all__ = ["ASK", "CHAT", "KINDS", "QUESTION", "RULE", "asks", "by_code", "clause_kind", "known", "of", "read", "read_sync", "remember"]

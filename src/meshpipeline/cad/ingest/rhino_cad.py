@@ -612,10 +612,6 @@ def _encoded(brep) -> tuple[BrepTopology, dict]:
             header)
 
 
-def brep_topology(brep) -> BrepTopology:
-    return _encoded(brep)[0]
-
-
 def brep_to_occ(brep, tol: float):
     """The Brep as an OpenCASCADE solid (when its faces close) or shell, each face on its exact
     surface, bounded by the file's own edges (shared as the file shares them) and the file's own

@@ -85,11 +85,6 @@ def _real(v: str) -> float:
 NOT_SET = "_thickness_not_set"
 
 
-def wall_label(t_mm: float) -> str:
-    """6 -> '6', 1.5 -> '1p5' (a name-safe wall in millimetres)."""
-    return _num(round(float(t_mm), WALL_DIGITS)).replace(".", "p")
-
-
 @dataclass
 class ShellPrepared:
     """The numbering every file shares: node k is mesh node k-1, element e is mesh element e-1 (quads first)."""
@@ -830,5 +825,4 @@ def write_all(workspace: Path | str, mesh: ShellMesh, *, units: str = "m", sourc
 
 
 __all__ = ["NOT_SET", "SHELL_SOLVERS", "ShellPrepared", "ShellReadBack", "cdb_components", "deck_text", "hm_name",
-           "inp_part_sets", "junction_sets", "part_labels", "part_set_name", "prepare", "read_bdf", "read_cdb", "read_inp",
-           "wall_label", "write_all", "write_bdf", "write_cdb", "write_inp"]
+           "inp_part_sets", "junction_sets", "part_labels", "part_set_name", "prepare", "read_bdf", "read_cdb", "read_inp", "write_all", "write_bdf", "write_cdb", "write_inp"]

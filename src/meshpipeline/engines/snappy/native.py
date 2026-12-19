@@ -243,7 +243,7 @@ def kept_snapped_phase(ws: Path, log_text: str, *, ranks: int) -> dict | None:
     where = "constant"
     first = ws / "processor0" if ranks >= 2 else ws
     for t in ("2", "1"):
-        # a run without -overwrite (engines/snapped_keep, progressive snapshots) writes each phase in its own folder
+        # a run without -overwrite (engines/snapped_keep) writes each phase in its own folder
         if (first / t / "polyMesh" / "owner").exists():
             where = t if t == "2" else ""
             break
@@ -558,48 +558,17 @@ def _run_snappy_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
             for pd in ws.glob("processor*"):                # (preserve processor dirs on timeout as evidence)
                 shutil.rmtree(pd, ignore_errors=True)
     else:
-        # PROGRESSIVE SNAPSHOTS (engines/snappy/progressive): with the deployment's switch on, the
-        # serial run is invoked WITHOUT `-overwrite`, so each phase's mesh is kept in its own
-        # numbered time directory and the runner can publish a frame of the castellated one while
-        # snappy is still working. With the switch off this is `snappyHexMesh -overwrite`, exactly
-        # as it has always been, and no branch below it runs.
         from meshpipeline.engines import snapped_keep as SK
-        from meshpipeline.engines.snappy import progressive as prog
         if SK.drop(ws):
             # a serial run keeps no snapped mesh and adds no layers to one (engines/snapped_keep): the whole mesh
             SK.write_reuse(ws, {**(SK.read_reuse(ws) or {}), "path": "full", "why": "this run is serial"})
-        snapshotting = prog.snapshots_enabled(nproc=nproc)
-        _serial_cmd = prog.snappy_command(nproc=nproc)
-        sm = _sh(_serial_cmd, "snappyHexMesh.log", expected=() if snapshotting else ("constant/polyMesh/owner",))
+        _serial_cmd = "snappyHexMesh -overwrite"
+        sm = _sh(_serial_cmd, "snappyHexMesh.log", expected=("constant/polyMesh/owner",))
         if _leak_recovery(sm):
             # RUN-14: a serial run reaches the same leak-path writer; once more without the sealed-space points
-            if snapshotting:
-                prog.drop_time_dirs(ws)
-            sm = _sh(_serial_cmd, "snappyHexMesh.log", expected=() if snapshotting else ("constant/polyMesh/owner",))
+            sm = _sh(_serial_cmd, "snappyHexMesh.log", expected=("constant/polyMesh/owner",))
             leak_fault[-1]["recovered"] = sm.ok
-        if sm.ok and snapshotting:
-            # AUTHORITATIVE: the phase meshes are in `1/`, `2/`, `3/` and `constant/polyMesh` still
-            # holds blockMesh's background box, which every gate downstream would read as the
-            # delivered mesh. Promotion moves the last phase's mesh into place and removes the
-            # intermediates; when it cannot, it removes `constant/polyMesh` so the run fails on a
-            # missing mesh rather than delivering the box.
-            promoted = ps.StageResult(
-                name="promote_phase_mesh", command="(progressive snapshots: promote phase mesh)",
-                log="snappyHexMesh.log", rc=0 if prog.promote_final_mesh(ws) else -1,
-                timed_out=False, dt_s=0.0, authoritative=True,
-                expected_outputs=("constant/polyMesh/owner",),
-                outputs_present={"constant/polyMesh/owner":
-                                 (ws / "constant" / "polyMesh" / "owner").exists()})
-            stages.append(promoted)
-            if promoted.ok:
-                _merge_class_patches()
-        elif snapshotting:
-            # A run that failed or was stopped still has its intermediates on disk, and they ride
-            # home in the archive (engines/return_scope: a 1M-cell polyMesh is about 42 MB and the
-            # extraction ceiling is 512 MiB). The logs are the evidence of a failed phase; a second
-            # copy of the mesh is not.
-            prog.drop_time_dirs(ws)
-        elif sm.ok:
+        if sm.ok:
             _merge_class_patches()
 
     return _finish()

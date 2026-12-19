@@ -250,21 +250,11 @@ def test_the_wrap_stage_hands_the_attempts_fit_to_the_remesh(monkeypatch):
 
 
 # ---------------------------------------------------------- WALL-tmp3: the wrap's first size fits its time ----
-def test_a_wrap_time_limit_is_never_said_as_negative(tmp_path, monkeypatch):
-    import subprocess
-
+def test_a_wrap_time_limit_is_never_said_as_negative():
     from meshpipeline.cad.alpha_wrap import wrap as WR
-    monkeypatch.setattr(WR, "WATCHED", [False])        # the old clocked run (WATCH-1 replaced it)
     assert WR.time_words(-60.0) == "0 seconds" and WR.time_words(45.0) == "45 seconds"
     assert WR.time_words(60.0) == "60 seconds" and WR.time_words(2700.0) == "45 minutes"
     assert WR.time_words(100.0) == "2 minutes"
-
-    def slow(*a, **k):
-        raise subprocess.TimeoutExpired(a[0], k.get("timeout"))
-    monkeypatch.setattr(WR.subprocess, "run", slow)
-    r = WR.run_alphawrap(tmp_path / "s.stl", tmp_path / "o.stl", 1.0, 0.1, timeout=-55.0, exe="wrapper")
-    # the lab sweep's "did not finish within -1 minutes": the time it was given, never below the floor
-    assert not r["ok"] and r["why"] == "the wrap did not finish within 30 seconds" and r["by_clock"]
 
 
 def test_a_small_wrap_keeps_its_usual_size_and_runs_no_probe(tmp_path, monkeypatch):
@@ -382,81 +372,6 @@ def test_a_probe_that_goes_inside_the_body_starts_the_wrap_at_its_size(tmp_path,
     a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 451.0, 1.5e5, seconds=480.0)
     assert a == pytest.approx(8 * WR.sizes(451.0)[0]) and rec["probe"]["hollow"] and rec["coarser"] == 8.0
     assert not (tmp_path / "wrap_probe.stl").exists()
-
-
-def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the_clock(tmp_path, monkeypatch):
-    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    monkeypatch.setattr(WR, "WATCHED", [False])        # the old clocked run (WATCH-1 replaced it)
-    calls: list = []
-    clock = [1000.0]
-    monkeypatch.setattr(WR.time, "monotonic", lambda: clock[0])
-
-    def fake(soup, out, alpha, offset, *, timeout, exe=None, **_k):
-        calls.append((alpha, offset, timeout))
-        if len(calls) == 1:
-            clock[0] += timeout                      # the first size used all it was given
-            return {"ok": False, "why": "slow", "by_clock": True, "seconds": timeout}
-        clock[0] += 10.0
-        return {"ok": True, "faces": 100, "seconds": 10.0}
-    monkeypatch.setattr(WR, "run_alphawrap", fake)
-    V, F = _box(n=4, size=100.0)
-    monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
-    monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
-    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    # the first size got 75% of the time (WALL-tmp17: its stop past its plan), so a coarser one had the rest; its
-    # offset is a tenth of its size. WALL-tmp21: the next size is the PLANNED one, five quarter-octave rungs coarser,
-    # given all that is left - never one read off the clock (a trip, said)
-    assert WR.TRIP_STEP == pytest.approx(2.0 ** 1.25) and WR.FIRST_STOP_SHARE == pytest.approx(0.75)
-    nxt = 2.0 ** 1.25
-    assert calls[0][2] == pytest.approx(450.0) and calls[1][0] == pytest.approx(nxt)
-    assert calls[1][1] == pytest.approx(0.1 * nxt) and calls[1][2] == pytest.approx(150.0)
-    assert w.record["coarser_for_time"] and w.record["steps"][0]["too_slow"]
-    from meshpipeline.cad.alpha_wrap.words import delivered_words
-    assert "made coarser" in delivered_words({"wrap": w.record, "sealed_gap_mm": 4.0, "reason": "not_closed"})
-
-    # WALL-tmp13: with the clock spent after a slow wrap, a coarser wrap is still made (its minimum time, the clock
-    # only the safety stop, sized to finish in it); WALL-tmp17: one that gives nothing is tried twice as coarse up to
-    # the largest size allowed (25 mm here), refused only past it
-    clock[0] = 0.0
-    calls.clear()
-
-    def spend(soup, out, alpha, offset, *, timeout, exe=None, **_k):
-        calls.append((alpha, timeout))
-        clock[0] += 1e6
-        return {"ok": False, "why": f"the wrap did not finish within {WR.time_words(timeout)}", "by_clock": True}
-    monkeypatch.setattr(WR, "run_alphawrap", spend)
-    with pytest.raises(WR.WrapRefused) as exc:
-        WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    # WALL-tmp21: the planned next size (never one read off the clock), then doubled up to the coarsest the plan
-    # allows (25 mm here), which is always given LAST_WRAP_S - and only a program that makes nothing even then is a
-    # stop, said as that and never as time
-    a1 = 2.0 ** 1.25
-    assert [round(c[0], 6) for c in calls] == [1.0] + [round(a1 * 2 ** k, 6) for k in range(4)] + [25.0]
-    assert all(c[1] == WR.WRAP_MIN_SECONDS for c in calls[1:-1]) and calls[-1][1] == WR.LAST_WRAP_S
-    assert not exc.value.record["by_clock"] and exc.value.record["stuck"] and "coarsest size" in exc.value.words
-    # ...and with no time at all when the wrap begins, it starts at the coarsest size, given LAST_WRAP_S, and a skin
-    # there is the wall, said as made coarser for the time
-    calls.clear()
-    clock[0] = 0.0
-    monkeypatch.setattr(WR, "run_alphawrap", lambda soup, out, alpha, offset, *, timeout, exe=None, **_k:
-                        calls.append((alpha, timeout)) or {"ok": True, "faces": 100, "seconds": 1.0})
-    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=10.0)
-    assert calls == [(25.0, WR.LAST_WRAP_S)] and w.record["coarser_for_time"]
-    assert w.record["steps"][0]["coarsest_for_time"]
-    # ...and when that coarser wrap gives a skin, it is the wall, said as made coarser for the time
-    calls.clear()
-    clock[0] = 0.0
-
-    def spend_then_ok(soup, out, alpha, offset, *, timeout, exe=None, **_k):
-        calls.append((alpha, timeout))
-        if len(calls) == 1:
-            clock[0] += 1e6
-            return {"ok": False, "why": "slow", "by_clock": True}
-        return {"ok": True, "faces": 100, "seconds": 10.0}
-    monkeypatch.setattr(WR, "run_alphawrap", spend_then_ok)
-    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    assert w.alpha == pytest.approx(a1) and w.record["coarser_for_time"]
 
 
 def test_the_finer_gap_wrap_is_planned_from_counts_not_the_clock(tmp_path, monkeypatch):
@@ -1394,20 +1309,13 @@ def test_a_wall_whose_rim_touches_itself_after_its_clean_up_is_split_there_not_s
     assert "At 1 point where pieces of the wall met on the floor, each piece was given its own point." in said
 
 
-def test_the_wrap_stage_is_not_killed_before_its_own_last_steps(monkeypatch):
+def test_the_wrap_stage_is_not_killed_before_its_own_last_steps():
     """WALL-tmp21: the stage's kill sits past its stop by what it still owes (the coarsest wrap's LAST_WRAP_S, a remesh
     and a gate at their floors, the grace) when the run's end allows; never past the run's end; never under the old
     two minutes."""
-    from meshpipeline.cad.alpha_wrap import stage as ST
-    from meshpipeline.cad.alpha_wrap import wrap as WR
     from meshpipeline.engines.bodyfit import wrapped_run as WRP
     # WATCH-1: under the progress watch the stage runs to the run's own end
     assert WRP.stage_kill_seconds(720.0, 3600.0) == pytest.approx(3600.0)
-    assert WRP.stage_kill_seconds(720.0, 600.0) == pytest.approx(720.0 + WRP.STAGE_KILL_GRACE_S)
-    monkeypatch.setattr(WR, "WATCHED", [False])
-    owed = WR.LAST_WRAP_S + ST.REMESH_MIN_S + ST.GATE_MIN_S + WRP.STAGE_KILL_GRACE_S
-    assert WRP.stage_kill_seconds(720.0, 3600.0) == pytest.approx(720.0 + owed)
-    assert WRP.stage_kill_seconds(720.0, 1000.0) == pytest.approx(1000.0 - WRP.STAGE_KILL_GRACE_S)
     assert WRP.stage_kill_seconds(720.0, 600.0) == pytest.approx(720.0 + WRP.STAGE_KILL_GRACE_S)
 
 

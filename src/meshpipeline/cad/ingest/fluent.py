@@ -29,10 +29,6 @@ class FluentNoFaces(FluentFormatError):
     """No face sections at all: not Fluent's own face-based layout (some tools write cells)."""
 
 
-def is_fluent(head: bytes) -> bool:
-    return head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"(")
-
-
 def read_fluent(path: Path) -> SurfaceMesh:
     """The faces that only one cell owns (c0 or c1 = 0) - the boundary of the fluid - with the name
     of the zone each lies in (inlet, wall, outlet ...). Interior zones fall away by that same rule."""

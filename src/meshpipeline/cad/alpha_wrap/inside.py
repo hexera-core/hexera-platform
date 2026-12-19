@@ -539,10 +539,8 @@ def run_inside_program(soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: fl
     progress tokens (its output, its skin file growing) and is stopped only on a stall or a crawl ("stalled" true,
     the watch's sentence in "words") - never at a time."""
     import resource
-    import subprocess
 
     from meshpipeline.cad.alpha_wrap.wrap import binary
-    from meshpipeline.engines.watched_step import run_captured, stop_words
     exe = exe or binary()
     if not exe:
         return {"ok": False, "why": "the wrap program (hexera-alphawrap) is not installed on this machine"}
@@ -551,32 +549,7 @@ def run_inside_program(soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: fl
     def limit() -> None:                               # pragma: no cover - runs in the child
         resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     t0 = time.monotonic()
-    from meshpipeline.cad.alpha_wrap import watched as WA
-    if WA.on():
-        return _run_inside_watched(exe, soup_stl, seeds_xyz, out_stl, alpha, offset, limit, t0)
-    then = "so the wrap at this size was given up"
-    try:
-        r = run_captured([exe, "--seeds", str(seeds_xyz), str(soup_stl), str(out_stl), repr(float(alpha)),
-                          repr(float(offset))], "wrap", log_path=Path(out_stl).with_suffix(".log"),
-                         outputs=[out_stl], preexec_fn=limit, plain="wrapping of the part")
-    except subprocess.TimeoutExpired as exc:
-        facts = getattr(getattr(exc, "record", None), "facts", lambda **_k: None)(then=then)
-        return {"ok": False, "stalled": True, "seconds": round(time.monotonic() - t0, 1),
-                "why": stop_words(exc, then=then), **({"watch": facts} if facts else {})}
-    out: dict = {"ok": r.returncode == 0 and Path(out_stl).is_file(), "rc": r.returncode,
-                 "seconds": round(time.monotonic() - t0, 1)}
-    for line in reversed(r.stdout.strip().splitlines()):
-        if line.startswith("{"):
-            try:
-                out.update({k: v for k, v in json.loads(line).items() if k != "seconds"})
-            except ValueError:
-                pass
-            break
-    if not out["ok"]:
-        err = r.stderr.strip()
-        out["memory"] = "bad_alloc" in err or r.returncode in (-6, -9, 134, 137)
-        out["why"] = (err.splitlines() or [f"exit {r.returncode}"])[-1][:300]
-    return out
+    return _run_inside_watched(exe, soup_stl, seeds_xyz, out_stl, alpha, offset, limit, t0)
 
 
 def _run_inside_watched(exe: str, soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: float, offset: float,
@@ -782,75 +755,6 @@ def round_rims(V: np.ndarray, F: np.ndarray, lab: np.ndarray, ops: list[Opening]
         vv = vv[moved[vv]]
         if not len(vv):
             break
-        V[vv] = V0[vv]
-        moved[vv] = False
-        undone += int(len(vv))
-    rec["undone"] = undone
-    return V, rec
-
-
-def snap_rims(V: np.ndarray, F: np.ndarray, lab: np.ndarray, part_T: np.ndarray, ops: list[Opening],
-              alpha: float, offset: float) -> tuple[np.ndarray, dict]:
-    """Each patch's edge onto the opening's own rim: the wall's section 2 offsets inside the lid plane, put back onto
-    the plane; border points of a patch within RIM_SNAP_ALPHAS x alpha of it go onto it (the wrap rounds the corner
-    between lid and wall by about alpha: without this the patch came out 8-11% small in the lab). A move that makes a
-    flat triangle or a crossing is undone."""
-    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
-    V0 = V.copy()
-    rec: dict = {}
-    for k, o in enumerate(ops, 1):
-        seg = plane_section(part_T, o.centre - 2.0 * offset * o.normal, o.normal)
-        if not len(seg):
-            continue
-        seg = seg + 2.0 * offset * o.normal
-        mid = seg.mean(axis=1) - o.centre
-        rr = np.linalg.norm(mid - np.outer(mid @ o.normal, o.normal), axis=1)
-        seg = seg[rr <= o.lid_radius]
-        if not len(seg):
-            continue
-        on_lid = np.zeros(len(V), bool)
-        on_wall = np.zeros(len(V), bool)
-        on_lid[F[lab == k].ravel()] = True
-        on_wall[F[lab != k].ravel()] = True
-        border = np.flatnonzero(on_lid & on_wall)
-        if not len(border):
-            continue
-        A, B = seg[:, 0], seg[:, 1]
-        P = V[border]
-        best = np.full(len(P), np.inf)
-        bq = P.copy()
-        for s in range(0, len(A), 400):
-            a, b = A[s:s + 400], B[s:s + 400]
-            ab = b - a
-            t = np.clip(np.einsum("pij,ij->pi", P[:, None, :] - a[None], ab) / np.maximum((ab * ab).sum(1), 1e-30), 0, 1)
-            q = a[None] + t[..., None] * ab[None]
-            dd = np.linalg.norm(q - P[:, None, :], axis=2)
-            j = dd.argmin(axis=1)
-            dj = dd[np.arange(len(P)), j]
-            up = dj < best
-            best[up] = dj[up]
-            bq[up] = q[np.arange(len(P)), j][up]
-        ok = best <= RIM_SNAP_ALPHAS * alpha
-        V[border[ok]] = bq[ok]
-        rec[o.name] = {"border_points": int(len(border)), "snapped": int(ok.sum()),
-                       "snap_p50_max_mm": [round(float(np.median(best)), 5), round(float(best.max()), 5)]}
-    moved = np.any(V != V0, axis=1)
-    undone = 0
-    for _ in range(8):
-        T = V[F]
-        ar2 = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
-        el = np.linalg.norm(T - np.roll(T, 1, axis=1), axis=2).max(axis=1)
-        bad = np.flatnonzero(ar2 < 1e-3 * el * el)
-        bad = np.union1d(bad, wall_crossings(V, F))
-        if not len(bad):
-            break
-        vv = np.unique(F[bad].ravel())
-        vv = vv[moved[vv]]
-        if not len(vv):
-            ring = np.unique(F[np.isin(F, F[bad].ravel()).any(axis=1)].ravel())
-            vv = ring[moved[ring]]
-            if not len(vv):
-                break
         V[vv] = V0[vv]
         moved[vv] = False
         undone += int(len(vv))

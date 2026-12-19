@@ -758,13 +758,6 @@ def split_past_quads(xyz: np.ndarray, quads: np.ndarray, limits: InForce = IN_FO
     return keep, tri.astype(np.int64), np.repeat(bad, 2)
 
 
-def _past_count(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(quads past a limit or not valid, triangles past a limit or not valid), as bool arrays."""
-    q = _quad_past(quad_measures(xyz, quads)) if len(quads) else np.zeros(0, dtype=bool)
-    t = _tria_past(tria_measures(xyz, trias)) if len(trias) else np.zeros(0, dtype=bool)
-    return q, t
-
-
 def relax_past(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, movable: np.ndarray, *,
                rounds: int = 6, weights: tuple[int, int] = (1, 16), parallelogram: bool | None = None,
                project=None, limits: InForce = IN_FORCE) -> tuple[np.ndarray, int]:
@@ -2998,11 +2991,6 @@ def per_face(mesh: ShellMesh, low_mm: float | None = None, high_mm: float | None
         if bad.any():
             add(names[bad], f"{key}_outside_target")
     return {k: out[k] for k in sorted(out)}
-
-
-def element_angle_deg(radius: float, size: float) -> float:
-    """The angle one element of `size` turns through on a curve of `radius` (degrees): the curvature check."""
-    return math.degrees(size / radius) if radius > 0 else 0.0
 
 
 __all__ = ["AIM_BAND", "AIM_OUTER", "IN_FORCE", "InForce", "LIMITS", "NASTRAN_LIMITS", "TRIA_SHARE", "aim_score",

@@ -39,7 +39,6 @@ from meshpipeline.cad.ingest.ecxml import EcxmlError, read_ecxml
 from meshpipeline.cad.ingest.ecxml_build import (
     _AXES,
     FLUID_NAME,
-    SIDECAR_SUFFIX,
     VOLUME_RTOL,
     FidelityError,
     _air_space_note,
@@ -1466,11 +1465,6 @@ def _sidecar(placement: Placement, regions: list[dict], patches: list[dict],
                              build_report=build_report, solid_contacts=contacts, mesher=MESHER,
                              geometry_unit="m (the mesh is in the file's metres)",
                              extra={"grid": stats, **(extra or {})})
-
-
-def write_sidecar_beside(path: Path, sidecar: dict) -> None:
-    """The sidecar under the name the fused path uses beside its canonical STEP."""
-    Path(str(path) + SIDECAR_SUFFIX).write_text(json.dumps(sidecar, indent=1, default=float))
 
 
 __all__ = ["MESHER", "REPORT_NAME", "SIDECAR_NAME", "EcxmlError", "SnapgridMesh", "mesh_ecxml",

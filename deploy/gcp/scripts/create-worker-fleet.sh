@@ -872,23 +872,10 @@ resolve_ai_models
 # capture provenance (the job record's model names), kept equal to the routes above
 [ -z "${DEEPSEEK_MODEL:-}" ] || WORKER_METADATA+=("deepseek-model=${DEEPSEEK_MODEL}")
 [ -z "${REVIEWER_MODEL:-}" ] || WORKER_METADATA+=("reviewer-model=${REVIEWER_MODEL}")
-# The FEA local change (VER-mark24), stated on every deploy (NODE-5). With it on, a change asked at marks on a
-# delivered solid mesh is made there on the worker (engines/fea_local_rework), every other element as it was.
-[ -z "${FEA_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("fea-local-rework=${FEA_LOCAL_REWORK}")
-# The shell local change (VER-shmark3), the same way: the worker hands it to the shell run with the change's marks.
-[ -z "${SHELL_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("shell-local-rework=${SHELL_LOCAL_REWORK}")
 # What the live page may show (D21): the workers publish trace events too, so they carry the same two switches.
 [ -z "${PUBLIC_TRACE_MODE:-}" ] || WORKER_METADATA+=("public-trace-mode=${PUBLIC_TRACE_MODE}")
 [ -z "${ALLOW_PUBLIC_RAW_TRACE:-}" ] || WORKER_METADATA+=("allow-public-raw-trace=${ALLOW_PUBLIC_RAW_TRACE}")
-# Whether a running mesh may publish a decimated frame of itself for the viewer. The WORKER holds
-# the decision - it passes the switch to the mesher as a per-execution override, because the mesh
-# job and the big VM carry no env of their own - so turning this off takes effect on the next run
-# rather than the next mesh image deploy.
-[ -z "${MESH_PROGRESSIVE_SNAPSHOT_ENABLED:-}" ] \
-  || WORKER_METADATA+=("mesh-progressive-snapshot-enabled=${MESH_PROGRESSIVE_SNAPSHOT_ENABLED}")
-# The rank pin that makes a frame reachable at all. It travels with the switch above because the
-# two are one decision: a frame is only read from a SERIAL snappy run, so the flag without this
-# leaves a deployment holding both halves of a feature and seeing none of it.
+# The snappy rank pin: the worker passes it to the mesher, whose container carries no env of its own.
 [ -z "${MESH_SNAPPY_RANKS:-}" ] || WORKER_METADATA+=("mesh-snappy-ranks=${MESH_SNAPPY_RANKS}")
 WORKER_METADATA+=(${WORKER_SECRET_METADATA[@]+"${WORKER_SECRET_METADATA[@]}"})
 

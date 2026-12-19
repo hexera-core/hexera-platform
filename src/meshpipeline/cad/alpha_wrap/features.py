@@ -267,7 +267,7 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
     t0 = time.monotonic()
     # WATCH-1 (the owner, 5 Dec): under the progress watch no clock cuts the tracing - its rounds are bounded by counts
     # (CROSS_ROUNDS); a step the watch finds stuck hands the skin back as it came / ends the put-backs, said
-    loop = WA.Loop("tracing the sharp edges", plain="clean-up of the wall") if WA.on() else None
+    loop = WA.Loop("tracing the sharp edges", plain="clean-up of the wall")
     stop = float("inf") if loop is not None else t0 + (float(seconds) if seconds is not None else float("inf"))
     V = np.asarray(V, np.float64)
     F = np.asarray(F, np.int64)
@@ -473,7 +473,7 @@ def snap_corners(W: np.ndarray, WF: np.ndarray, T_in: np.ndarray, wet: np.ndarra
     t0 = time.monotonic()
     # WATCH-1 (the owner, 5 Dec): under the progress watch no clock cuts the corner rounds (bounded by CROSS_ROUNDS);
     # a round the watch finds stuck ends them (every move undone, as when they cannot finish), said
-    loop = WA.Loop("setting the inside corners", plain="clean-up of the wall") if WA.on() else None
+    loop = WA.Loop("setting the inside corners", plain="clean-up of the wall")
     if loop is not None:
         seconds = float("inf")
     W = np.asarray(W, np.float64)

@@ -168,12 +168,5 @@ def run_captured(args: Sequence[str], kind: str, *, log_path: str | os.PathLike,
     return subprocess.CompletedProcess(done.args, done.returncode, text, "")
 
 
-def loop_watch(kind: str, *, total: float | None = None, plain: str = "", watched: str = "",
-               user_limit_s: float | None = None) -> PW.Watch:
-    """A progress watch for an in-process loop (the wall gate's passes): tick() each counted step, stuck() for the
-    verdict (None while it moves)."""
-    return PW.Watch(kind, total=total, plain=plain, watched=watched or kind, user_limit_s=user_limit_s)
-
-
-__all__ = ["RULE", "StepStopped", "loop_watch", "over_memory", "run_captured", "run_step", "stop_words",
+__all__ = ["RULE", "StepStopped", "over_memory", "run_captured", "run_step", "stop_words",
            "stopped_kind"]
