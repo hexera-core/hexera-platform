@@ -968,6 +968,70 @@ FAMILY_FIXES = 3
 FAMILY_CELL_ROOM = 1.25
 #: what a family's workers do: look and fix (the default), or build once untouched when the user's own words ask
 FAMILY_MODES = ("fix", "as_set")
+#: THE COUNT PROBE (application/family_probe.probe, installed where the meshers run; None: the levels are sized by the
+#: ratio alone, as before)
+_count_probe: Any = None
+
+
+def use_count_probe(probe: Any) -> Any:
+    """Install the family's count probe (the queue's adapter: application/family_probe.probe; tests: a fake). Returns
+    the one it replaces."""
+    global _count_probe
+    old, _count_probe = _count_probe, probe
+    return old
+
+
+def probed_plan(session_id: str, commands: list[dict], ratio: float, cells: float, *, base_as: str,
+                engine: str | None) -> tuple[list[dict] | None, dict | None, str]:
+    """ROUND 1 HITS THE RATIO (integration, 19 Dec: families spent their spare builds evening out steps - a 30 mm block
+    came out 1.23 / 1.18 for 1.3 - because a real part's count grows slower than size^-3): two quick test meshes of the
+    plan's own commands (on a small part the fine and coarse levels themselves, at most family_probe.PROBE_CELLS
+    cells) give how this part's count grows; each level's size is then set so the count steps by ratio^3. (plan, fit, words), or (None, None, words) when the probe could not run - the family
+    then keeps the ratio-only plan, and the words say so. Never raises."""
+    from meshpipeline.application import family_probe as FP
+    if _count_probe is None:
+        return None, None, ""
+
+    fit, why = count_test(session_id, commands, ratio, cells, base_as=base_as, engine=engine)
+    if fit is not None:
+        try:
+            plan = FP.level_plan(fit, float(ratio), ROLES, ROLES.index(base_as))
+        except FP.ProbeFailed as e:
+            fit, why = None, str(e)
+    if fit is None:
+        return None, None, (f"The count test did not work ({why}), so the levels are sized by the ratio alone: a step "
+                            "may come out uneven, and a spare build evens it.")
+    sizes = ", ".join(f"{m['role']} \u00d7 {m['scale']:.3f}" for m in plan)
+    return plan, fit, f"{_test_words(fit)}, so the levels are sized {sizes} to step {float(ratio):.2f} each."
+
+
+def count_test(session_id: str, commands: list[dict], ratio: float, cells: float, *, base_as: str = "medium",
+               engine: str | None, at: tuple[float, float] | None = None) -> tuple[dict | None, str]:
+    """The probe on these commands (every size scaled together, the mesher's automatic sizes with them): (its fit with
+    the two test meshes kept under "points", "") or (None, the plain reason). Never raises."""
+    from meshpipeline.application import family_probe as FP
+    if _count_probe is None:
+        return None, "no mesher here to run the test meshes"
+
+    def scaled(k: float) -> list[dict]:
+        how = f"mesh family count test: the {base_as} mesh's size x {k:.4f}"
+        return level_scaled(scaled_commands(commands, k, how, dims=3, engine=engine), k, how, dims=3, engine=engine)
+    try:
+        points = _count_probe(str(session_id), scaled, ratio=float(ratio), guess=float(cells), engine=engine,
+                              **({"at": at} if at else {}))
+        return {**FP.fit(points), "points": [list(x) for x in sorted(points)]}, ""
+    except FP.ProbeFailed as why:
+        return None, str(why)
+    except Exception as exc:  # noqa: BLE001 - the family keeps its plan, said
+        logger.warning("family count probe failed", exc_info=True)
+        return None, type(exc).__name__
+
+
+def _test_words(fit: Mapping) -> str:
+    from meshpipeline.application import family_probe as FP
+    (k1, n1), (k2, n2) = fit["points"]
+    return (f"Count test: two test meshes ({int(n1):,} cells at every size \u00d7 {k1:.3f}, {int(n2):,} at "
+            f"\u00d7 {k2:.3f}) show this part's count grows as size^-{FP.exponent(fit, 1.0):.2f}")
 #: the ops a worker's fix is made of that never go on another level: its own count, its engine, a rework of its own mesh
 _NOT_SHARED = ("count_target", "engine", "rework")
 #: what a family worker is told about fixing (each level's worker is one of three, building at the same time)
@@ -1085,6 +1149,14 @@ async def propose_family(session_id: str, *, base_build: int | None = None, rati
                                f"{base_as} mesh's size (or a count target) first")
         dims = 2 if shell else 3
     plan = family_targets(n_cells, r, base_as=base_as, dims=dims)
+    count_fit, probe_words = None, ""
+    if not base_build and dims == 3 and (engine or "gmsh") == "gmsh":
+        # (a base build's members are sized by a count target around its real count: no probe)
+        probed, count_fit, probe_words = await asyncio.to_thread(probed_plan, str(session_id), commands, r, n_cells,
+                                                                 base_as=base_as, engine=engine)
+        if probed:
+            plan = probed
+            n_cells = next(m["cells"] for m in plan if m["role"] == base_as)
     rows = await store().list_versions(session_id)
     base_name = (str(name or "").strip() or (_name_from_label(_g(b, "version")) if b is not None else "")
                  or _latest_name(rows) or "Part")
@@ -1115,20 +1187,21 @@ async def propose_family(session_id: str, *, base_build: int | None = None, rati
                "keep_words": keep_words, "dims": dims, "base_as": base_as, "base_cells": n_cells, "name": base_name,
                "version_name": vname, "set_number": k, "set": set_name, "plan": plan, "card_numbers": card_numbers,
                "commands": commands, "engine": engine, "fixes": FAMILY_FIXES, "mode": mode, "shared_fix": [],
-               "size_mm": max(sizes) if sizes else None}
+               "size_mm": max(sizes) if sizes else None, "count_fit": count_fit, "probe_words": probe_words}
     now = _now()
     await store().insert_proposal({"id": f"vf_{uuid.uuid4().hex}", "session_id": str(session_id), "kind": "family",
                                    "status": "proposed", "study_id": study_id,
                                    "build_number": int(base_build) if base_build else None,
                                    "payload": payload, "version_id": None, "created_at": now, "updated_at": now})
-    warnings = []
+    warnings = [probe_words] if probe_words and not count_fit else []
     if r < G.RECOMMENDED_RATIO:
         warnings.append(f"the ratio {r:.2f} is below the 1.3 Celik et al. recommend; the GCI will be less reliable")
     fine = plan[-1]["cells"]
     if fine > 20_000_000:
         warnings.append(f"the fine mesh is about {count_words(fine)} cells, above 20 M: it needs the user's own words")
     return {"study": study_id, "card": family_card_proposed(study_id, payload), "warnings": warnings,
-            "budget_words": family_budget_words(payload), "spare": FAMILY_FIXES, "mode": mode}
+            "budget_words": family_budget_words(payload), "spare": FAMILY_FIXES, "mode": mode,
+            **({"count_test": probe_words} if count_fit else {})}
 
 
 def family_budget_words(pay: Mapping) -> str:
@@ -1216,8 +1289,18 @@ def _family_brief(pay: Mapping, m: Mapping, scale: float, cells: int, why: str =
         commands = scaled_commands(with_fix(pay["commands"], fix), scale, how, dims=int(pay.get("dims") or 3),
                                    engine=pay.get("engine"))
     commands = level_scaled(commands, scale, how, dims=int(pay.get("dims") or 3), engine=pay.get("engine"))
+    if not as_set and not m.get("kept"):
+        note += (f" This level's count sets the family's step: keep it within {int(_SE().FAMILY_LEVEL_BAND * 100)}% "
+                 f"of about {count_words(cells)} cells. A fix that needs more cells than that is not kept here: say it "
+                 "in your report, and the lead puts it on every level.")
     return {"commands": commands, "mode": "as_set" if as_set else "fix", "report": pay["card_numbers"],
-            "parent": pay.get("base_build"), "rework_of": None, "note": note}
+            "parent": pay.get("base_build"), "rework_of": None, "note": note,
+            **({"family_cells": int(cells)} if not as_set and not m.get("kept") else {})}
+
+
+def _SE():  # noqa: N802 - the engineer's session module, for its band (imported late: it is heavy)
+    from meshpipeline.engineer import session
+    return session
 
 
 # ------------------------------------------------------------------------- the same fix on every level of a family
@@ -1548,7 +1631,7 @@ def off_roles(off: Iterable[str]) -> list[str]:
 
 
 async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str],
-                            fix: Iterable[Any] = ()) -> tuple[list[dict], list[str]]:
+                            fix: Iterable[Any] = (), notes: list[str] | None = None) -> tuple[list[dict], list[str]]:
     """The builds that put members right inside a running family: each one's size scale from its own real cell count to
     the count the wanted ratio asks of it, around the medium's real count (or the nearest built member's). (briefs,
     roles)."""
@@ -1586,6 +1669,10 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
     ref = fixed[0] if fixed else next((x for x in ("medium", "coarse", "fine") if real.get(x)), None)
     if ref is None:
         raise VersionError("no mesh of this family is built yet, so there is nothing to scale to")
+    # THE SHARED FIX CHANGES THE COUNT (19 Dec lab shaft: rebuilt with a finer chamfer size and a shape pass, the medium
+    # went 3,958 -> 4,567 and the fine 9,734 -> 8,485, so levels resized from their round-1 counts stepped 1.34 / 1.23):
+    # a count test of the commands with the shared fix sizes every rebuilt level, around the reference's count
+    sized = await asyncio.to_thread(_fix_round_sizes, str(session_id), pay, want, ref, real, notes)
     briefs, top = [], 0
     for role in want:
         m = next(x for x in pay["plan"] if x["role"] == role)
@@ -1597,7 +1684,10 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
             continue
         cells = int(round(real[ref] * r ** (dims * (ROLES.index(role) - ROLES.index(ref)))))
         now_scale = float(m.get("scale_now") or m["scale"])
-        scale = now_scale * (real[role] / cells) ** (1.0 / dims) if real.get(role) and role != ref else now_scale
+        scale = now_scale * (real[role] / cells) ** (1.0 / _growth(pay, now_scale, dims)) \
+            if real.get(role) and role != ref else now_scale
+        if role in sized:
+            scale, cells = sized[role]
         m["next_scale"] = scale
         top = max(top, cells)
         briefs.append(_family_brief(pay, m, scale, cells,
@@ -1613,6 +1703,64 @@ async def family_fix_briefs(session_id: str, study_id: str, roles: Iterable[str]
             await asyncio.to_thread(raise_to, str(study_id), int(round(top * FAMILY_CELL_ROOM)))
     await store().update_proposal(p["id"], payload=pay, updated_at=_now())
     return briefs, want
+
+
+def _fix_round_sizes(session_id: str, pay: Mapping, want: list[str], ref: str, real: Mapping[str, float],
+                     notes: list[str] | None) -> dict[str, tuple[float, int]]:
+    """Each rebuilt level's (scale, cells) from a count test of the family's commands with its shared fix: the reference
+    level keeps its scale (its count the test's, or its real one when it is not rebuilt), the others step by ratio^3
+    from it. {} when the family had no count test (a base build, a shell, another engine) or this one fails (said); the
+    levels are then resized from their real counts."""
+    from meshpipeline.application import family_probe as FP
+    if pay.get("count_fit") is None or _count_probe is None:
+        return {}
+    r = float(pay["ratio"])
+    commands = with_fix(pay["commands"], pay.get("shared_fix") or [])
+    now = [float(m.get("scale_now") or m["scale"]) for m in pay["plan"] if not m.get("kept")]
+    fit, why = count_test(session_id, commands, r, float(real.get("medium") or pay["base_cells"]),
+                          base_as=str(pay.get("base_as") or "medium"), engine=pay.get("engine"),
+                          at=(min(now), max(now)) if now else None)
+    if fit is None:
+        if notes is not None:
+            notes.append(f"The count test with the shared fix did not work ({why}), so the levels are resized from "
+                        "their real counts.")
+        return {}
+    plan = {m["role"]: m for m in pay["plan"]}
+    k_ref = float(plan[ref].get("scale_now") or plan[ref]["scale"])
+    ref_cells = FP.count(fit, k_ref) if ref in want else float(real[ref])
+    model = fit if ref in want else FP.calibrated(fit, ref_cells / FP.count(fit, k_ref))
+    out: dict[str, tuple[float, int]] = {}
+    try:
+        for role in want:
+            if plan[role].get("kept"):
+                continue
+            cells = ref_cells * r ** (3 * (ROLES.index(role) - ROLES.index(ref)))
+            out[role] = (k_ref if role == ref else FP.scale_for(model, cells), int(round(cells)))
+    except FP.ProbeFailed as why2:
+        if notes is not None:
+            notes.append(f"The count test with the shared fix did not work ({why2}), so the levels are resized from "
+                        "their real counts.")
+        return {}
+    pay["count_fit"] = fit           # (the fit with the fix is the one a later round reads)
+    if notes is not None:
+        notes.append(f"{_test_words(fit)} with the shared fix, so the rebuilt levels are sized "
+                    + ", ".join(f"{x} \u00d7 {k:.3f}" for x, (k, _n) in out.items())
+                    + f" to step {r:.2f} from the {ref} mesh.")
+    return out
+
+
+def _growth(pay: Mapping, scale: float, dims: int) -> float:
+    """How fast this part's count grows as its sizes shrink, near `scale`: the count test's fit, else dims."""
+    fit = pay.get("count_fit")
+    if dims == 3 and isinstance(fit, Mapping):
+        from meshpipeline.application import family_probe as FP
+        try:
+            d = FP.exponent(fit, float(scale))
+            if 1.0 <= d <= 4.0:
+                return d
+        except (TypeError, ValueError, KeyError, ZeroDivisionError):
+            pass
+    return float(dims)
 
 
 async def family_fix_started(session_id: str, study_id: str, roles: Iterable[str], builds: Iterable[int]) -> None:
@@ -1946,5 +2094,5 @@ __all__ = ["FIELDS", "LINK_LIFE", "PROPOSALS", "ROLES", "VERSIONS", "Item", "Mem
            "family_budget_words", "family_facts", "family_fix_briefs", "family_fix_started", "family_members",
            "family_table", "family_targets", "finish_family", "fix_card_words", "fix_words", "flush_offers",
            "get_record", "get_version", "level_fix", "level_scaled", "list_versions", "make", "next_minor",
-           "parse_number", "propose", "propose_family", "shape", "shared_fix", "start_family", "store", "study_ended",
-           "value_words", "version_card", "with_fix"]
+           "parse_number", "count_test", "probed_plan", "propose", "propose_family", "shape", "shared_fix", "start_family", "store",
+           "study_ended", "use_count_probe", "value_words", "version_card", "with_fix"]

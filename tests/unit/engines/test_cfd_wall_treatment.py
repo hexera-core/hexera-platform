@@ -80,7 +80,7 @@ def test_conditions_nobody_typed_are_ours_never_the_users(request_txt):
     sec = CR.with_conditions(MR.section("none"), {"request_txt": request_txt, "intake_patches": PATCHES,
                                                   "purpose": "internal_cfd" if "Internal" in request_txt else "cfd"})
     line = MR.words(sec)[0]
-    assert line.startswith("From the flow conditions we assumed: y+ of about 50 at the walls")
+    assert line.startswith("From the flow conditions we assumed: y+ estimate of about 50 at the walls")
     assert "our default" in line and "you accepted" not in line and "your flow conditions" not in line
     assert MR.requirements_of(sec)["rows"][0]["proposed"] is True
 
@@ -191,7 +191,7 @@ def test_a_typed_y_plus_is_built_by_its_range_and_told_with_the_centre_s_y_plus(
     row = _y_row(ask)
     yc = CR.y_plus_of(h, ask.how)
     assert yc == pytest.approx(typed if centre else typed / 2, rel=1e-9) and row["y_plus_centre"] == float(f"{yc:.3g}")
-    assert f"first layer {CR._mm(h)} high, its centre at y+ about" in row["built"]
+    assert f"first layer {CR._mm(h)} high, its centre at a y+ estimate of about" in row["built"]
     assert ("buffer layer" in row["built"]) is buffer
 
 

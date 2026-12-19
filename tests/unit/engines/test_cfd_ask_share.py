@@ -23,10 +23,10 @@ def test_a_plain_stack_says_the_share_at_the_ask_and_the_y_plus_of_the_rest(tmp_
     row = _y_row(CR.report(ws, _ask_q(written, at_ask=65.0, under=25.0, under_r=0.2, over=10.0, over_r=1.6),
                            "snappy"))
     said = row["delivered"]
-    assert "at the height asked (0.7 to 1.3 times it, y+ about 50) on 65% of the wall" in said
+    assert "at the height asked (0.7 to 1.3 times it, a y+ estimate of about 50) on 65% of the wall" in said
     assert "under the 80% the row needs" in said
-    assert "on 25% it is thinner (about 0.2 times the height, y+ about 10)" in said
-    assert "on 10% it is thicker (about 1.6 times the height, y+ about 80)" in said
+    assert "on 25% it is thinner (about 0.2 times the height, a y+ estimate of about 10)" in said
+    assert "on 10% it is thicker (about 1.6 times the height, a y+ estimate of about 80)" in said
     assert "wall treatment that works at any y+" in said
 
 
@@ -88,7 +88,7 @@ def test_a_wall_all_at_the_ask_is_a_clean_wall_function_mesh(tmp_path):
     assert q2["layer_coverage_pct"] == 97.0 and q2["layer_coverage_layers_pct"] == 24.5
     assert q2["layer_coverage_basis"] == CR.WF_BASIS
     assert y["met"] is True and y["rule"] == CR.RULE_WF_COVER and lay["met"] is True
-    assert y["delivered"].startswith("y+ about 50 on 96% of the wall as asked")
+    assert y["delivered"].startswith("a y+ estimate of about 50 on 96% of the wall as asked")
     assert "wall treatment that works at any y+" not in y["delivered"]
 
 
@@ -100,7 +100,7 @@ def test_a_mixed_wall_passes_its_layers_and_the_y_plus_is_a_note_that_leads_with
     # the y+ row is a note (a missed ask row is delivered with notes, never a blocker), the truth first
     assert y["met"] is False
     d = y["delivered"]
-    assert d.startswith("y+ about 50 on 60% of the wall as asked; about 15 on 26% because the part is thin there "
+    assert d.startswith("a y+ estimate of about 50 on 60% of the wall as asked; about 15 on 26% because the part is thin there "
                         "(cells are smaller than the first layer you asked for)")
     assert "missed: 10% thicker than asked and 4% thinner than asked where the cells are bigger" in d
     assert d.endswith("Use a wall treatment that works at any y+, or ask for a resolved wall")
@@ -114,7 +114,7 @@ def test_a_wall_nearly_all_under_the_ask_leads_with_the_thin_share(tmp_path):
     # the lab's setup 1 (1.5 mm typed over thin bodies): 99% of the wall's cells under the ask
     ws, q2, y, lay = _wf(tmp_path, treated=99.6, at=0.6, small=99.0, thick=0.2, thin=0.2)
     assert lay["met"] is True and y["met"] is False
-    assert y["delivered"].startswith("y+ about 15 on 99% of the wall because the part is thin there (cells are "
+    assert y["delivered"].startswith("a y+ estimate of about 15 on 99% of the wall because the part is thin there (cells are "
                                      "smaller than the first layer you asked for); about 50 on 0.6% as asked")
 
 

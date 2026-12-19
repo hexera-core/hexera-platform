@@ -183,7 +183,8 @@ async def propose_family(session: Any, args: dict) -> dict:
     _card_up(str(session.session_id), "family", got["study"], got["card"])
     LP.must_say(session, got["budget_words"], spare=got["spare"])
     return {"on_the_card": "the mesh family", "study": got["study"], "rows": got["card"]["rows"],
-            "warnings": got["warnings"], "say": LEAD.say_words(got["mode"], got["budget_words"]), "next": _WAITS}
+            "warnings": got["warnings"], "say": LEAD.say_words(got["mode"], got["budget_words"]), "next": _WAITS,
+            **({"count_test": got["count_test"]} if got.get("count_test") else {})}
 
 
 @R.tool(EXTEND_FAMILY, lists=("talk",), roles=("lead",))
@@ -208,12 +209,15 @@ async def fix_family(session: Any, args: dict) -> dict:
     sid = str(session.session_id)
     try:
         study = await asyncio.to_thread(LEAD.current_study, sid, args.get("study") or None, kind="family")
-        briefs, roles = await VS.family_fix_briefs(sid, study["id"], args.get("roles") or [], args.get("fix") or [])
+        test_notes: list[str] = []
+        briefs, roles = await VS.family_fix_briefs(sid, study["id"], args.get("roles") or [], args.get("fix") or [],
+                                                   notes=test_notes)
         got = await asyncio.to_thread(LEAD.start_round, session, study, briefs, str(args.get("why") or ""))
         await VS.family_fix_started(sid, study["id"], roles, got["builds"])
     except (VS.VersionError, LEAD.Refused) as e:
         return _refused(str(e))
     return {"building": dict(zip(roles, got["builds"], strict=False)), "budget": got["budget"],
+            **({"count_test": " ".join(test_notes)} if test_notes else {}),
             "next": "you are woken when they are done. Say one short line, then stop."}
 
 

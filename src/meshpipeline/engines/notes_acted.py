@@ -339,7 +339,7 @@ def _wall_act(quote: str, sec: dict, facts: Mapping) -> bool:
         if ph.get("fluid") is None and c.get("fluid") in FC.NU:
             ph["fluid"] = c["fluid"]
     req.setdefault("rows", []).append({"id": "w1", "field": "layers:y_plus", "quote": " ".join(str(quote).split()),
-                                       "asked": "y+ of about 1 at the walls (a resolved wall)"})
+                                       "asked": "y+ estimate of about 1 at the walls (a resolved wall)"})
     sec["requirements"] = req
     return True
 

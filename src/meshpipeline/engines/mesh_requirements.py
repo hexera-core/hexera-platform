@@ -1017,7 +1017,7 @@ def _layer_words(what: str, value: float, mm: float | None = None, unit: str = "
         return f"boundary layers {_g(mm or 0.0)} mm thick in all{_own_unit(unit, value)}"
     if what == "growth":
         return f"each boundary layer at most {_g(value)} times the one under it"
-    return f"y+ of about {_g(value)} at the walls"
+    return f"y+ estimate of about {_g(value)} at the walls"
 
 
 def _local_words(where: str, what: str, mm: float | None, unit: str = "none", value: float = 0.0, *,
@@ -2004,7 +2004,7 @@ def _flow_fields(raw: Mapping, out: dict, quoted, row, dropped: list[str], state
                                f"{_g(LAYER_GROWTH_RANGE[1])}: not applied")
                 continue
         elif not (Y_PLUS_RANGE[0] <= value <= Y_PLUS_RANGE[1]):
-            dropped.append(f"{tag}: a y+ of {_g(value)} is not one anyone aims at: not applied")
+            dropped.append(f"{tag}: a y+ target of {_g(value)} is not one anyone aims at: not applied")
             continue
         if what in lay:
             _later(lay[what][3], quote)

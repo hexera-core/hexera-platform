@@ -81,7 +81,7 @@ def _ask(**kw):
 def test_a_resolved_wall_where_wall_functions_were_our_default_is_said():
     words = IP.wall_switch_words(_ask(), {"treatment": "resolved", "first_m": 1.846e-5})
     assert words == ("The passage is too narrow for wall-function cells; the wall is resolved instead (first layer "
-                     "0.0185 mm high, y+ about 1): use a low-Re wall treatment in your solver.")
+                     "0.0185 mm high, y+ estimate of about 1): use a low-Re wall treatment in your solver.")
 
 
 @pytest.mark.parametrize("ask, lay", [
@@ -130,7 +130,7 @@ def test_wall_functions_kept_with_a_lowered_first_layer_say_the_first_cell_built
     ask = _ask(how={"visc_m": 1.312e-3 / (2 * 34.8)})
     words = IP.thin_first_words(ask, {"treatment": "functions", "first_m": 1.312e-3, "layers": 1, "growth": 1.2},
                                 2.917e-3)
-    assert "only about 0.864 mm" in words and "y+ about 23 - under 30" in words and "resolved wall" in words
+    assert "only about 0.864 mm" in words and "y+ estimate of about 23 - under 30" in words and "resolved wall" in words
     fits = {"treatment": "functions", "first_m": 0.5e-3, "layers": 1, "growth": 1.2}
     assert IP.thin_first_words(ask, fits, 2.917e-3) == ""
     assert IP.thin_first_words(ask, {**fits, "treatment": "resolved"}, 2.917e-3) == ""
@@ -153,7 +153,7 @@ def test_the_result_says_the_lowered_first_layer_once_as_measured(monkeypatch):
     row = CR._y_plus_row(None, {"layers": {"y_plus": 50.0}}, q, p)
     said = row["delivered"]
     assert said.startswith("measured on the built mesh, the first layer is 0.86 mm (median), 0.8 mm to 0.9 mm over "
-                           "most of the wall, so its centre sits at y+ about 23"), said
+                           "most of the wall, so its centre sits at a y+ estimate of about 23"), said
     assert said.endswith(IP.THIN_FIRST_WAY_OUT) and "only about" not in said and row["met"] is False, said
     # with no census figures the row reads as before
     row = CR._y_plus_row(None, {"layers": {"y_plus": 50.0}}, {}, p)

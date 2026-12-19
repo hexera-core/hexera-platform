@@ -402,6 +402,9 @@ def start_round(study_id: str, *, why: str, briefs: list[dict]) -> Any:
         brief = {"commands": commands, "mode": mode, "report": [str(k) for k in b.get("report") or []],
                  "parent": b.get("parent"), "rework_of": b.get("rework_of"), "note": str(b.get("note") or ""),
                  "held": held, "cell_ceiling": ceiling}
+        if b.get("family_cells"):
+            # (a mesh family's level: its planned count, the band its worker keeps to - engineer/session)
+            brief["family_cells"] = int(b["family_cells"])
         if engine:
             brief["engine"] = engine
         workers.append({"build": number, "state": "waiting", "doing": "Waiting for a place", "step": None, "of": None,

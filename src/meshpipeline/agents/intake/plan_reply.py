@@ -237,7 +237,7 @@ def _block_examples() -> str:
             "They: 'about 800k elements' (applied: a count; count_may_not_hold: their 2 mm size wins) -> "
             "'I'll aim for about 800k elements. Your 2 mm size comes first, so if both can't fit, the result will "
             "say so.'\n"
-            "They: 'y+ of 1 on the walls please' (kept_for_the_run) -> 'I've kept y+ of 1 on the walls. The result "
+            "They: 'y+ of 1 on the walls please' (kept_for_the_run) -> 'I've kept a y+ estimate of about 1 on the walls. The result "
             "will show whether this mesher could apply it.'\n"
             "They: 'around 500k cells, 5 boundary layers, first layer 0.05 mm' (applied: a count, about 500k cells; "
             "asks_in_this_message: 5 boundary layers, first boundary layer 0.05 mm thick, both applied) -> 'I'll aim "

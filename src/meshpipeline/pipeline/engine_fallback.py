@@ -659,7 +659,7 @@ def _named_concern(gate: str, q: Mapping, f: Mapping) -> dict | None:
         return {"kind": GATE_CONCERN, "gate": gate,
                 "words": (f"The wall-function first layer sits under a cell more than twice thinner on {jump:.0f}% "
                           "of the wall, so the y+ there is not the wall function's"),
-                "way_on": "ask for a resolved wall (y+ about 1) in your notes"}
+                "way_on": "ask for a resolved wall (y+ estimate of about 1) in your notes"}
     if gate == "layer_stack":
         # CFDREQ-28: the sound mesh kept when no other engine kept more of the stack - its share said. RESULT-3: ONE
         # coverage figure leads, the one the check judges, said as what it measures; the two looser shares the census

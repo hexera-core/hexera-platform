@@ -125,7 +125,7 @@ def test_a_y_plus_that_cannot_be_kept_as_asked_says_the_y_plus_it_gives():
     text = CR.snappy_dict(ask, DICT, wall_cell_m=0.05, bridge={"faces": 1_000, "room": 10_000_000})
     assert _num(text, "nSurfaceLayers") == CR.MAX_BRIDGE_LAYERS
     row = ask.rows[ask.rid("layers:y_plus")]
-    assert row["status"] == "nearest" and re.search(r"y\+ about [0-9.]+, not 1", row["built"])
+    assert row["status"] == "nearest" and re.search(r"y\+ estimate of about [0-9.]+, not 1", row["built"])
     assert row["first_m"] > row["asked_m"]
 
 

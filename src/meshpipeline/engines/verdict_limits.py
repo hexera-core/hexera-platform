@@ -19,6 +19,7 @@ file, a part or a model: limits are general, or they are not limits.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -200,7 +201,8 @@ def wall_treatment(quality: Mapping) -> str:
         if not isinstance(r, Mapping) or r.get("field") != "layers:y_plus":
             continue
         text =f"{r.get('delivered') or ''} {r.get('asked') or ''}".lower()
-        if "resolved wall" in text or "y+ about 1" in text:
+        # (a row the reading wrote says "y+ estimate of about 1"; older saved rows said "y+ about 1")
+        if "resolved wall" in text or re.search(r"y\+ (estimate of )?about 1(?![\d.])", text):
             return "resolved"
         if "wall functions" in text:
             return "functions"
@@ -244,7 +246,7 @@ def coverage_words(quality: Mapping, measured: Any, limit: Any) -> str:
     where = (f"; elsewhere the first cell is the wall's own cell, about {cell * 1e3:.3g} mm"
              if cell else "; elsewhere the first cell is the wall's own cell")
     if kind == "resolved":
-        return (f"The resolved wall (y+ about 1) has its layers on {got:.0f}% of the wall{where}, so y+ "
+        return (f"The resolved wall (y+ estimate of about 1) has its layers on {got:.0f}% of the wall{where}, so y+ "
                 f"there is well above 1 (we aim for layers on at least {lim:.0f}%)")
     return (f"The wall-function layers are on {got:.0f}% of the wall{where}, where y+ is set by that cell "
             f"instead (we aim for layers on at least {lim:.0f}%)")
@@ -259,7 +261,7 @@ def _by_height(quality: Mapping, got: float, lim: float) -> str:
     if not plan:
         return ""
     kind = wall_treatment(quality)
-    what = ("The resolved wall (y+ about 1)" if kind == "resolved" else
+    what = ("The resolved wall (y+ estimate of about 1)" if kind == "resolved" else
             "The wall-function layers" if kind else "The wall's layers")
     said = f"{what} were planned with a first layer {plan * 1e3:.3g} mm high; layers that thin stand on {got:.0f}% " \
            "of the wall"

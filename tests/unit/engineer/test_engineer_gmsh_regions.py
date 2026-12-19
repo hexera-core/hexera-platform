@@ -125,3 +125,20 @@ def test_a_solid_part_is_measured_outside_the_regions_asked_finer_and_faces_on_t
                automatic=True)
     assert "finer than the 8 mm asked" in applied[0]["note"] and "automatic refinement" in applied[0]["note"]
     assert applied[0]["done"] is True
+
+
+def test_a_size_the_mesher_itself_misses_says_why_either_way():
+    """Split hexahedra (and frontal on thick parts) land only near the size: a row that misses says that, coarser or
+    finer, beside any other reason; one that lands says nothing more. Within 10% coarser the command is still done."""
+    from meshpipeline.engineer.size_rows import words
+    from meshpipeline.engineer.routes.gmsh_fea import SPLIT_WHY
+    w, done = words("every part", 1.855, 2.0, why_off=SPLIT_WHY)
+    assert w == f"every part measured 1.85 mm, 7% finer than the 2 mm asked (median element size; {SPLIT_WHY})"
+    assert done
+    w, done = words("every part", 2.12, 2.0, why_finer="other sizes", why_off=SPLIT_WHY)
+    assert "6% coarser" in w and SPLIT_WHY in w and "other sizes" not in w and done
+    w, done = words("every part", 2.41, 3.0, why_finer="other sizes", why_off=SPLIT_WHY)
+    assert w.endswith(f"(median element size; {SPLIT_WHY}; other sizes)") and done
+    assert words("every part", 3.96, 4.0, why_off=SPLIT_WHY)[0] == \
+        "every part measured 3.96 mm against the 4 mm asked (median element size)"
+    assert words("every part", 2.3, 2.0, why_off=SPLIT_WHY)[1] is False          # 15% coarser: not done

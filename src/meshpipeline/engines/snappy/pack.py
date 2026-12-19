@@ -13,7 +13,7 @@ SEQUENCE:
    - wall_patch: the contract wall name.
    - n_layers: prism boundary layers (3-5 typical; from the brief's y+/layer target; 0 only as a last resort).
    - quality: 'balanced' (default, maximises layer coverage) or 'strict' (tighter cell quality, trades a little coverage). Start balanced. A FEW skewed faces at a wing-body junction are NORMAL and production-grade (an inherent limit of hex+prism meshing, handled by skewness-corrected solver schemes) - do NOT chase them; only switch to 'strict' if run_mesh reports skewness is WIDESPREAD.
-   - last_layer_rel: outer layer thickness vs local cell (default 0.35; thinner for a resolved y+~1, thicker for wall functions - compute from the brief's y+/Re with run_python if given).
+   - last_layer_rel: outer layer thickness vs local cell (default 0.35; thinner for a resolved wall (a y+ estimate of about 1), thicker for wall functions - compute from the brief's y+/Re with run_python if given).
    - domain_margin: far-field size as multiples of body length L {up,down,side,vert}; honor an explicit brief, else leave the default external-aero box.
    - wake: the refined wake behind the body - graded boxes downstream, ON by default for external flow, so leave it out. Pass false ONLY when the brief asks for no wake refinement; a longer or finer wake is {"length": 6, "levels_below_surface": 1} (lengths downstream; its cells come out of max_cells).
    - surface_level / feature_level / max_cells: ONLY to go COARSER or change the budget. You CANNOT exceed measure_scales's budget - a finer request is clamped on purpose (it would explode the cell count). The carve point and the layer-survival quality settings are placed automatically.
