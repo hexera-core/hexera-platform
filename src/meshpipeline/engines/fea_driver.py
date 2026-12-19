@@ -4749,17 +4749,15 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
 
 
 def applies(state) -> bool:
-    """Whether this run is the FEA driver's: a structural purpose, a 3D solid, and no face the user
-    named with a role (version 1 names every face Face_k for the user's own solver; a named
-    support or load still goes through the builder loop, which maps the words onto faces). A 2D
-    plane-stress case keeps the builder loop."""
+    """Whether this run is the FEA driver's: a structural purpose on a 3D part. A face the user named with a role (a
+    support, a load, a contact) is Opus's to place like everything else (19 Dec, Areen: every mesh goes through Opus):
+    it is told the names and keeps each as a named group (engines/fea_engineer.named_said). A 2D plane-stress case
+    keeps the builder loop."""
     s = state or {}
     if str(s.get("purpose") or "").strip() != "structural":
         return False
-    if str(s.get("dimensionality") or "").strip().upper() == "2D" and mesh_as_of(s) != "shell":
-        # (a shell asked for in words like "2D elements" is still this driver's: SHSTAGE-1)
-        return False
-    return not any(isinstance(p, dict) and str(p.get("name") or "").strip() for p in s.get("intake_patches") or [])
+    # (a shell asked for in words like "2D elements" is still this driver's: SHSTAGE-1)
+    return not (str(s.get("dimensionality") or "").strip().upper() == "2D" and mesh_as_of(s) != "shell")
 
 
 def driver_for(state):
