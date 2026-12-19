@@ -1006,6 +1006,9 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     session.on_live = on_live
     # THE PART'S BUILDS (workspace A1): look_builds / look_build read the ledger's copy beside the record
     session.builds_of = lambda: read_builds(session_id)
+    # ...and its looks read any build of the part by its number, a family's or a study's too (19 Dec)
+    from meshpipeline.application.study_workers import ledger_entry
+    session.ledger_build = lambda n: ledger_entry(session_id, n, here / "part_builds")
     # (nothing said yet of what the mesh is for: no plan, so no card - 18 Dec)
     unsaid = await asyncio.to_thread(purpose_unsaid, session_id)
     if on_reply is not None:

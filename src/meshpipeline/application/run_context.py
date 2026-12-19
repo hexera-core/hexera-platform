@@ -359,6 +359,12 @@ def build(*, status: str, engine: str, viewer: Mapping | None, final_result: Map
 
 
 async def _read(job_id: str) -> tuple[Any, Mapping | None]:
+    """(the job, its viewer payload). A family's or study's build has no job: its ref is its place
+    (build_mesh.BuildMesh.label, "study:<id>:b<n>") and its payload is read from there, with no job."""
+    from meshpipeline.application import build_mesh as BM
+    m = BM.of_label(str(job_id))
+    if m is not None:
+        return None, await BM.aviewer_payload(m)
     from meshpipeline.application.viewer_payload import VIEWER_LOGICAL_KEY
     from meshpipeline.contracts.object_storage import get_object_store
     from meshpipeline.persistence.repositories.artifact_repository import ArtifactRepository

@@ -667,6 +667,10 @@ def _lookup_for(session: Any, card: Mapping | None) -> Callable:
         planned = await mesh_lookup.plan_step_look(sid, args, rows=RW.rows_of_card(card or {}),
                                                    names=await asyncio.to_thread(RW.part_names, sid), session=session)
         job = str(getattr(session, "job_id", "") or "")
+        if sid:
+            # (the part's newest mesh, a family's or study's build too: application/build_mesh, 19 Dec)
+            from meshpipeline.application import build_mesh as BM
+            job = await BM.adelivered_ref(sid, job)
         if not job:
             return planned
         return {"planned_for_the_next_run": planned,

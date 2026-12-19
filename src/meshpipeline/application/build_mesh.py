@@ -101,6 +101,36 @@ async def abuild_mesh(session_id: str, number: int) -> tuple[Any, BuildMesh | No
     return b, mesh_of(b)
 
 
+def of_label(ref: str) -> BuildMesh | None:
+    """A study build's place back from its label ("study:<id>:b<n>"); None for anything else (a job id)."""
+    parts = str(ref or "").split(":")
+    if len(parts) != 3 or parts[0] != "study" or not parts[1] or not parts[2][1:].isdigit():
+        return None
+    return BuildMesh(number=int(parts[2][1:]), study_id=parts[1], status=WITH_MESH[0])
+
+
+def newest_delivered(builds: list[Any]) -> Any:
+    """The part's newest build with a mesh (the highest number delivered), or None."""
+    done = [b for b in builds or [] if str(_get(b, "status") or "") in WITH_MESH and _get(b, "number") is not None]
+    return max(done, key=lambda b: int(_get(b, "number"))) if done else None
+
+
+async def adelivered_ref(session_id: str, job_id: str = "") -> str:
+    """THE MESH DELIVERED LAST, AS A CHAT LOOKUP NAMES IT (19 Dec): the job id the chat holds - unless the part's newest
+    delivered build is a family's or study's (no job), whose label (study:<id>:b<n>) is then given; run_context._read
+    and mesh_lookup.delivered_index read either. The job id as it was when the builds cannot be read."""
+    from meshpipeline.application import build_ledger as L
+    try:
+        top = newest_delivered(list(await L.alist_builds(str(session_id)) or []))
+    except Exception:  # noqa: BLE001 - the chat's own job stands
+        logger.info("build mesh: the builds of %s were not read", session_id, exc_info=True)
+        return str(job_id or "")
+    m = mesh_of(top)
+    if m is not None and not m.job_id:
+        return m.label
+    return str(job_id or "")
+
+
 # ===================================================================================================== the store
 def _store() -> Any:
     from meshpipeline.contracts.object_storage import get_object_store
@@ -257,5 +287,7 @@ def prefetch_soon(builds: list[Any]) -> Future | None:
     return _POOL.submit(prefetch, todo) if todo else None
 
 
-__all__ = ["REMAKE_WAIT_S", "VIEW_FILE", "WITH_MESH", "BuildMesh", "ViewBeingMade", "ViewNotMade", "abuild_mesh", "ask_remake", "astored_grid", "asurface", "aviewer_payload", "get_compare_picture", "has_view", "mesh_of",
-           "prefetch", "prefetch_soon", "put_compare_picture", "use_remaker"]
+__all__ = ["REMAKE_WAIT_S", "VIEW_FILE", "WITH_MESH", "BuildMesh", "ViewBeingMade", "ViewNotMade", "abuild_mesh",
+           "adelivered_ref", "ask_remake", "astored_grid", "asurface", "aviewer_payload", "get_compare_picture",
+           "has_view", "mesh_of", "newest_delivered", "of_label", "prefetch", "prefetch_soon", "put_compare_picture",
+           "use_remaker"]

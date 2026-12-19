@@ -331,6 +331,12 @@ class EngineerSession:
         #: thinking lines and its reply word by word (engineer/live.py); None = nothing streams, the checked reply shows
         self.on_live: Callable[[dict[str, Any]], None] | None = None
         self._live: Any = None
+        #: THE PART'S BUILDS (workspace A1): () -> the ledger's rows ({number, status, job_id, study_id, ...}); None
+        #: outside a workspace (application/engineer_chat sets both)
+        self.builds_of: Callable[[], list[Any]] | None = None
+        #: (n) -> build #n of the part as a record entry with its files on this machine (application/study_workers.
+        #: ledger_entry), or None: how a look reads a build this record never made - a family's or study's
+        self.ledger_build: Callable[[int], dict[str, Any] | None] | None = None
         #: the messages the user sent while this run goes (engineer/record.read_midrun), new ones only; the run sets it
         self.inbox: Callable[[], list[dict[str, Any]]] | None = None
         #: said just before this run's first build (record.mark_building): a message kept from then on goes into the
@@ -452,31 +458,76 @@ class EngineerSession:
         self.s["looks"][lid] = {"tool": tool, "args": args, "turn": len(self.s["turns"])}
         return lid
 
-    def _mesh(self, ref: str | None) -> tuple[str | None, MeshFacts | None]:
-        """A build's measured mesh: 'latest' (this turn's newest, else the delivered one), 'best', 'delivered', or
-        an id."""
-        builds = self.s["builds"]
+    def _mesh(self, ref: str | None, *, asked: bool = False) -> tuple[str | None, MeshFacts | None]:
+        """A build's measured mesh: 'latest' (this turn's newest, else the delivered one), 'best', 'delivered', an id,
+        or a build of the part by its number ('#5'). `asked` (a look the engineer asked for): with no build this turn,
+        the part's newest mesh when a family or study delivered it after this chat's own (_newer_part_build)."""
         this_turn = list(self.t.get("builds") or []) if self.t else []
         ref = ref or "latest"
+        newer = self._newer_part_build() if asked and not this_turn and ref in ("latest", "best", "delivered") else None
         if ref == "latest":
-            bid = this_turn[-1] if this_turn else self.s.get("delivered")
+            bid = this_turn[-1] if this_turn else newer or self.s.get("delivered")
         elif ref == "best":
-            bid = (self.t.get("best") if self.t else None) or self.s.get("delivered")
+            bid = (self.t.get("best") if self.t else None) or newer or self.s.get("delivered")
         elif ref == "delivered":
-            bid = self.s.get("delivered")
+            bid = newer or self.s.get("delivered")
         else:
             bid = ref
-        b = builds.get(str(bid)) if bid else None
+        b = self._entry(bid)
         if not b or not b.get("ok") or not b.get("facts_path"):
             return bid, None
         return str(bid), MeshFacts(b["facts_path"], b.get("arrays_path"))
+
+    def _entry(self, bid: Any) -> dict[str, Any] | None:
+        """A build's record entry: this record's own, else build #n of the part (_part_build)."""
+        if not bid:
+            return None
+        return self.s["builds"].get(str(bid)) or self._part_build(str(bid))
+
+    def _part_build(self, ref: str) -> dict[str, Any] | None:
+        """BUILD #n OF THE PART, when this record has no build of that id (workspace, 19 Dec: a family's and a study's
+        builds are made by worker engineers, so the chat's own record never holds them): its record entry with its
+        files fetched beside this record, once. None outside a workspace, or when it kept no mesh to read."""
+        number = ref.strip().removeprefix("#").strip()
+        if not number.isdigit() or self.ledger_build is None:
+            return None
+        n = int(number)
+        cache = self.__dict__.setdefault("_part_builds", {})
+        if n not in cache:
+            try:
+                cache[n] = self.ledger_build(n)
+            except Exception:  # noqa: BLE001 - that build is said as not readable, the look goes on
+                logger.warning("engineer: build #%s of the part was not read", n, exc_info=True)
+                cache[n] = None
+        return cache[n]
+
+    def _newer_part_build(self) -> str | None:
+        """THE PART'S NEWEST MESH when this chat did not make it: '#n' when the newest delivered build of the part is
+        a family or study build (no job), else None - this record's delivered mesh is then the newest."""
+        if self.builds_of is None or self.ledger_build is None:
+            return None
+        try:
+            rows = list(self.builds_of() or [])
+        except Exception:  # noqa: BLE001 - this record's own delivered mesh stands
+            logger.info("engineer: the part's builds were not read", exc_info=True)
+            return None
+
+        def get(row: Any, k: str) -> Any:
+            return row.get(k) if isinstance(row, dict) else getattr(row, k, None)
+        done = [r for r in rows if str(get(r, "status") or "") in ("passed", "notes") and get(r, "number") is not None]
+        if not done:
+            return None
+        top = max(done, key=lambda r: int(get(r, "number")))
+        if get(top, "job_id") or not get(top, "study_id"):
+            return None
+        return f"#{int(get(top, 'number'))}"
 
     def _volume(self, bid: str | None) -> dict[str, Any] | None:
         """A build's elements by their corners (points in mm, cells by kind), read once per build for a section."""
         cache = self.__dict__.setdefault("_volumes", {})
         if bid in cache:
             return cache[bid]
-        b = self.s["builds"].get(str(bid)) if bid else None
+        b = self._entry(bid)
         path = Path(str((b or {}).get("mesh_path") or ""))
         got = None
         if path.name == "mesh.msh" and path.exists():
@@ -1124,7 +1175,7 @@ class EngineerSession:
         mesh = None
         bid = None
         if (a.get("show") or "part") == "mesh":
-            bid, mesh = self._mesh(a.get("build"))
+            bid, mesh = self._mesh(a.get("build"), asked=True)
             if mesh is None:
                 return {"refused": "no built mesh to show yet"}
         cut = a.get("section") if isinstance(a.get("section"), dict) else None
@@ -1158,7 +1209,7 @@ class EngineerSession:
         return {"look": lid, "build": bid, **info}, [PIC.data_url(png)], False
 
     def _t_look_mesh_sizes(self, a, out):
-        bid, mesh = self._mesh(a.get("build"))
+        bid, mesh = self._mesh(a.get("build"), asked=True)
         if mesh is None:
             return {"refused": "no built mesh to measure yet"}
         res: dict[str, Any] = {"look": self._look_id("look_mesh_sizes", a), "build": bid,
@@ -1211,7 +1262,7 @@ class EngineerSession:
         return {**row, "touches_what": what} if what else dict(row)
 
     def _t_look_bad_elements(self, a, out):
-        bid, mesh = self._mesh(a.get("build"))
+        bid, mesh = self._mesh(a.get("build"), asked=True)
         if mesh is None:
             return {"refused": "no built mesh to look at yet"}
         bad = mesh.facts.get("bad_elements") or {}
@@ -1281,7 +1332,7 @@ class EngineerSession:
         return [PIC.data_url(sheet)], {"views": captions, **({"not_found": unknown} if unknown else {})}
 
     def _t_look_views(self, a, out):
-        bid, mesh = self._mesh(a.get("build"))
+        bid, mesh = self._mesh(a.get("build"), asked=True)
         if mesh is None:
             return {"refused": "no built mesh to look at yet"}
         lid = self._look_id("look_views", a)
