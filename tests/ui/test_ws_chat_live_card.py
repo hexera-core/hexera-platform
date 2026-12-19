@@ -35,7 +35,7 @@ SHORT = "3 · about 150k / 300k / 600k · Tetrahedra · Tetrahedral mesher"
 TABLE = _card(rows=[["Mesh", "Elements", "Size"], ["Coarse", "about 150k", "8 mm"], ["Medium", "about 300k", "6.2 mm"],
                     ["Fine", "about 600k", "4.8 mm"]])
 PLAN = _card("plan", "Single mesh", rows=[["Element", "Tetrahedra"], ["Size", "4 mm"], ["Elements", "about 1.2 M"]],
-             repair={"choice": "direct", "suggested": None, "why": "", "locked": False})
+             repair={"choice": "direct", "suggested": False, "why": "", "locked": False})
 DIRECT = "Uses your file as it is."
 REPAIR = "Fixes gaps and open edges first. Can take a while, and may change your part."
 
@@ -284,11 +284,11 @@ def test_the_repair_choice_sits_beside_proceed_closed_and_open(chat):
     assert opened["open"] and opened["picks"] == got["picks"] and opened["besideGo"] and opened["quiet"] == DIRECT, opened
     _click(chat, "#live-card .lc-head")
     why = "12 open edges and 3 gaps were found."
-    sug = _push(chat, {**PLAN, "revision": 2, "repair": {"choice": "repair", "suggested": "repair", "why": why, "locked": False}})
+    sug = _push(chat, {**PLAN, "revision": 2, "repair": {"choice": "repair", "suggested": True, "why": why, "locked": False}})
     assert sug["picks"] == [["direct", False, ""], ["repair", True, "suggested"]], sug
     assert sug["quiet"] == f"{REPAIR} {why}", sug
     _shot(chat, "card_repair_suggested")
-    lock = _push(chat, {**PLAN, "revision": 3, "repair": {"choice": "repair", "suggested": None,
+    lock = _push(chat, {**PLAN, "revision": 3, "repair": {"choice": "repair", "suggested": False,
                                                          "why": "This file needs a repair before it can be meshed.", "locked": True}})
     assert lock["picks"] == [] and lock["fixed"] == "Repair CAD first" and lock["goAtRight"], lock
     assert lock["quiet"] == "This file needs a repair before it can be meshed.", lock

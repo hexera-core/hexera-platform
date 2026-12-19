@@ -83,7 +83,9 @@ const headHtml = (card, open, mark = "") => {
    locked choice is its words alone. Returns the control and its one quiet line. */
 export function repairParts(r, picked) {
   if (!r || !REPAIR[picked]) return null;
-  const sug = REPAIR[r.suggested] ? r.suggested : "";
+  // 05's CardRepair: `suggested` is true when the part check found open edges, gaps or overlapping bodies - the
+  // repair is what is suggested then (an option's name is read too)
+  const sug = r.suggested === true ? "repair" : REPAIR[r.suggested] ? r.suggested : "";
   const why = String(r.why || "").trim();
   if (r.locked) return { pick: `<span class="lc-fixed">${esc(REPAIR[picked].label)}</span>`, line: why || REPAIR[picked].line };
   let line = REPAIR[picked].line;
