@@ -1,7 +1,7 @@
 # Responsibility: The AI mesh engineer owns an FEA solid conversation (addendum 1, sections 2 and 4): every message at
 #   the plan step and after a run is answered by the engineer itself, from the job record, in a talk turn on the
 #   geometry worker - the plan as targets, questions from the record, a change's before -> target numbers. The
-#   plan stays offered after each answer, so Proceed (or a plain yes) builds what the engineer told them.
+#   plan stays offered after each answer; only the card's Proceed builds it - words never start a mesh.
 # Owns: which sessions the engineer answers (applies), the reply owed to one message (owed.json under the session),
 #   and the talk turn itself (run_talk, the worker's step).
 # Boundaries: no word reading here - the words go to the engineer verbatim; the record is engineer/record.py's. The
