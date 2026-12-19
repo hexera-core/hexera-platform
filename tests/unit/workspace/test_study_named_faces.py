@@ -52,7 +52,7 @@ def _run(tmp_path, monkeypatch, info, record=None):
         def save(self):
             seen["told"] = self.s.get("named_told")
 
-    monkeypatch.setattr(W, "_session_info", lambda sid: info)
+    monkeypatch.setattr(W, "_session_info", lambda sid: (*info, {})[:4])
     monkeypatch.setattr(W, "worker_dir", lambda *a: here)
     monkeypatch.setattr(REC, "restore", restore)
     monkeypatch.setattr(REC, "save", lambda *a: None)

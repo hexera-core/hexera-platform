@@ -111,7 +111,7 @@ def test_a_base_that_cannot_be_had_is_the_worker_s_reason_and_the_round_goes_on(
     def missing(sid, n, dest):
         raise W.BaseMissing(f"the files of build #{n} are not on this machine or in its seed")
     old = W.use_base_fetch(missing)
-    monkeypatch.setattr(W, "_session_info", lambda sid: (None, "fea", {}))
+    monkeypatch.setattr(W, "_session_info", lambda sid: (None, "fea", [], {}))
     monkeypatch.setattr(REC, "restore", lambda sid, dest: False)
     monkeypatch.setattr(W, "worker_dir", lambda *a: tmp_path / "w")
     seen: list[str] = []
