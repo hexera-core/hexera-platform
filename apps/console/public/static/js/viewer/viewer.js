@@ -175,9 +175,9 @@ export async function openViewer(job,anchorEl,opts){
         </div>`:''}
       <div class="v-sec rp-shape" id="v-shape-${job}" hidden></div>
       <div class="v-sec rp-mesh"><h3 class="rp-h">Mesh</h3><div class="rp-keys-host" id="v-keys-${job}">${keyNumbersHtml(keyNumbers({},opts))}</div></div>
-      <div class="v-sec v-dl">${downloadsHtml(job,opts.files||[],{report:signoffHtml(job,opts.files||[],
+      ${opts.noMesh?'':`<div class="v-sec v-dl">${downloadsHtml(job,opts.files||[],{report:signoffHtml(job,opts.files||[],
         // RESULT-5: never while a run is going
-        {live:['pending','queued','running'].includes(getState.jobStatus())})})}<div class="rp-check-host" id="v-checkh-${job}"></div></div>
+        {live:['pending','queued','running'].includes(getState.jobStatus())})})}<div class="rp-check-host" id="v-checkh-${job}"></div></div>`}
       <div class="v-fea" id="v-fea-${job}"></div>
       <div class="v-sec rp-lists" id="v-lists-${job}">
         <div class="rp-notes-host" id="v-notes-${job}">${notesFor(null)}</div>
