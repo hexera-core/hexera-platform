@@ -800,6 +800,8 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
         def said(text: str) -> None:
             if not running:
                 _plan_card(session_id, session, began)
+                from meshpipeline.application.started_claims import held_to_the_card
+                text = held_to_the_card(text)
             on_reply(text, str(session.s.get("card_plan") or ""), bool(session.s.get("plan_to_build")),
                      bool(session.t.get("corrected")))
         session.on_reply = said
@@ -820,9 +822,12 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     if session.part_reading.get("state") != "done":
         shutil.rmtree(here / "scene", ignore_errors=True)      # (a stand-in is never kept as the conversation's part)
     reply = "\n\n".join(m for m in out.messages if m.strip())
+    if not running:
+        from meshpipeline.application.started_claims import held_to_the_card
+        reply = held_to_the_card(reply)
     return (reply, str(session.s.get("card_plan") or ""), (session.midrun_note() if running else None),
             bool(session.s.get("plan_to_build")))
 
 
-__all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "PART_READ_KIND", "TALK_LIMIT_S", "applies", "ask", "collect",
-           "keep_unasked", "owed", "plan_of", "run_talk", "solid_path", "wake_reading"]
+__all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "PART_READ_KIND", "TALK_LIMIT_S", "applies", "ask",
+           "collect", "keep_unasked", "owed", "plan_of", "run_talk", "solid_path", "wake_reading"]
