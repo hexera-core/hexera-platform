@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from meshpipeline.application import study_service as SS
+from meshpipeline.application import worker_records as WR
 from meshpipeline.settings import study as cfg
 
 logger = logging.getLogger(__name__)
@@ -593,8 +594,10 @@ def brief_words(study: Mapping[str, Any], brief: Mapping[str, Any], build: int, 
     want = list(brief.get("report") or []) or list(study.get("card_numbers") or [])
     if want:
         lines.append("Measure and report: " + ", ".join(want) + ".")
-    lines.append("When the mesh is ready: call report_to_lead with a two-line summary and the one or two pictures that "
-                 "show it best (their look ids), then deliver with report as always.")
+    lines.append("When the mesh is ready: call report_to_lead with everything the lead should know - a short summary, "
+                 "every bad spot you found, what you fixed, what you left, and the pictures of those spots (their look "
+                 "ids) - then deliver with report as always. Your whole record and every picture are kept for the "
+                 "lead too.")
     return "\n".join(lines)
 
 
@@ -673,7 +676,12 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
         result["tries"] = [{"id": b, "kept": b == out.delivered,
                             "why": str(session.s["builds"].get(b, {}).get("note") or "")[:200]}
                            for b in session.t.get("builds") or []]
-        result["pictures"] = keep_pictures(here, study, build)
+        # THE LEAD SEES EVERYTHING (18 Dec): every picture the worker drew kept under the study, and its whole record
+        # (application/worker_records), whatever its report_to_lead said; the build card shows the ones it chose
+        report = SS.worker_report_of(study["id"], build)
+        kept = WR.keep_all_pictures(here, study, build, session.s.get("looks"), report.get("pictures"))
+        result["pictures"] = WR.build_pictures(kept)
+        record = {**WR.record_of(session, out.delivered, study, build, report), "pictures": kept}
         if out.mesh_path and Path(out.mesh_path).exists():
             if Path(out.mesh_path).is_file():
                 keep_mesh(Path(out.mesh_path), study, build)
@@ -692,6 +700,8 @@ def engineer_runner(*, study: Mapping[str, Any], build: int, round_n: int, brief
             result["reason"] = ("Stopped by the user." if result["status"] == "stopped" else
                                 _no_mesh_reason(session, rec))
         result["summary"] = ""
+        WR.keep_record({**record, "status": result["status"], "reason": str(result.get("reason") or ""),
+                        "facts": dict(result.get("facts") or {})}, study, build)
         return result
     finally:
         # the record is kept in the store; the folder's meshes are kept under the study (keep_mesh)
@@ -765,7 +775,7 @@ def facts_of_record(rec: Mapping[str, Any], controls: list[Mapping[str, Any]]) -
 
 # ================================================================================================== kept in the store
 def study_key(study_id: str, build: int, name: str) -> str:
-    """Where a study build's own files are kept: its mesh and the pictures its worker chose."""
+    """Where a study build's own files are kept: its mesh, its downloads, its worker's record and every picture."""
     return f"studies/{study_id}/b{int(build)}/{name}"
 
 
@@ -864,29 +874,6 @@ def picture_url(study: Mapping[str, Any], build: int, name: str) -> str:
     return f"/api/v1/parts/{study['session_id']}/studies/{study['id']}/builds/{int(build)}/pictures/{name}"
 
 
-def keep_pictures(here: Path, study: Mapping[str, Any], build: int) -> list[dict[str, str]]:
-    """The pictures the worker chose for the lead (report_to_lead), found among its looks and kept under the study.
-    A picture not found is left out."""
-    report = SS.worker_report_of(study["id"], build)
-    out: list[dict[str, str]] = []
-    for p in report.get("pictures") or []:
-        ref = str((p.get("look") or p.get("id") or p.get("name")) if isinstance(p, Mapping) else p or "").strip()
-        caption = str(p.get("caption") or "") if isinstance(p, Mapping) else ""
-        if not ref:
-            continue
-        found = sorted(f for f in here.rglob("*.png") if ref in f.name)
-        if not found:
-            continue
-        name = f"{len(out) + 1}_{found[0].name}"[:120]
-        try:
-            _store().upload_file(local_path=found[0], object_key=study_key(study["id"], build, f"pictures/{name}"),
-                                 content_type="image/png")
-            out.append({"url": picture_url(study, build, name), "caption": caption[:200]})
-        except Exception:  # noqa: BLE001
-            logger.info("study worker: picture %s was not kept", name, exc_info=True)
-    return out
-
-
 __all__ = ["MODE_WORDS", "STEPS", "as_worker_record", "brief_words", "engineer_runner", "facts_of_record",
-           "held_to_ceiling", "keep_mesh", "keep_pictures", "picture_url", "run_worker", "study_key", "use_runner",
+           "held_to_ceiling", "keep_mesh", "picture_url", "run_worker", "study_key", "use_runner",
            "worker_dir"]

@@ -35,10 +35,26 @@ class Clock:
         return self.t
 
 
+class _Store:
+    def __init__(self) -> None:
+        self.held: dict[str, bytes] = {}
+
+    def upload_file(self, *, local_path, object_key, content_type):
+        self.held[object_key] = local_path.read_bytes()
+
+    def get_bytes(self, *, object_key):
+        return self.held[object_key]
+
+
 @pytest.fixture
-def real(fake_ledger, fake_session, monkeypatch):
+def real(fake_ledger, fake_session, monkeypatch, tmp_path):
     """The lead on 04's engine. `outcome[build]` is what that worker's turn delivers; `run(round)` runs every worker
-    the engine handed to its queue, each one calling the real report_to_lead first."""
+    the engine handed to its queue, each one calling the real report_to_lead first and keeping its whole record and
+    every picture under the study as the engineer runner does (application/worker_records)."""
+    from meshpipeline.application import worker_records as WR
+    from meshpipeline.contracts import object_storage as OS
+    store = _Store()
+    monkeypatch.setattr(OS, "get_object_store", lambda: store)
     SS.reset()
     lead = Lead(fake_ledger, fake_session(), monkeypatch)       # (catches chat_push.publish_event: cards + pushes)
     started: list[tuple[str, int]] = []
@@ -55,10 +71,23 @@ def real(fake_ledger, fake_session, monkeypatch):
         worker = fake_session(role="worker", session_id=f"w{build}", brief={"study_id": study["id"], "build": build})
         if got.get("status") != "not_delivered":
             said = WT.report_to_lead(worker, {"summary": got.pop("report", f"Build {build} done."),
+                                              "found": [f"#{build}: slivers at the flap root F12"],
+                                              "fixed": [f"#{build}: F12 improve_quality"],
+                                              "left": [f"#{build}: a size jump at F3"],
                                               "pictures": [{"look": "L1", "caption": "Flap root, coloured by shape"}]})
             assert said["kept"] is True
-            got.setdefault("pictures", [{"url": SW.picture_url(study, build, "1_L1.png"),
-                                         "caption": "Flap root, coloured by shape"}])
+            here = tmp_path / f"w{build}"
+            (here / "pictures").mkdir(parents=True)
+            for name in ("L1.png", "L2_1.png", "L2_2.png"):
+                (here / "pictures" / name).write_bytes(b"png")
+            looks = {"L1": {"tool": "look_picture", "args": {}}, "L2": {"tool": "look_bad_elements", "args": {}}}
+            report = SS.worker_report_of(study["id"], build)
+            kept = WR.keep_all_pictures(here, study, build, looks, report.get("pictures"))
+            got.setdefault("pictures", WR.build_pictures(kept))
+            WR.keep_record({"delivered": "b1", "report_to_lead": report, "pictures": kept,
+                            "bad_spots": {"spots": [{"id": "S1", "kind": "worst element", "label": ["F12"]}]},
+                            "tries": [{"id": "b1", "kept": True, "worst_shape": got["facts"]["worst_shape"]}]},
+                           study, build)
         return got
     old = SW.use_runner(runner)
 
@@ -106,13 +135,22 @@ def test_a_study_runs_on_the_real_engine_from_card_to_best(real):
     ctx = real.LEAD.turn_context(says(s, real.woken[0][1]))
     assert f"#{b} Passed · cells 3.4 M · worst shape 0.23 · passes every check" in ctx
     assert "slivers gone at the flap root" in ctx                         # the worker's own report_to_lead summary
-    assert f"Flap root, coloured by shape (/api/v1/parts/{s.session_id}/studies/{sid}/builds/{b}/pictures/" in ctx
+    # EVERYTHING EACH WORKER FOUND (18 Dec): its found / fixed / left, its spots, its tries, every picture by name,
+    # and the call that opens any of it
+    for n in (a, b):
+        assert f"the worker says it found: #{n}: slivers at the flap root F12" in ctx
+        assert f"the worker says it fixed: #{n}: F12 improve_quality" in ctx
+        assert f"the worker says it left: #{n}: a size jump at F3" in ctx
+        assert f"look_worker(build={n}) opens it" in ctx
+    assert "3 pictures: L1.png (Flap root, coloured by shape), L2_1.png … L2_2.png (2: L2 bad-element close-up)" in ctx
+    assert "S1 · worst element · at F12" in ctx
+    assert f"no full record was kept for #{c}" in ctx
     assert f"#{c} Not delivered" in ctx and "Layers collapsed" in ctx
     assert f"Best so far by worst shape, among builds that pass every check: #{b} 0.23." in ctx
     assert "Budget: 3 of 6 builds used." in ctx
     assert f"#{a} Passed · cells 4.0 M" in ctx or f"#{a} Passed · cells 4 M" in ctx
     assert "misses the study's limit Worst shape ≥ 0.1" in ctx
-    assert "Read the numbers and the pictures, then" in ctx
+    assert "Read every worker's results (look_worker opens any build's whole record and every picture" in ctx
     # the end goes through the engine's Best contract
     says(s, "study round")
     assert "does not pass every check" in T.end_study(s, {"best": a, "why": "x"})["refused"]

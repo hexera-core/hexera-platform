@@ -39,8 +39,6 @@ WAKE_KIND = "study round"
 WAKE_TEXT = ("Study round {n} of “{name}” has finished. (Started by Hexera, not typed by the user. If the results "
              "are not in this turn's input, an earlier turn took them: read them with look_study.)")
 ENDED_TEXT = "The study “{name}” was stopped. (Started by Hexera, not typed by the user.)"
-#: the pictures per build that go into the wake turn's input (spec 6.3: "each worker's best two pictures")
-PICTURES_PER_BUILD = 2
 
 
 class Refused(Exception):
@@ -578,16 +576,18 @@ def _build_line(b: dict[str, Any], keys: list[str], j: dict[str, Any],
     line = " · ".join(p for p in parts if p)
     if b.get("summary"):
         line += f"\n    {b['summary']}"
-    for p in (b.get("pictures") or [])[:PICTURES_PER_BUILD]:
-        p = _dict(p)
-        line += f"\n    picture: {p.get('caption') or 'no caption'} ({p.get('url')})"
+    if b.get("study_id") and b.get("number") is not None:
+        # EVERYTHING ITS WORKER FOUND (18 Dec): what it said it found, fixed and left, every bad spot, every try,
+        # every picture by name, and look_worker to open any of it (application/worker_records)
+        from meshpipeline.application import worker_records as WR
+        line += "".join(f"\n    {x}" for x in WR.listing(str(b["study_id"]), int(b["number"]), b))
     return line
 
 
 def round_facts(study: dict[str, Any], round_n: int | None = None) -> str:
     """THE LEAD'S TURN INPUT after a round: a table of the round's builds with the study's numbers, whether each passes
-    every check, its summary and its worker's best two pictures; then best so far by aim, the budget, and the
-    closest build when none passes. Numbers only from the record."""
+    every check, its summary and everything its worker found (worker_records.listing); then best so far by aim, the
+    budget, and the closest build when none passes. Numbers only from the record."""
     sid = study.get("id")
     rounds = [_dict(r) for r in study.get("rounds") or []]
     n = round_n if round_n is not None else (rounds[-1].get("n") if rounds else None)
@@ -615,8 +615,8 @@ def round_facts(study: dict[str, Any], round_n: int | None = None) -> str:
     lines.append(f"Budget: {int(budget.get('used') or 0)} of {int(budget.get('builds') or 0)} builds used.")
     if study.get("kind") == "family":
         return "\n".join([*lines, *_family_words(str(sid))])
-    seen = "the numbers and the pictures" if any(b.get("pictures") for b in builds) else "the numbers"
-    lines.append(f"Read {seen}, then either start the next round with study_round (searching "
+    lines.append("Read every worker's results (look_worker opens any build's whole record and every picture, as "
+                 "often as you want), then either start the next round with study_round (searching "
                  "near the best builds) or end the study with end_study: when the goal is met within your "
                  "tolerance, when the budget is used, or when two rounds in a row bring no gain.")
     return "\n".join(lines)

@@ -999,10 +999,19 @@ class EngineerSession:
         extra = WS.prompt_text(self.role)
         return base + (f"\n\n{WS_PROMPT_MARK}\n{extra}" if extra else "")
 
+    def _lead_waits_for_report(self) -> bool:
+        """A study worker about to write its report without having sent its lead report_to_lead (asked once only)."""
+        brief = getattr(self, "brief", None)
+        if self.role != "worker" or not (isinstance(brief, dict) and brief.get("study_id")):
+            return False
+        if self.t.get("reported_to_lead") or self.t.get("lead_report_asked"):
+            return False
+        return WS.registered("report_to_lead") is not None
+
     async def _call_registered(self, entry: Any, a: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
         """A workspace package's tool (ws_registry): refused when this moment does not allow it, else its handler with
         this session; an error goes back to Opus as one line and never ends the turn."""
-        if self.t["phase"] == "must_report":
+        if self.t["phase"] == "must_report" and "report" not in entry.lists:
             return {"refused": "write the report now (report)"}, [], False
         why = WS.allowed(entry, role=self.role, mode=str(self.t.get("mode") or "build"),
                          running=bool(self.t.get("running")))
@@ -1020,6 +1029,9 @@ class EngineerSession:
         except Exception as exc:      # noqa: BLE001 - a tool error goes back to the model, never ends the run
             logger.warning("engineer: the workspace tool %s failed", entry.name, exc_info=True)
             return {"error": f"{type(exc).__name__}: {exc}"}, [], False
+        if isinstance(got, tuple) and len(got) == 2 and isinstance(got[0], dict):
+            # (a workspace tool that shows pictures: its result and the pictures as data URLs, as a look tool's)
+            return got[0], [str(u) for u in got[1] or [] if str(u).startswith("data:image/")], False
         return (got if isinstance(got, dict) else {"result": got}), [], False
 
     async def _after_build(self, bid: str) -> None:
@@ -1162,6 +1174,18 @@ class EngineerSession:
             shown.append({"picture": k + 1, "spot": k + 1, **info})
         return {"look": lid, "build": bid, "floor": bad.get("floor"), "under_floor": bad.get("under_floor"),
                 "elements": rows, "spots": spots, "closeups": shown}, pics, False
+
+    def bad_spots(self, bid: str) -> dict[str, Any]:
+        """EVERY BAD SPOT ONE BUILD'S MEASURES FOUND, for the record a study worker hands its lead: the spot list the
+        engineer's views are drawn from (S1, S2 ...) and every bad element measured, in clusters with what each
+        touches; with the floor and how many are under it. {} when the build has no mesh."""
+        _b, mesh = self._mesh(bid)
+        if mesh is None:
+            return {}
+        bad = mesh.facts.get("bad_elements") or {}
+        return {"spots": self._candidates(bid, mesh),
+                "clusters": self._spots([self._placed(r) for r in list(bad.get("worst") or [])]),
+                "floor": bad.get("floor"), "under_floor": bad.get("under_floor")}
 
     @staticmethod
     def _spots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2197,6 +2221,12 @@ class EngineerSession:
     async def _t_report(self, a, out):
         if self.t["phase"] != "must_report" and not (self.t.get("unchanged") and not self.t["builds"]):
             return {"refused": "decide deliver first: the review and the product's check go over the mesh first"}
+        if self._lead_waits_for_report():
+            # (a study worker that goes straight to report leaves its lead with nothing: asked once, never blocked)
+            self.t["lead_report_asked"] = True
+            return {"refused": "a study worker reports to its lead first: call report_to_lead with everything (a "
+                               "short summary, every bad spot you found, what you fixed, what you left, and the "
+                               "pictures of those spots), then report"}
         if not self.t.get("best"):
             await self._safety_build()
         message = str(a.get("message") or "").strip()
